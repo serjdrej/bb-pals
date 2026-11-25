@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
 import {
-  assistantRoute, automationUrl, awaitingRunHistory, groupProfiles, profilePresets, profileStatus, relativeTime, resolveProfile,
-  runDuration, runOutcome, watchBadge, watchRuns, watchSchedule, watchTime,
+  assistantRoute, automationUrl, awaitingRunHistory, fullTime, groupProfiles, inboxBadge, inboxPath, profilePresets, profileStatus,
+  relativeTime, resolveProfile, runDuration, runOutcome, snoozeOptions, watchBadge, watchRuns, watchSchedule, watchTime, workThreadStatus,
 } from '../ui-logic.ts';
 import { profileInput } from './fixtures.mjs';
 
@@ -115,23 +115,68 @@ test('the panel parses routes and decodes the ID once', () => {
     ['thr_%77atch12/edit', { kind: 'profile', id: 'thr_watch12', view: 'edit' }],
     ['asst_test', { kind: 'profile', id: 'asst_test', view: 'chat' }],
     ['asst_test/watch', { kind: 'profile', id: 'asst_test', view: 'watch' }],
+    ['asst_test/memory', { kind: 'profile', id: 'asst_test', view: 'memory' }],
+    ['asst_test/work', { kind: 'profile', id: 'asst_test', view: 'work' }],
     ['thr_%2577atch12/watch', { kind: 'profile', id: 'thr_%77atch12', view: 'watch' }],
-    ...['/watch', 'thr_%E0/watch', 'thr_test/watch/extra', 'thr_test/other', 'thr_test/chat', 'thr_test/'].map(path =>
+    ['inbox/item/item_1', { kind: 'item', itemId: 'item_1' }],
+    ['%69nbox/it%65m/item_%D1%8F/wo%72k', { kind: 'item-work', itemId: 'item_я' }],
+    ['inbox/item/%252F', { kind: 'item', itemId: '%2F' }],
+    ...['/watch', 'thr_%E0/watch', 'thr_test/watch/extra', 'thr_test/other', 'thr_test/chat', 'thr_test/',
+      'new/edit', 'inbox/other', 'inbox/open', 'inbox/item', 'inbox/item/', 'inbox/item/id/work/extra',
+      'inbox/item/id/edit', 'thr_test/inbox/resolved/extra', 'thr_test/inbox/%FF', 'thr_test/inbox/open',
+      'thr_test/inbox//resolved', 'thr_test/%2F', 'thr_%2ftest/memory', 'inbox/item/a%2Fb/work',
+      'inbox/item/id/%2F', 'inbox/%E0%A4', 'inbox/item/%00', 'inbox/item/%2e%2e'].map(path =>
       [path, { kind: 'missing' }]),
   ]) {
     assert.deepEqual(assistantRoute(path), expected, path);
   }
 });
 
+test('global and profile inbox paths round trip all three statuses', () => {
+  for (const [status, suffix] of [['open', ''], ['snoozed', '/snoozed'], ['resolved', '/resolved']]) {
+    for (const id of [undefined, 'thr_legacy']) {
+      const path = inboxPath(status, id);
+      assert.equal(path, (id ? id + '/' : '') + 'inbox' + suffix);
+      assert.deepEqual(assistantRoute(path), { kind: 'inbox', status, ...(id ? { id } : {}) });
+    }
+  }
+});
+
 test('profile IDs take precedence and legacy thread IDs resolve in all profile views', () => {
   const profile = makeProfile('asst_test', 10, 'thr_link');
   const other = makeProfile('thr_link', 20, 'thr_old');
-  for (const suffix of ['', '/edit', '/watch']) {
+  for (const suffix of ['', '/edit', '/watch', '/work', '/memory', '/inbox', '/inbox/resolved', '/inbox/snoozed']) {
     const { id } = assistantRoute('thr_link' + suffix);
     assert.equal(resolveProfile([profile], id), profile);
     assert.equal(resolveProfile([profile, other], id), other);
   }
   assert.equal(resolveProfile([profile], 'thr_missing'), undefined);
+});
+
+test('snooze presents local confirmation times and rolls midnight into the next calendar day', () => {
+  const now = new Date(2026, 11, 31, 23, 30).getTime();
+  const twoHours = new Date(2027, 0, 1, 1, 30).getTime();
+  const tomorrow = new Date(2027, 0, 1, 9).getTime();
+  assert.deepEqual(snoozeOptions(now), [
+    { label: 'На 2 часа', until: twoHours, localTime: fullTime(twoHours) },
+    { label: 'Завтра, 09:00', until: tomorrow, localTime: fullTime(tomorrow) },
+  ]);
+});
+
+test('work status distinguishes an unlisted thread from its live and confirmed lifecycle states', () => {
+  assert.equal(workThreadStatus().label, 'Статус уточняется');
+  assert.equal(workThreadStatus(undefined, 'active').label, 'Статус уточняется');
+  assert.equal(workThreadStatus(undefined, 'archived').label, 'Тред в архиве');
+  assert.equal(workThreadStatus(undefined, 'deleted').label, 'Тред удалён');
+  assert.equal(workThreadStatus(undefined, 'unavailable').label, 'Тред недоступен');
+  assert.equal(workThreadStatus({ indicator: 'waiting-for-input', runtimeStatus: 'active' }).label, 'Ждёт ответа');
+});
+
+test('the BB navigation badge is absent on first error and zero and flags urgent inbox items', () => {
+  assert.equal(inboxBadge(), null);
+  assert.equal(inboxBadge({ open: 0, urgent: 0 }), null);
+  assert.deepEqual(inboxBadge({ open: 12, urgent: 0 }), { count: 12, tone: 'neutral', label: 'Требуют внимания: 12' });
+  assert.deepEqual(inboxBadge({ open: 104, urgent: 2 }), { count: 104, tone: 'warning', label: 'Требуют внимания: 104' });
 });
 
 test('all normalized watch outcomes have a label', () => {

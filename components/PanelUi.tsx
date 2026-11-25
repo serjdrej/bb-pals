@@ -6,6 +6,7 @@ const icons = {
   aperture: <><circle cx="12" cy="12" r="9" /><path d="m9 3 6 10m6-2H10M16 20l-6-10m-8 3h12m-8 6 6-10m5-5-6 11" /></>,
   plus: <path d="M12 5v14M5 12h14" />,
   settings: <><path d="M4 7h6m4 0h6M4 17h10m4 0h2" /><circle cx="12" cy="7" r="2" /><circle cx="16" cy="17" r="2" /></>,
+  gear: <><path d="M10 3h4l.6 2.2 1.7 1 2.2-.6 2 3.5-1.6 1.6v2l1.6 1.6-2 3.5-2.2-.6-1.7 1L14 21h-4l-.6-2.2-1.7-1-2.2.6-2-3.5 1.6-1.6v-2L3.5 9.7l2-3.5 2.2.6 1.7-1z" /><circle cx="12" cy="12" r="3" /></>,
   archive: <><rect x="4" y="4" width="16" height="4" rx="1" /><path d="M6 9v11h12V9m-8 3h4" /></>,
   chevron: <path d="m9 6 6 6-6 6" />,
   back: <path d="m10 5-7 7 7 7m-7-7h17" />,
@@ -14,6 +15,8 @@ const icons = {
   reset: <path d="M4 5v6h6M5 10a7.5 7.5 0 1 1 1 8" />,
   alert: <path d="m12 3 10 17H2zM12 8v5m0 2v1" />,
   chat: <path d="M4 4h16v12H9l-5 4z" />,
+  inbox: <path d="M3 13 6 5h12l3 8v6H3zm0 0h6l1 3h4l1-3h6" />,
+  more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
 };
 
 export function PanelIcon({ name, size = 16 }: { name: keyof typeof icons; size?: number }) {

@@ -354,6 +354,7 @@ export function WatchPanel({ id, onBadgeChange }: { id: string; onBadgeChange():
               </div>
               {!ready.enabled && <p className="assistants-hint">Это разовая проверка. Расписание останется на паузе.</p>}
               {!ready.capabilities.configRead && ready.capabilityReason && <p className="assistants-hint">{ready.capabilityReason}</p>}
+              {!ready.capabilities.inboxDelivery && ready.inboxDeliveryReason && <p className="assistants-hint">{ready.inboxDeliveryReason}</p>}
             </section>
             <RunHistory view={ready} timezone={timezone} />
             {ready.capabilities.configRead && (

@@ -1,5 +1,5 @@
-import type { PluginSidebarThread } from '@get-bb/plugin-sdk/app';
-import type { AssistantAvatar, AssistantProfile, RunView, WatchTarget, WatchTrigger, WatchView } from './rpc.ts';
+import type { ExperimentalBadge, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
+import type { AssistantAvatar, AssistantProfile, InboxItem, RunView, WatchTarget, WatchTrigger, WatchView } from './rpc.ts';
 
 export const profileGroups = [
   ['active', 'Активные'],
@@ -66,27 +66,85 @@ export function profileStatus(profile: AssistantProfile, thread?: PluginSidebarT
   if (profile.archived) return { label: 'В архиве', accessible: 'В архиве', indicator: 'none', kind: 'archive' } as const;
   if (profile.threadId === null) return { label: 'Без чата', accessible: 'Без чата', indicator: 'none', kind: 'draft' } as const;
   if (!thread) return { label: open, accessible: open, indicator: 'none', kind: 'thread' } as const;
+  return threadStatus(thread);
+}
 
+function threadStatus(thread: PluginSidebarThread) {
   const { indicator, indicatorLabel, runtimeStatus, status } = thread;
   const known = indicatorLabels.get(indicator);
   const runtime = indicator === 'runtime' || indicator === 'none';
   const label = known ?? (runtime ? runtimeLabels.get(runtimeStatus) : undefined)
-    ?? (indicatorLabel || runtimeLabels.get(status)) ?? open;
+    ?? (indicatorLabel || runtimeLabels.get(status)) ?? 'Чат открыт';
   return { label, accessible: indicatorLabel || label, indicator: known || runtime ? indicator : 'none', kind: 'thread' } as const;
+}
+
+export const inboxTabs = [
+  ['open', 'Требует внимания'],
+  ['snoozed', 'Отложенные'],
+  ['resolved', 'Закрытые'],
+] as const;
+
+export function inboxPath(status: InboxItem['status'], assistantId?: string) {
+  const base = assistantId ? assistantId + '/inbox' : 'inbox';
+  return status === 'open' ? base : base + '/' + status;
+}
+
+function inboxRoute(suffix: string | undefined, id?: string) {
+  if (suffix !== undefined && suffix !== 'snoozed' && suffix !== 'resolved') {
+    return { kind: 'missing' } as const;
+  }
+  const status = suffix ?? 'open';
+  return id ? { kind: 'inbox', id, status } as const : { kind: 'inbox', status } as const;
 }
 
 export function assistantRoute(subPath: string) {
   if (!subPath) return { kind: 'root' } as const;
-  const [segment, view, ...extra] = subPath.split('/');
-  if (!segment || extra.length || (view !== undefined && view !== 'edit' && view !== 'watch')) {
-    return { kind: 'missing' } as const;
-  }
-  if (subPath === 'new') return { kind: 'new' } as const;
+  const missing = { kind: 'missing' } as const;
+  let segments: string[];
   try {
-    return { kind: 'profile', id: decodeURIComponent(segment), view: view ?? 'chat' } as const;
+    segments = subPath.split('/').map(decodeURIComponent);
   } catch {
-    return { kind: 'missing' } as const;
+    return missing;
   }
+  if (segments.some(segment => !segment || /[/\u0000-\u001f\u007f]/.test(segment) || segment === '.' || segment === '..')) return missing;
+  const [id, view, suffix, action] = segments;
+  if (id === 'new') return segments.length === 1 ? { kind: 'new' } as const : missing;
+  if (id === 'inbox') {
+    if (segments.length <= 2) return inboxRoute(view);
+    if (view !== 'item' || suffix.length > 128) return missing;
+    if (segments.length === 3) return { kind: 'item', itemId: suffix } as const;
+    return segments.length === 4 && action === 'work' ? { kind: 'item-work', itemId: suffix } as const : missing;
+  }
+  if (view === 'inbox') return segments.length <= 3 ? inboxRoute(suffix, id) : missing;
+  if (segments.length === 1) return { kind: 'profile', id, view: 'chat' } as const;
+  if (segments.length === 2 && (view === 'watch' || view === 'edit' || view === 'memory' || view === 'work')) {
+    return { kind: 'profile', id, view } as const;
+  }
+  return missing;
+}
+
+export type WorkAvailability = 'active' | 'archived' | 'deleted' | 'unavailable';
+
+export function workThreadStatus(thread?: PluginSidebarThread, availability?: WorkAvailability) {
+  if (availability === 'archived') return { label: 'Тред в архиве' };
+  if (availability === 'deleted') return { label: 'Тред удалён' };
+  if (thread) return threadStatus(thread);
+  return { label: availability === 'unavailable' ? 'Тред недоступен' : 'Статус уточняется' };
+}
+
+export function snoozeOptions(now: number) {
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  return [
+    { label: 'На 2 часа', until: now + 2 * 60 * 60_000 },
+    { label: 'Завтра, 09:00', until: tomorrow.getTime() },
+  ].map(option => ({ ...option, localTime: fullTime(option.until) }));
+}
+
+export function inboxBadge(counts?: { open: number; urgent: number }): ExperimentalBadge | null {
+  if (!counts?.open) return null;
+  return { count: counts.open, tone: counts.urgent ? 'warning' : 'neutral', label: `Требуют внимания: ${counts.open}` };
 }
 
 export function resolveProfile(profiles: readonly AssistantProfile[], id: string) {

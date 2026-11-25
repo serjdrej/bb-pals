@@ -8,6 +8,7 @@ const widthKey = 'bb-assistants.v04.width';
 const collapsedKey = 'bb-assistants.v04.collapsed';
 const minWidth = 220;
 const maxWidth = 360;
+const zeroInbox = { open: 0, urgent: 0 };
 const clampWidth = (width: number) => Math.min(maxWidth, Math.max(minWidth, Math.round(width)));
 
 function stored(key: string) {
@@ -79,25 +80,29 @@ function ResizeHandle({ asideId, width, setWidth }: {
   );
 }
 
-function ProfileRow({ profile, selected, status, badge, now, size, onOpen, onEdit }: {
+function ProfileRow({ profile, selected, status, badge, inbox, inboxSelected, now, size, onOpen, onEdit, onInbox }: {
   profile: AssistantProfile;
   selected: boolean;
   status: ReturnType<typeof profileStatus>;
   badge?: WatchBadge;
+  inbox?: { open: number; urgent: number };
+  inboxSelected: boolean;
   now: number;
   size: number;
   onOpen(): void;
   onEdit(): void;
+  onInbox(): void;
 }) {
   const relative = relativeTime(profile.updatedAt, now);
   const full = fullTime(profile.updatedAt);
   const editLabel = 'Настройки ' + profile.name;
   const watch = watchBadge(badge);
   const watchText = watch ? ' · ' + watch.label : '';
+  const inboxLabel = `Входящие помощника «${profile.name}» · ${inbox?.open ?? 0} открыто`;
 
   return (
     <div className="assistants-row" data-selected={selected}>
-      <button type="button" className="assistants-row-button" aria-current={selected ? 'page' : undefined}
+      <button type="button" className="assistants-row-button" aria-current={selected && !inboxSelected ? 'page' : undefined}
         aria-label={`${profile.name} · ${status.accessible}${watchText} · ${relative}`} aria-description={full}
         data-assistants-tip={`${profile.name} · ${status.label}${watchText} · ${relative} (${full})`}
         data-assistants-focus={'row:' + profile.id} onClick={onOpen}>
@@ -110,8 +115,13 @@ function ProfileRow({ profile, selected, status, badge, now, size, onOpen, onEdi
             <span className="assistants-row-label truncate">{status.label}</span>
           </span>
         </span>
-        <time className="assistants-row-time" dateTime={new Date(profile.updatedAt).toISOString()}>{relative}</time>
       </button>
+      {inbox && <button type="button" className="assistants-row-count"
+        aria-label={inboxLabel} aria-current={inboxSelected ? 'page' : undefined} data-assistants-tip={inboxLabel}
+        data-assistants-focus={'inbox:' + profile.id} data-urgent={inbox.urgent > 0} onClick={onInbox}>
+        {inbox.open > 99 ? '99+' : inbox.open}
+      </button>}
+      <time className="assistants-row-time" aria-hidden="true" dateTime={new Date(profile.updatedAt).toISOString()}>{relative}</time>
       <button type="button" className="assistants-icon assistants-row-edit" aria-label={editLabel}
         data-assistants-tip={editLabel} data-assistants-focus={'edit:' + profile.id} onClick={onEdit}>
         <PanelIcon name="settings" />
@@ -121,7 +131,7 @@ function ProfileRow({ profile, selected, status, badge, now, size, onOpen, onEdi
 }
 
 export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArchiveToggle, notice, badges, statusOf, now, onOpen, onEdit, onNew, onRetry,
-  loading, empty, error, fetching }: {
+  loading, empty, error, fetching, inbox, inboxSelected, assistantInboxId, onInbox }: {
   groups: ReturnType<typeof groupProfiles>;
   mobile: boolean;
   selected?: AssistantProfile;
@@ -139,6 +149,10 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
   empty: boolean;
   error: boolean;
   fetching: boolean;
+  inbox?: { open: number; urgent: number; byAssistant: Record<string, { open: number; urgent: number }> };
+  inboxSelected: boolean;
+  assistantInboxId?: string;
+  onInbox(id?: string): void;
 }) {
   const id = useId();
   const [width, setWidth] = useState(initialWidth);
@@ -151,8 +165,9 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
     if (!previous || previous.isConnected || document.activeElement !== document.body) return;
     const buttons = Array.from(directory.current?.querySelectorAll<HTMLButtonElement>('[data-assistants-focus]') ?? []);
     buttons.find(button => button.dataset.assistantsFocus === previous.dataset.assistantsFocus)?.focus();
-  }, [groups]);
+  }, [groups, inbox]);
   const toggleLabel = collapsed ? 'Развернуть список' : 'Свернуть список';
+  const inboxLabel = inbox ? `Входящие · ${inbox.open} открыто` : 'Входящие';
 
   return (
     <aside id={id} className="assistants-sidebar bg-card border-border" aria-label="Список помощников"
@@ -174,6 +189,12 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
         onBlurCapture={event => {
           if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = null;
         }}>
+        <button type="button" className="assistants-button assistants-side-inbox" aria-current={inboxSelected ? 'page' : undefined}
+          aria-label={inboxLabel} data-assistants-tip={inboxLabel} data-assistants-focus="inbox" onClick={() => onInbox()}>
+          <PanelIcon name="inbox" size={18} /><span className="assistants-inbox-label">Входящие</span>
+          {inbox && <span className="assistants-inbox-count" data-urgent={inbox.urgent > 0} data-empty={inbox.open === 0}
+            aria-hidden="true">{inbox.open > 99 ? '99+' : inbox.open}</span>}
+        </button>
         {profileGroups.map(([key, label]) => {
           const profiles = groups[key];
           if (profiles.length === 0) return null;
@@ -196,6 +217,8 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
                 {profiles.map(profile => (
                   <ProfileRow key={profile.id} profile={profile} selected={profile.id === selectedId}
                     status={statusOf(profile)} badge={badges.get(profile.id)} now={now} size={collapsed && !mobile ? 34 : 28}
+                    inbox={inbox && (inbox.byAssistant[profile.id] ?? zeroInbox)} inboxSelected={assistantInboxId === profile.id}
+                    onInbox={() => onInbox(profile.id)}
                     onOpen={() => onOpen(profile.id)} onEdit={() => onEdit(profile.id)} />
                 ))}
               </div>

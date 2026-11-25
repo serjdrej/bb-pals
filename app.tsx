@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   definePluginApp, experimental_useRpcQuery, experimental_useSidebarThreads, ThreadChat, useBbNavigate, useRpc,
   type PluginNavPanelProps,
@@ -6,12 +6,15 @@ import {
 import { AssistantAvatar } from './components/AssistantAvatar.tsx';
 import { AssistantSidebar } from './components/AssistantSidebar.tsx';
 import { FirstChat } from './components/FirstChat.tsx';
+import { InboxFilter, InboxItemScreen, InboxPanel } from './components/InboxPanel.tsx';
+import { MemoryPanel } from './components/MemoryPanel.tsx';
 import { PanelIcon, PanelTooltip, StatusGlyph } from './components/PanelUi.tsx';
 import { ProfileEditor } from './components/ProfileEditor.tsx';
 import { WatchPanel } from './components/WatchPanel.tsx';
-import { assistantsRpc, type AssistantProfile } from './rpc.ts';
-import { assistantRoute, groupProfiles, profileStatus, resolveProfile, type WatchBadge } from './ui-logic.ts';
-import { useVisiblePolling } from './use-visible-polling.ts';
+import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
+import { assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
+import { assistantRoute, groupProfiles, inboxBadge, inboxPath, profileStatus, resolveProfile, type WatchBadge } from './ui-logic.ts';
+import { useInboxWakeup, useVisiblePolling } from './use-visible-polling.ts';
 import './panel.css';
 
 const mobileQuery = '(width < 768px)';
@@ -22,23 +25,44 @@ function subscribeToMobile(callback: () => void) {
   return () => media.removeEventListener('change', callback);
 }
 
-function PanelHeader({ title, profile, status, onBack, onEdit, onWatch }: {
+const profileSections = [['chat', 'Чат'], ['watch', 'Наблюдение'], ['memory', 'Память']] as const;
+type ProfileSection = (typeof profileSections)[number][0];
+
+function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, section, onSection, onWork, children }: {
   title: string;
   profile?: AssistantProfile;
   status?: ReturnType<typeof profileStatus>;
   onBack?: () => void;
+  alwaysBack?: boolean;
   onEdit?: () => void;
-  onWatch?: () => void;
+  section?: ProfileSection;
+  onSection?: (section: ProfileSection) => void;
+  onWork?: () => void;
+  children?: ReactNode;
 }) {
+  const actions = useRef<HTMLDetailsElement>(null);
+  const trigger = useRef<HTMLElement>(null);
+  const currentSection = profileSections.find(([key]) => key === section)?.[1];
+  function closeActions() {
+    if (actions.current) actions.current.open = false;
+    trigger.current?.focus();
+  }
   return (
     <header className="assistants-main-head">
       {onBack && (
-        <button type="button" className="assistants-button assistants-quiet assistants-back" onClick={onBack}>
+        <button type="button" className="assistants-button assistants-quiet assistants-back" data-always={alwaysBack} onClick={onBack}>
           <PanelIcon name="back" />Назад
         </button>
       )}
       {profile && <AssistantAvatar profileId={profile.id} avatar={profile.avatar} />}
       <h2 className="truncate" tabIndex={-1} data-assistants-focus="heading">{title}</h2>
+      {onSection && <nav className="assistants-section-tabs assistants-profile-tabs" aria-label="Разделы профиля">
+        {profileSections.map(([key, label]) => (
+          <button type="button" key={key} className="assistants-button assistants-quiet"
+            aria-current={key === section ? 'page' : undefined} data-assistants-focus={'section:' + key}
+            onClick={() => onSection(key)}>{label}</button>
+        ))}
+      </nav>}
       {status && (
         <span className="assistants-head-status">
           <StatusGlyph status={status} />
@@ -46,16 +70,73 @@ function PanelHeader({ title, profile, status, onBack, onEdit, onWatch }: {
           <span className="sr-only">{status.accessible}</span>
         </span>
       )}
+      {children}
       {onEdit && <div className="assistants-head-actions">
-        {onWatch && <button type="button" className="assistants-button assistants-quiet assistants-head-watch"
-          aria-label="Наблюдение" data-assistants-tip="Наблюдение" data-assistants-focus="header-watch" onClick={onWatch}>
-          <PanelIcon name="aperture" /><span>Наблюдение</span>
-        </button>}
+        <details className="assistants-head-menu" ref={actions} onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+        }} onKeyDown={event => {
+          if (event.key === 'Escape' && event.currentTarget.open) {
+            event.preventDefault();
+            event.stopPropagation();
+            closeActions();
+          }
+        }}>
+          <summary className="assistants-button assistants-quiet" ref={trigger}
+            data-assistants-focus="header-actions" aria-label={'Действия профиля' + (currentSection ? ' · ' + currentSection : '')}>
+            <span className="assistants-current-section">{currentSection}</span><PanelIcon name="more" />
+          </summary>
+          <div className="assistants-head-menu-options">
+            {onSection && <nav className="assistants-compact-sections" aria-label="Разделы профиля">
+              {profileSections.map(([key, label]) => (
+                <button type="button" key={key} className="assistants-button assistants-quiet"
+                  aria-current={section === key ? 'page' : undefined}
+                  onClick={() => { closeActions(); onSection(key); }}>{label}</button>
+              ))}
+            </nav>}
+            {onWork && <button type="button" className="assistants-button assistants-quiet"
+              onClick={() => { closeActions(); onWork(); }}>Открыть рабочий тред</button>}
+          </div>
+        </details>
         <button type="button" className="assistants-icon" aria-label="Настройки профиля"
-          data-assistants-tip="Настройки профиля" data-assistants-focus="header-edit" onClick={onEdit}><PanelIcon name="settings" /></button>
+          data-assistants-tip="Настройки профиля" data-assistants-focus="header-edit" onClick={onEdit}><PanelIcon name="gear" /></button>
       </div>}
     </header>
   );
+}
+
+function useInboxCounts() {
+  const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxCounts', input: {} });
+  const fresh = result.data?.ok ? result.data.data : undefined;
+  const lastCounts = useRef(fresh);
+  useLayoutEffect(() => {
+    if (fresh) lastCounts.current = fresh;
+  }, [fresh]);
+  const data = fresh ?? lastCounts.current;
+  return { data, fresh, error: !!result.error || result.data?.ok === false, refetch: result.refetch };
+}
+
+function useAssistantsBadge() {
+  const { data, fresh, refetch } = useInboxCounts();
+  useInboxWakeup(refetch, fresh);
+  return inboxBadge(data);
+}
+
+function ItemWork({ itemId }: { itemId: string }) {
+  const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxGet', input: { itemId } });
+  const owner = result.data?.ok ? result.data.data.assistantId : undefined;
+  const [lastOwner, setLastOwner] = useState(owner);
+  if (owner && owner !== lastOwner) setLastOwner(owner);
+  if (lastOwner) return <WorkLaunchPanel assistantId={lastOwner} itemId={itemId} />;
+  const error = result.data?.ok === false ? result.data.message : result.error ? 'Не удалось загрузить карточку.' : undefined;
+  return <div className="assistants-main-scroll">
+    <section className="assistants-records">
+      {error ? <div className="assistants-query-error">
+        <p className="assistants-error" role="alert">{error}</p>
+        <button type="button" className="assistants-button" disabled={result.isFetching}
+          onClick={() => void result.refetch()}>Повторить</button>
+      </div> : <p role="status">Загрузка карточки…</p>}
+    </section>
+  </div>;
 }
 
 const readStates = {
@@ -96,6 +177,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const rpc = useRpc<typeof assistantsRpc>();
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
+  const inboxCounts = useInboxCounts();
   const live = experimental_useSidebarThreads();
   const mobile = useSyncExternalStore(subscribeToMobile, getMobile, () => false);
   const [now, setNow] = useState(Date.now);
@@ -110,7 +192,10 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const nextFocus = useRef<string[] | undefined>(undefined);
   const focusFrame = useRef<number | undefined>(undefined);
   const directoryOpener = useRef<{ id: string; focus: string } | undefined>(undefined);
-  const editorOpener = useRef('header-edit');
+  const editorOpener = useRef<{ path: string; focus: string } | undefined>(undefined);
+  const itemOpener = useRef<{ itemId: string; path: string } | undefined>(undefined);
+  const workOpener = useRef<{ id: string; path: string; focus: string } | undefined>(undefined);
+  const inboxCursors = useRef(new Map<string, readonly (string | undefined)[]>());
   const newReturn = useRef<string | undefined>(undefined);
   const retrying = useRef(false);
 
@@ -122,13 +207,13 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const groups = useMemo(() => groupProfiles(profiles), [profiles]);
   const ordered = useMemo(() => [...groups.active, ...groups.draft, ...groups.archive], [groups]);
   const route = assistantRoute(subPath);
-  const explicit = route.kind === 'profile' ? resolveProfile(profiles, route.id) : undefined;
+  const explicit = (route.kind === 'profile' || route.kind === 'inbox') && route.id ? resolveProfile(profiles, route.id) : undefined;
   const selected = route.kind === 'root'
     ? profiles.find(profile => profile.id === rootSelection) ?? ordered[0]
     : explicit;
   const selectedId = selected?.id;
   const editing = route.kind === 'new' || (route.kind === 'profile' && route.view === 'edit' && !!selected);
-  const watching = route.kind === 'profile' && route.view === 'watch' && !!selected;
+  const view = route.kind === 'profile' ? route.view : 'chat';
   const loading = !list.data && !list.error;
   const rootRoute = route.kind === 'root';
   const watchBadgeIds = mobile && !rootRoute ? [] :
@@ -176,10 +261,9 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     previous.current = { subPath, selectedId };
     if (last.subPath === subPath) return;
     const lastRoute = assistantRoute(last.subPath);
-    const returningFromWatch = lastRoute.kind === 'profile' && lastRoute.view === 'watch' &&
-      last.selectedId === selectedId && !editing && !watching && !(mobile && rootRoute);
-    const targets = nextFocus.current ?? (returningFromWatch ? ['header-watch'] : rootRoute
-      ? [last.selectedId ? 'row:' + last.selectedId : 'new']
+    const targets = nextFocus.current ?? (rootRoute
+      ? [lastRoute.kind === 'inbox' ? last.selectedId ? 'inbox:' + last.selectedId : 'inbox'
+        : last.selectedId ? 'row:' + last.selectedId : 'new']
       : [editing ? 'editor-name' : 'heading']);
     nextFocus.current = undefined;
     if (focusFrame.current !== undefined) window.cancelAnimationFrame(focusFrame.current);
@@ -194,7 +278,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         }
       }
     });
-  }, [subPath, selectedId, editing, watching, rootRoute, mobile]);
+  }, [subPath, selectedId, editing, rootRoute]);
 
   useLayoutEffect(() => () => {
     if (focusFrame.current !== undefined) window.cancelAnimationFrame(focusFrame.current);
@@ -205,7 +289,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   }
 
   function open(path = '', ...focus: string[]) {
-    if (path === subPath) return;
+    if (path.split('/').map(encodeURIComponent).join('/') === subPath) return;
     setArchiveNotice('');
     nextFocus.current = focus;
     navigate.toPluginPanel('assistants', path ? { subPath: path } : undefined);
@@ -217,7 +301,8 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   }
 
   function editProfile(id: string, opener: string) {
-    editorOpener.current = opener;
+    editorOpener.current = { path: opener === 'header-edit' && view !== 'chat' ? id + '/' + view :
+      opener === 'header-edit' ? id : '', focus: opener };
     if (opener !== 'header-edit') directoryOpener.current = { id, focus: opener };
     open(id + '/edit', 'editor-name');
   }
@@ -233,6 +318,36 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     open('', ...(id ? [opener?.id === id ? opener.focus : 'row:' + id, 'row:' + id] : ['new']));
   }
 
+  function openInbox(id?: string) {
+    if (id) directoryOpener.current = { id, focus: 'inbox:' + id };
+    open(inboxPath('open', id), 'heading');
+  }
+
+  function openItem(itemId: string) {
+    if (route.kind === 'inbox') itemOpener.current = { itemId, path: inboxPath(route.status, selectedId) };
+    open('inbox/item/' + itemId, 'heading');
+  }
+
+  function openItemWork(itemId: string) {
+    const itemPath = 'inbox/item/' + itemId;
+    const path = route.kind === 'inbox' ? inboxPath(route.status, selectedId) : itemPath;
+    workOpener.current = { id: itemId, path, focus: 'work:' + itemId };
+    open(itemPath + '/work', 'heading');
+  }
+
+  function backFromWork(id: string, path: string, focus: string) {
+    const opener = workOpener.current;
+    if (opener?.id === id) open(opener.path, opener.focus, 'item:' + id);
+    else open(path, focus);
+  }
+
+  function cancelEdit() {
+    if (!selectedId) { open(newReturn.current, 'new'); return; }
+    const opener = editorOpener.current;
+    if (opener?.path === '') backToList(selectedId);
+    else open(opener?.path ?? selectedId, opener?.focus ?? 'header-edit');
+  }
+
   async function retry() {
     if (retrying.current || list.isFetching) return;
     retrying.current = true;
@@ -242,12 +357,9 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   let body;
   if (editing) {
     body = <>
-      <PanelHeader title="Профиль" onBack={() => backToList()} />
+      <PanelHeader title="Профиль" onBack={cancelEdit} />
       <ProfileEditor key={selectedId ?? 'new'} profile={selected}
-        onCancel={() => {
-          if (selectedId) open(selectedId, editorOpener.current, 'header-edit');
-          else open(newReturn.current, 'new');
-        }}
+        onCancel={cancelEdit}
         onSaved={async id => {
           await list.refetch();
           if (previous.current.subPath === subPath) open(id, 'heading');
@@ -277,17 +389,48 @@ function Assistants({ subPath }: PluginNavPanelProps) {
           open('', next ? 'row:' + next.id : 'new');
         }} />
     </>;
-  } else if (watching && selected) {
+  } else if (route.kind === 'inbox' && (!route.id || selected)) {
+    const path = inboxPath(route.status, selectedId);
     body = <>
-      <PanelHeader title="Наблюдение" profile={selected} onBack={() => open(selected.id, 'header-watch')} />
-      <WatchPanel key={selected.id} id={selected.id} onBadgeChange={refreshBadges} />
+      <PanelHeader title="Входящие" onBack={() => selected ? backToList() : open('', 'inbox')}>
+        <InboxFilter profiles={ordered} assistantId={selectedId}
+          onFilter={id => open(inboxPath(route.status, id), 'inbox-filter')} />
+      </PanelHeader>
+      <InboxPanel key={path} status={route.status} assistantId={selectedId}
+        initialCursors={inboxCursors.current.get(path)} onPage={cursors => inboxCursors.current.set(path, cursors)}
+        profiles={profiles} threads={byThread} now={now} onItem={openItem} onWork={openItemWork}
+        countsError={inboxCounts.error} retryCounts={inboxCounts.refetch}
+        onStatus={status => open(inboxPath(status, selectedId), 'inbox-tab:' + status)} />
+    </>;
+  } else if (route.kind === 'item' || route.kind === 'item-work') {
+    const { itemId } = route;
+    const itemPath = 'inbox/item/' + itemId;
+    body = <>
+      <PanelHeader title={route.kind === 'item' ? 'Карточка входящих' : 'Рабочий тред'} alwaysBack onBack={() => {
+        if (route.kind === 'item-work') backFromWork(itemId, itemPath, 'work:' + itemId);
+        else open(itemOpener.current?.itemId === itemId ? itemOpener.current.path : 'inbox', 'item:' + itemId);
+      }} />
+      {route.kind === 'item-work' ? <ItemWork key={itemId} itemId={itemId} /> :
+        <InboxItemScreen key={itemId} itemId={itemId} profiles={profiles} threads={byThread} now={now}
+          onItem={openItem} onWork={openItemWork} />}
     </>;
   } else if (selected) {
-    body = <>
-      <PanelHeader title={selected.threadId ? selected.name : 'Первый чат'} profile={selected} status={statusOf(selected)}
-        onBack={() => backToList()} onEdit={() => editProfile(selected.id, 'header-edit')}
-        onWatch={() => open(selected.id + '/watch', 'heading')} />
-      {selected.threadId ? (
+    const profile = selected;
+    const section = view === 'watch' || view === 'memory' ? view : 'chat';
+    body = view === 'work' ? <>
+      <PanelHeader title="Рабочий тред" profile={selected} alwaysBack
+        onBack={() => backFromWork(profile.id, profile.id, 'header-actions')} />
+      <WorkLaunchPanel key={profile.id} assistantId={profile.id} />
+    </> : <>
+      <PanelHeader title={selected.name} profile={selected} status={section === 'chat' ? statusOf(selected) : undefined}
+        onBack={() => backToList()} onEdit={() => editProfile(profile.id, 'header-edit')} section={section}
+        onSection={next => open(next === 'chat' ? profile.id : profile.id + '/' + next, 'section:' + next, 'header-actions')}
+        onWork={() => {
+          workOpener.current = { id: profile.id, path: section === 'chat' ? profile.id : profile.id + '/' + section, focus: 'header-actions' };
+          open(profile.id + '/work', 'heading');
+        }} />
+      {view === 'watch' ? <WatchPanel key={selected.id} id={selected.id} onBadgeChange={refreshBadges} /> :
+        view === 'memory' ? <MemoryPanel key={selected.id} assistantId={selected.id} /> : selected.threadId ? (
         <ThreadChat key={selected.threadId} threadId={selected.threadId} variant="full" className="min-h-0 flex-1" />
       ) : (
         <FirstChat key={selected.id} profile={selected} onStarted={async threadId => {
@@ -298,7 +441,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
       )}
     </>;
   } else {
-    const state = loading ? 'loading' : !list.data ? 'error' : rootRoute ? 'empty' : 'missing';
+    const state = route.kind === 'missing' ? 'missing' : loading ? 'loading' : !list.data ? 'error' : rootRoute ? 'empty' : 'missing';
     body = <>
       <PanelHeader title="Помощники" onBack={!rootRoute ? () => backToList() : undefined} />
       <ReadScreen state={state} fetching={list.isFetching}
@@ -313,7 +456,9 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         badges={badges} statusOf={statusOf} now={now} onOpen={openProfile}
         onEdit={id => editProfile(id, 'edit:' + id)} onNew={openNew} onRetry={retry}
         loading={loading} fetching={list.isFetching}
-        empty={!!list.data && profiles.length === 0} error={!!list.error} />
+        empty={!!list.data && profiles.length === 0} error={!!list.error}
+        inbox={inboxCounts.data} inboxSelected={route.kind === 'inbox' && !route.id}
+        assistantInboxId={route.kind === 'inbox' ? selectedId : undefined} onInbox={openInbox} />
       <main className="assistants-main" aria-label="Рабочая область">{mobile && rootRoute ? null : body}</main>
       <PanelTooltip root={root} />
     </div>
@@ -321,5 +466,6 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 }
 
 export default definePluginApp(app => {
-  app.slots.navPanel({ id: 'assistants', path: 'assistants', title: 'Помощники', icon: 'Bot', component: Assistants });
+  app.slots.navPanel({ id: 'assistants', path: 'assistants', title: 'Помощники', icon: 'Bot', component: Assistants,
+    experimental_useBadge: useAssistantsBadge });
 });

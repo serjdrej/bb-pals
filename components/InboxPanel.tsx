@@ -1,0 +1,278 @@
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { experimental_usePluginId, experimental_useRpcQuery, useBbNavigate, useRpc, type PluginSidebarThread } from '@get-bb/plugin-sdk/app';
+import { assistantsRpc, type AssistantProfile, type InboxItem, type RpcInput } from '../rpc.ts';
+import { fullTime, inboxTabs, relativeTime, snoozeOptions, workThreadStatus } from '../ui-logic.ts';
+import { useInboxWakeup } from '../use-visible-polling.ts';
+import { AssistantAvatar } from './AssistantAvatar.tsx';
+import { PanelIcon } from './PanelUi.tsx';
+
+type Status = InboxItem['status'];
+type Threads = ReadonlyMap<string, PluginSidebarThread>;
+type CardListProps = {
+  profiles: readonly AssistantProfile[];
+  threads: Threads;
+  now: number;
+  onItem(itemId: string): void;
+  onWork(itemId: string): void;
+};
+
+export function InboxFilter({ profiles, assistantId, onFilter }: {
+  profiles: readonly AssistantProfile[];
+  assistantId?: string;
+  onFilter(id?: string): void;
+}) {
+  return (
+    <select className="assistants-control assistants-inbox-filter" aria-label="Фильтр по помощнику" data-assistants-focus="inbox-filter"
+      value={assistantId ?? ''} onChange={event => onFilter(event.target.value || undefined)}>
+      <option value="">Все помощники</option>
+      {profiles.map(profile => (
+        <option key={profile.id} value={profile.id}>{profile.name}{profile.archived ? ' · в архиве' : ''}</option>
+      ))}
+    </select>
+  );
+}
+
+function LinkedWork({ itemId, threadId, thread }: {
+  itemId: string;
+  threadId: string;
+  thread?: PluginSidebarThread;
+}) {
+  const navigate = useBbNavigate();
+  const read = experimental_useRpcQuery({ contract: assistantsRpc, method: 'workGet', input: { itemId }, enabled: !thread });
+  useInboxWakeup(read.refetch, undefined, !thread);
+  const linked = read.data?.ok && read.data.data.state === 'linked' && read.data.data.threadId === threadId
+    ? read.data.data : undefined;
+  const availability = thread ? undefined : linked?.availability;
+  const status = workThreadStatus(thread, availability);
+  return (
+    <>
+      <button type="button" className="assistants-button assistants-primary" disabled={availability === 'deleted'}
+        onClick={() => navigate.toThread(threadId)}>Открыть рабочий тред</button>
+      <span role="status" className="assistants-hint">{status.label}</span>
+      {!thread && (availability === 'unavailable' || read.error || read.data?.ok === false) &&
+        <button type="button" className="assistants-button assistants-quiet" disabled={read.isFetching}
+          onClick={() => void read.refetch()}>Уточнить статус</button>}
+    </>
+  );
+}
+
+function InboxCard({ item, profile, thread, now, detail, onItem, onWork, onChanged }: {
+  item: InboxItem;
+  profile?: AssistantProfile;
+  thread?: PluginSidebarThread;
+  now: number;
+  detail?: boolean;
+  onItem(id: string): void;
+  onWork(id: string): void;
+  onChanged(changed: boolean): Promise<void>;
+}) {
+  const rpc = useRpc<typeof assistantsRpc>();
+  const navigate = useBbNavigate();
+  const pluginId = experimental_usePluginId();
+  const id = useId();
+  const [snooze, setSnooze] = useState<ReturnType<typeof snoozeOptions>>();
+  const [choice, setChoice] = useState(0);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const snoozeOpener = useRef<HTMLButtonElement>(null);
+  const snoozeField = useRef<HTMLInputElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const sourceThread = item.sourceRef.kind === 'chat' ? profile?.threadId : null;
+  const sourceUrl = item.sourceRef.kind === 'github' ? item.sourceRef.url :
+    sourceThread && '/plugins/' + encodeURIComponent(pluginId) + '/assistants/' + encodeURIComponent(item.assistantId);
+  const stateAction = item.status === 'snoozed' ? 'unsnooze' : item.status === 'resolved' ? 'reopen' : 'resolve';
+  const stateLabel = { resolve: 'Закрыть', unsnooze: 'Вернуть сейчас', reopen: 'Открыть снова' }[stateAction];
+
+  useLayoutEffect(() => {
+    if (snooze) snoozeField.current?.focus();
+  }, [snooze]);
+
+  async function change(action: RpcInput<'inboxSetState'>['action'], until?: number) {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    const current = { itemId: item.id, expectedRevision: item.revision };
+    try {
+      const result = await rpc.call('inboxSetState', action === 'snooze' ? { ...current, action, until: until! } : { ...current, action });
+      if (!result.ok) {
+        if (result.code === 'CONFLICT') {
+          await onChanged(false);
+          setError('Карточка изменилась. Проверьте её состояние и повторите действие.');
+        } else setError(result.message);
+        return;
+      }
+      setSnooze(undefined);
+      if (detail) heading.current?.focus();
+      await onChanged(true);
+    } catch {
+      setError('Не удалось изменить состояние карточки. Повторите запрос.');
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+
+  function cancelSnooze() {
+    setSnooze(undefined);
+    snoozeOpener.current?.focus();
+  }
+
+  return (
+    <article className="assistants-item assistants-inbox-card" aria-labelledby={id} aria-busy={busy || undefined}>
+      <div className="assistants-item-meta">
+        <AssistantAvatar profileId={item.assistantId} avatar={profile?.avatar ?? null} size={24} />
+        <span className="assistants-item-owner">{profile?.name ?? 'Помощник'}</span>
+        <span>{item.source === 'watch' ? 'Наблюдение' : 'Помощник'}</span>
+        <time title={fullTime(item.createdAt)} dateTime={new Date(item.createdAt).toISOString()}>{relativeTime(item.createdAt, now)}</time>
+        {item.importance === 'urgent' && <span className="assistants-urgent">Срочно</span>}
+      </div>
+      <h3 id={id} ref={heading} tabIndex={detail ? -1 : undefined}>
+        {detail ? item.title :
+          <button type="button" className="assistants-item-title" data-assistants-focus={'item:' + item.id}
+            onClick={() => onItem(item.id)}>{item.title}</button>}
+      </h3>
+      {item.evidence && <p className="assistants-evidence">{item.evidence}</p>}
+      {item.recommendation && <p className="assistants-recommendation">{item.recommendation}</p>}
+      {item.snoozedUntil !== null && <p className="assistants-hint">Отложено до {fullTime(item.snoozedUntil)}</p>}
+      {detail && item.status === 'resolved' && <p className="assistants-hint">Закрыта</p>}
+      <div className="assistants-actions">
+        {item.workThreadId ? <LinkedWork itemId={item.id} threadId={item.workThreadId} thread={thread} /> :
+          <button type="button" className="assistants-button assistants-primary"
+            data-assistants-focus={'work:' + item.id} onClick={() => onWork(item.id)}>
+            {item.kind === 'event' ? 'Разобрать в рабочем треде' : 'Проверить и запустить'}
+          </button>}
+      </div>
+      <div className="assistants-actions assistants-item-secondary">
+        {sourceUrl && <a className="assistants-watch-link" href={sourceUrl}
+          target={sourceThread ? undefined : '_blank'} rel={sourceThread ? undefined : 'noreferrer'}
+          onClick={event => {
+            if (sourceThread && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+              event.preventDefault();
+              navigate.toThread(sourceThread);
+            }
+          }}>Открыть источник</a>}
+        {item.status === 'open' && <button type="button" className="assistants-button assistants-quiet" ref={snoozeOpener}
+          aria-expanded={!!snooze} aria-controls={snooze ? id + '-snooze' : undefined} disabled={busy}
+          onClick={() => {
+            if (snooze) cancelSnooze();
+            else { setChoice(0); setSnooze(snoozeOptions(Date.now())); }
+          }}>Отложить</button>}
+        <button type="button" className="assistants-button assistants-quiet" disabled={busy}
+          onClick={() => void change(stateAction)}>{stateLabel}</button>
+      </div>
+      {snooze && item.status === 'open' && (
+        <fieldset id={id + '-snooze'} className="assistants-item-inset" disabled={busy}
+          onKeyDown={event => {
+            if (event.key === 'Escape') { event.stopPropagation(); cancelSnooze(); }
+          }}>
+          <legend>Когда вернуть карточку</legend>
+          {snooze.map((option, index) => (
+            <label key={option.label} className="assistants-snooze-option">
+              <input type="radio" name={id} checked={choice === index} ref={index === 0 ? snoozeField : undefined}
+                onChange={() => setChoice(index)} />
+              <span>{option.label} <small>{option.localTime}</small></span>
+            </label>
+          ))}
+          <div className="assistants-actions">
+            <button type="button" className="assistants-button assistants-primary"
+              onClick={() => void change('snooze', snooze[choice].until)}>Подтвердить</button>
+            <button type="button" className="assistants-button" onClick={cancelSnooze}>Отмена</button>
+          </div>
+        </fieldset>
+      )}
+      {error && <p className="assistants-error" role="alert">{error}</p>}
+    </article>
+  );
+}
+
+function InboxReadState({ error, fetching, retry }: {
+  error?: string;
+  fetching: boolean;
+  retry(): Promise<void>;
+}) {
+  return error ? <div className="assistants-query-error">
+    <p className="assistants-error" role="alert">{error}</p>
+    <button type="button" className="assistants-button" disabled={fetching}
+      onClick={() => void retry()}>Повторить</button>
+  </div> : <p role="status">Загрузка входящих…</p>;
+}
+
+export function InboxPanel({ status, assistantId, onStatus, profiles, threads, now, onItem, onWork, countsError, retryCounts,
+  initialCursors, onPage }: CardListProps & {
+  status: Status;
+  assistantId?: string;
+  onStatus(status: Status): void;
+  countsError: boolean;
+  retryCounts(): Promise<void>;
+  initialCursors?: readonly (string | undefined)[];
+  onPage(cursors: readonly (string | undefined)[]): void;
+}) {
+  const [cursors, setCursors] = useState<readonly (string | undefined)[]>(initialCursors ?? [undefined]);
+  const activeTab = useRef<HTMLButtonElement>(null);
+  const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxList', input: {
+    status, assistantId, cursor: cursors.at(-1),
+  } });
+  const page = result.data?.ok ? result.data.data : undefined;
+  const error = result.data?.ok === false ? result.data.message : result.error ? 'Не удалось загрузить входящие.' : undefined;
+  useInboxWakeup(result.refetch, page);
+
+  function goToPage(next: readonly (string | undefined)[]) {
+    activeTab.current?.focus();
+    setCursors(next);
+    onPage(next);
+  }
+
+  return (
+    <div className="assistants-main-scroll">
+      <section className="assistants-records" aria-label="Входящие">
+        <nav className="assistants-section-tabs" aria-label="Статус карточек">
+          {inboxTabs.map(([value, label]) => (
+            <button key={value} ref={status === value ? activeTab : undefined} className="assistants-button assistants-quiet"
+              type="button" aria-current={status === value ? 'page' : undefined} data-assistants-focus={'inbox-tab:' + value}
+              onClick={() => onStatus(value)}>{label}</button>
+          ))}
+        </nav>
+        {countsError && !error && <InboxReadState error="Не удалось обновить счётчики входящих."
+          fetching={false} retry={retryCounts} />}
+        {(!page || error) && <InboxReadState error={error} fetching={result.isFetching} retry={result.refetch} />}
+        {page?.items.length === 0 && <p className="assistants-empty"><PanelIcon name="inbox" size={22} />
+          {status === 'open' ? 'Карточек, требующих внимания, нет' :
+            status === 'snoozed' ? 'Отложенных карточек нет' : 'Закрытых карточек нет'}</p>}
+        {page?.items.map(item => (
+          <InboxCard key={item.id} item={item} profile={profiles.find(profile => profile.id === item.assistantId)}
+            thread={item.workThreadId ? threads.get(item.workThreadId) : undefined}
+            now={now} onItem={onItem} onWork={onWork}
+            onChanged={async changed => {
+              if (changed) activeTab.current?.focus();
+              await result.refetch();
+            }} />
+        ))}
+        {(cursors.length > 1 || page?.nextCursor) && <div className="assistants-actions" role="group" aria-label="Страницы входящих">
+          <button type="button" className="assistants-button" disabled={cursors.length < 2 || result.isFetching}
+            onClick={() => goToPage(cursors.slice(0, -1))}>Предыдущая</button>
+          <button type="button" className="assistants-button" disabled={!page?.nextCursor || result.isFetching}
+            onClick={() => { if (page?.nextCursor) goToPage([...cursors, page.nextCursor]); }}>Следующая</button>
+        </div>}
+      </section>
+    </div>
+  );
+}
+
+export function InboxItemScreen({ itemId, profiles, threads, now, onItem, onWork }: CardListProps & { itemId: string }) {
+  const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxGet', input: { itemId } });
+  const item = result.data?.ok ? result.data.data : undefined;
+  const error = result.data?.ok === false ? (result.data.code === 'NOT_FOUND' ? 'Карточка не найдена' : result.data.message) :
+    result.error ? 'Не удалось загрузить карточку.' : undefined;
+  return (
+    <div className="assistants-main-scroll">
+      <section className="assistants-records" aria-label="Карточка входящих">
+        {(!item || error) && <InboxReadState error={error} fetching={result.isFetching} retry={result.refetch} />}
+        {item && <InboxCard item={item} profile={profiles.find(profile => profile.id === item.assistantId)}
+          thread={item.workThreadId ? threads.get(item.workThreadId) : undefined}
+          now={now} detail onItem={onItem} onWork={onWork} onChanged={result.refetch} />}
+      </section>
+    </div>
+  );
+}

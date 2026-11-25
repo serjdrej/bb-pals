@@ -1,4 +1,27 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+
+export function useInboxWakeup(refetch: () => Promise<void>, wake?: { serverNow: number; nextWakeAt: number | null }, enabled = true) {
+  const latest = useRef(refetch);
+  useLayoutEffect(() => { latest.current = refetch; }, [refetch]);
+  useEffect(() => {
+    if (!enabled) return;
+    let pending = false;
+    function refresh() {
+      if (document.hidden || pending) return;
+      pending = true;
+      void latest.current().finally(() => { pending = false; });
+    }
+    const delay = wake?.nextWakeAt == null ? undefined : Math.min(2 ** 31 - 1, Math.max(0, wake.nextWakeAt - wake.serverNow) + 50);
+    const timer = delay === undefined ? undefined : window.setTimeout(refresh, delay);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [enabled, wake?.serverNow, wake?.nextWakeAt]);
+}
 
 export function useVisiblePolling({
   enabled, interval, refreshKey, read,

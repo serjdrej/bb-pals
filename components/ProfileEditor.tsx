@@ -3,7 +3,7 @@ import {
   experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc, type PluginRpcResult,
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantAvatar, type AssistantPreferences, type AssistantProfile } from '../rpc.ts';
-import { profilePresets } from '../ui-logic.ts';
+import { fullTime, profilePresets } from '../ui-logic.ts';
 import { AssistantAvatar as Avatar } from './AssistantAvatar.tsx';
 import { AvatarPicker } from './AvatarPicker.tsx';
 
@@ -109,6 +109,11 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefre
   const [id] = useState(() => profile?.id ?? 'asst_' + crypto.randomUUID());
   const [name, setName] = useState(profile?.name ?? '');
   const [instructions, setInstructions] = useState(profile?.instructions ?? '');
+  const [instructionsBase, setInstructionsBase] = useState(() => ({
+    revision: profile?.instructionsRevision ?? 0,
+    updatedAt: profile?.instructionsUpdatedAt ?? null,
+  }));
+  const [instructionsConflict, setInstructionsConflict] = useState<AssistantProfile>();
   const [preferences, setPreferences] = useState(profile?.preferences ?? defaultPreferences);
   const [avatar, setAvatar] = useState<AssistantAvatar | null>(profile ? profile.avatar : profilePresets[0].avatar);
   const [preset, setPreset] = useState<Preset>(profilePresets[0]);
@@ -174,14 +179,25 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefre
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (confirming || preview || nextPreset) return;
+    if (confirming || preview || nextPreset || instructionsConflict) return;
     if (!name.trim()) {
       setNameError(true);
       nameField.current?.focus();
       return;
     }
     void apply(async () => {
-      await rpc.call('save', { id, name, instructions, preferences: isDraft ? preferences : profile?.preferences ?? preferences, avatar });
+      try {
+        await rpc.call('save', {
+          id, name, instructions, preferences: isDraft ? preferences : profile?.preferences ?? preferences, avatar,
+          expectedInstructionsRevision: instructionsBase.revision,
+        });
+      } catch (cause) {
+        // The legacy save RPC returns its success shape directly. Confirm conflicts by reading the saved revision.
+        const latest = profile && (await rpc.call('list', {}).catch(() => undefined))?.find(item => item.id === id);
+        if (!latest || latest.instructionsRevision === instructionsBase.revision) throw cause;
+        setInstructionsConflict(latest);
+        return;
+      }
       await onSaved(id);
     }, 'Не удалось сохранить профиль.');
   }
@@ -328,13 +344,34 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefre
         <AvatarPicker id={id} name={name} avatar={avatar} onChange={setAvatar} disabled={busy} />
         <div className="assistants-field">
           <div className="assistants-field-line">
-            <label htmlFor={`${inputId}-instructions`}>Инструкции</label>
+            <label htmlFor={`${inputId}-instructions`}>Инструкции / SOP</label>
             <span className="assistants-counter">{instructions.length} / {instructionLimit}</span>
           </div>
           <textarea className="assistants-control" id={`${inputId}-instructions`} value={instructions}
             rows={3} maxLength={instructionLimit} disabled={busy}
             placeholder="Как помощнику отвечать и на что обращать внимание"
             onChange={event => setInstructions(event.target.value)} />
+          {profile && <p className="assistants-hint">
+            Ревизия {instructionsBase.revision} · {instructionsBase.updatedAt === null ? 'До обновления на 0.5.1' : fullTime(instructionsBase.updatedAt)}
+          </p>}
+          {instructionsConflict && <div className="assistants-item-inset">
+            <p role="alert">Инструкции изменились в другой вкладке. Ваш ввод сохранён.</p>
+            <p className="assistants-hint">Текущая ревизия {instructionsConflict.instructionsRevision} · {
+              instructionsConflict.instructionsUpdatedAt === null ? 'До обновления на 0.5.1' : fullTime(instructionsConflict.instructionsUpdatedAt)
+            }</p>
+            <p className="assistants-note-body">{instructionsConflict.instructions || 'Инструкции пусты'}</p>
+            <div className="assistants-actions">
+              <button type="button" className="assistants-button" disabled={busy} onClick={() => {
+                setInstructionsBase({ revision: instructionsConflict.instructionsRevision, updatedAt: instructionsConflict.instructionsUpdatedAt });
+                setInstructionsConflict(undefined);
+              }}>Оставить мой ввод</button>
+              <button type="button" className="assistants-button" disabled={busy} onClick={() => {
+                setInstructions(instructionsConflict.instructions);
+                setInstructionsBase({ revision: instructionsConflict.instructionsRevision, updatedAt: instructionsConflict.instructionsUpdatedAt });
+                setInstructionsConflict(undefined);
+              }}>Взять текущие инструкции</button>
+            </div>
+          </div>}
           {profile?.threadId && (
             <p className="assistants-hint">Инструкции применятся при следующем запуске сессии провайдера.</p>
           )}
@@ -343,7 +380,8 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefre
         <div className="assistants-form-end">
           {error && <p role="alert" className="assistants-error">{error}</p>}
           <div className="assistants-actions">
-            <button type="submit" className="assistants-button assistants-primary" disabled={busy || confirming || !!preview || !!nextPreset}>Сохранить профиль</button>
+            <button type="submit" className="assistants-button assistants-primary"
+              disabled={busy || confirming || !!preview || !!nextPreset || !!instructionsConflict}>Сохранить профиль</button>
             <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={onCancel}>Отмена</button>
             {canDiscard && !confirming && (
               <button ref={discardButton} type="button" className="assistants-button assistants-quiet assistants-danger assistants-discard"

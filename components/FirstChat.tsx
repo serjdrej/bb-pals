@@ -2,18 +2,11 @@ import { useRef, useState } from 'react';
 import {
   experimental_NewThreadComposer as NewThreadComposer, experimental_useRpcQuery, useRpc, type NewThreadRequest,
 } from '@get-bb/plugin-sdk/app';
-import { assistantsRpc, type AssistantProfile } from '../rpc.ts';
+import { assistantsRpc, type AssistantPreferences, type AssistantProfile } from '../rpc.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 
-export function FirstChat({ profile, onStarted }: {
-  profile: AssistantProfile;
-  onStarted(threadId: string): Promise<void>;
-}) {
-  const rpc = useRpc<typeof assistantsRpc>();
-  const { hostId, projectId: selectedProject, model } = profile.preferences;
+export function useAssistantComposerDefaults({ hostId, projectId: selectedProject, model }: AssistantPreferences) {
   const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {}, enabled: !!hostId });
-  const [error, setError] = useState('');
-  const submission = useRef<Promise<void> | null>(null);
   const personalProjectId = catalog.data?.personalProjectId;
   const projectId = selectedProject ?? (hostId ? personalProjectId : undefined) ?? undefined;
   const environment: NewThreadRequest['environment'] | undefined = hostId && projectId
@@ -23,6 +16,44 @@ export function FirstChat({ profile, onStarted }: {
     }
     : undefined;
   const waitingForCatalog = !!hostId && (!catalog.data || !projectId);
+  return {
+    props: {
+      defaultProjectId: projectId,
+      defaultEnvironment: environment,
+      defaultProviderId: model?.providerId,
+      defaultModel: model?.model,
+      defaultReasoningLevel: model?.reasoningLevel,
+      defaultServiceTier: model?.serviceTier,
+    },
+    waitingForCatalog,
+    catalog,
+  };
+}
+
+export function ComposerCatalogState({ catalog, loadingLabel }: {
+  catalog: ReturnType<typeof useAssistantComposerDefaults>['catalog'];
+  loadingLabel: string;
+}) {
+  if (!catalog.error && !catalog.data) return <p role="status" aria-busy="true">{loadingLabel}</p>;
+  return (
+    <div className="assistants-query-error">
+      <p role="alert" className="assistants-error">
+        {catalog.error ? 'Не удалось загрузить проекты.' : 'Личный проект для выбранной машины недоступен.'}
+      </p>
+      <button type="button" className="assistants-button" disabled={catalog.isFetching}
+        onClick={() => void catalog.refetch()}>Повторить</button>
+    </div>
+  );
+}
+
+export function FirstChat({ profile, onStarted }: {
+  profile: AssistantProfile;
+  onStarted(threadId: string): Promise<void>;
+}) {
+  const rpc = useRpc<typeof assistantsRpc>();
+  const { props, waitingForCatalog, catalog } = useAssistantComposerDefaults(profile.preferences);
+  const [error, setError] = useState('');
+  const submission = useRef<Promise<void> | null>(null);
 
   function start(request: NewThreadRequest) {
     if (submission.current) return submission.current;
@@ -51,27 +82,14 @@ export function FirstChat({ profile, onStarted }: {
           </div>
         </div>
         {waitingForCatalog ? (
-          catalog.error || catalog.data ? (
-            <div className="assistants-query-error">
-              <p role="alert" className="assistants-error">
-                {catalog.error ? 'Не удалось загрузить проекты.' : 'Личный проект для выбранной машины недоступен.'}
-              </p>
-              <button type="button" className="assistants-button" disabled={catalog.isFetching}
-                onClick={() => void catalog.refetch()}>Повторить</button>
-            </div>
-          ) : <p role="status" aria-busy="true">Загрузка настроек первого чата…</p>
+          <ComposerCatalogState catalog={catalog} loadingLabel="Загрузка настроек первого чата…" />
         ) : (
           <NewThreadComposer
             className="assistants-first-composer"
             layout="document"
             draftKey={'assistant-first-chat-' + profile.id}
             placeholder="Первое сообщение помощнику…"
-            defaultProjectId={projectId}
-            defaultEnvironment={environment}
-            defaultProviderId={model?.providerId}
-            defaultModel={model?.model}
-            defaultReasoningLevel={model?.reasoningLevel}
-            defaultServiceTier={model?.serviceTier}
+            {...props}
             onSubmit={start}
           />
         )}
