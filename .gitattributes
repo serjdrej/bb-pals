@@ -1,1 +1,2 @@
 automation/bb-watch.mjs text eol=lf
+tests/data/bb-watch-v0.4.txt text eol=lf

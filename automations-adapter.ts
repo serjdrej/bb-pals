@@ -1,0 +1,364 @@
+import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import { z } from 'zod';
+import {
+  watchTarget,
+  watchTrigger,
+  type Candidate,
+  type RpcFailure,
+  type RunView,
+  type WatchErrorCode,
+  type WatchTarget,
+} from './rpc.ts';
+
+const messages: Record<WatchErrorCode, string> = {
+  NOT_FOUND: 'Запись не найдена.',
+  NO_THREAD: 'Сначала откройте чат помощника.',
+  UNBOUND: 'Наблюдение не привязано.',
+  ALREADY_BOUND: 'Автоматизация уже привязана к другому профилю.',
+  CONFLICT: 'Данные изменились. Обновите панель.',
+  BUSY: 'Операция уже выполняется.',
+  UNAVAILABLE: 'Automations недоступен.',
+  INCOMPATIBLE: 'Несовместимый ответ Automations.',
+  FORBIDDEN: 'Доступ запрещён.',
+  TARGET_CHANGED: 'Получатель или режим автоматизации изменился. Проверьте привязку.',
+  UNSUPPORTED: 'Эта установка не поддерживает операцию.',
+  INVALID_CONFIG: 'Некорректный конфиг наблюдения.',
+  INVALID_SNAPSHOT: 'Некорректный снимок наблюдения.',
+  GITHUB: 'Не удалось получить данные GitHub.',
+  TIMEOUT: 'Истекло время ожидания.',
+  EXPIRED: 'Результат теста больше недоступен.',
+  INTERNAL: 'Не удалось выполнить операцию.',
+};
+
+export class WatchFault extends Error {
+  readonly code: WatchErrorCode;
+  constructor(code: WatchErrorCode, message = messages[code]) {
+    super(message);
+    this.code = code;
+  }
+}
+export function failure(error: unknown): RpcFailure {
+  const { code, message } = error instanceof WatchFault ? error : new WatchFault('INTERNAL');
+  return { ok: false, code, message, retryable: ['BUSY', 'UNAVAILABLE', 'TIMEOUT', 'GITHUB'].includes(code) };
+}
+
+function externalFault(error: unknown) {
+  const { name, status, code, cause } = (error ?? {}) as {
+    name?: string;
+    status?: number;
+    code?: string;
+    cause?: unknown;
+  };
+  if (status === 403 || status === 401) return new WatchFault('FORBIDDEN');
+  if (status === 409) return new WatchFault('CONFLICT');
+  if (
+    name === 'ZodError' ||
+    name === 'SyntaxError' ||
+    ['invalid_output', 'non_json_result', 'invalid_response', 'unknown_method', 'invalid_input'].includes(
+      code ?? '',
+    ) ||
+    status === 400 ||
+    status === 422
+  )
+    return new WatchFault('INCOMPATIBLE');
+  if (
+    ['AbortError', 'TimeoutError', 'BbRequestTimeoutError'].includes(name ?? '') ||
+    code === 'ETIMEDOUT' ||
+    status === 504 ||
+    status === 408
+  )
+    return new WatchFault('TIMEOUT');
+  if (status === 404 || status === 503 || status === 502 || error instanceof TypeError || cause)
+    return new WatchFault('UNAVAILABLE');
+  return new WatchFault('INTERNAL');
+}
+
+const str = z.string();
+const nonempty = str.min(1);
+const ms = z.int().nonnegative();
+const status = z.enum(['running', 'succeeded', 'failed', 'skipped']);
+const workspace = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('personal') }),
+  z.strictObject({
+    type: z.literal('unmanaged'),
+    path: nonempty.nullable(),
+    branch: z.strictObject({ kind: z.enum(['existing', 'new']), name: nonempty }).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('managed-worktree'),
+    baseBranch: z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('named'), name: nonempty }),
+      z.strictObject({ kind: z.literal('default') }),
+    ]),
+  }),
+]);
+const agent = z.strictObject({
+  mode: z.literal('agent'),
+  prompt: nonempty,
+  providerId: nonempty,
+  model: nonempty,
+  reasoningLevel: nonempty,
+  permissionMode: z.enum(['accept-edits', 'auto', 'full']),
+  serviceTier: nonempty.optional(),
+  targetThreadId: nonempty.optional(),
+  environment: z.discriminatedUnion('type', [
+    z.strictObject({ type: z.literal('reuse'), environmentId: nonempty }),
+    z.strictObject({ type: z.literal('project-default') }),
+    z
+      .strictObject({ type: z.literal('host'), hostId: nonempty.optional(), workspace })
+      .refine(env => env.workspace.type === 'personal' || env.hostId !== undefined),
+  ]),
+});
+const script = z.strictObject({
+  mode: z.literal('script'),
+  interpreter: z.enum(['bash', 'sh', 'node', 'python3']).optional(),
+  script: nonempty.max(262144).optional(),
+  scriptFile: nonempty.optional(),
+  storedScriptPath: nonempty.optional(),
+  timeoutMs: z.int().positive().max(900000),
+  env: z.record(str, str).optional(),
+  workingDirectory: z.discriminatedUnion('type', [
+    z.strictObject({ type: z.literal('automation-storage') }),
+    z.strictObject({ type: z.literal('project') }),
+    z.strictObject({ type: z.literal('path'), path: nonempty }),
+  ]),
+});
+const identity = { id: watchTarget.shape.automationId, projectId: watchTarget.shape.projectId, name: str };
+const automation = z.strictObject({
+  ...identity,
+  enabled: z.boolean(),
+  trigger: watchTrigger,
+  execution: z.discriminatedUnion('mode', [agent, script]),
+  origin: z.enum(['human', 'app', 'agent']),
+  createdByThreadId: nonempty.nullable(),
+  nextRunAt: ms.nullable(),
+  lastRunAt: ms.nullable(),
+  runCount: ms,
+  lastRunStatus: status.nullable(),
+  lastRunThreadId: nonempty.nullable(),
+  lastError: str.nullable(),
+  createdAt: ms,
+  updatedAt: ms,
+});
+const detail = automation.extend({
+  execution: z.discriminatedUnion('mode', [
+    agent,
+    script.extend({ resolvedWorkingDirectory: nonempty.nullable() }),
+  ]),
+});
+const problem = z.discriminatedUnion('problem', [
+  z.strictObject({ ...identity, problem: z.literal('invalid-stored-data') }),
+  automation.extend({
+    problem: z.literal('missing-agent-prompt'),
+    execution: agent.extend({ prompt: z.literal('') }),
+  }),
+]);
+const read = z.union([automation, problem]);
+const run = z.strictObject({
+  id: nonempty,
+  automationId: nonempty,
+  runMode: z.enum(['script', 'agent']),
+  threadId: nonempty.nullable(),
+  status,
+  trigger: z.enum(['manual', 'schedule']),
+  skipReason: str.nullable(),
+  error: str.nullable(),
+  output: str.nullable(),
+  exitCode: z.int().nullable(),
+  scheduledFor: ms,
+  startedAt: ms,
+  finishedAt: ms.nullable(),
+});
+const page = z.strictObject({ runs: z.array(run), nextCursor: nonempty.nullable() });
+export type Automation = z.infer<typeof automation>;
+type Run = z.infer<typeof run>;
+
+export function recipient(a: Automation) {
+  return a.execution.mode === 'script' ? a.execution.env?.BB_WATCH_THREAD_ID : a.execution.targetThreadId;
+}
+
+export function runView(r: Run, recognized: boolean): RunView {
+  let outcome: RunView['outcome'] = 'success';
+  let count = null;
+  let summary = null;
+  if (r.status === 'running') outcome = 'running';
+  if (r.status === 'failed') {
+    outcome = 'error';
+    summary = r.exitCode === null ? 'Ошибка выполнения.' : `Код выхода: ${r.exitCode}.`;
+  }
+  if (r.status === 'skipped') {
+    const suppressed = r.skipReason === 'wakeAgent false';
+    outcome =
+      r.runMode === 'script' && r.exitCode === 0 && (suppressed || (recognized && r.skipReason === 'empty output'))
+        ? 'quiet'
+        : 'skipped';
+    if (suppressed) summary = 'Сценарий подавил уведомление.';
+    else if (outcome === 'skipped')
+      summary =
+        r.skipReason === 'empty output'
+          ? 'Пустой вывод.'
+          : /interrupt/i.test(r.skipReason ?? '')
+            ? 'Прогон прерван.'
+            : 'Раннер пропустил выполнение. Подробности в Automations.';
+  }
+  if (recognized && r.runMode === 'script' && r.status === 'succeeded' && r.exitCode === 0) {
+    const match = /^bb watch: ([1-9]\d*) actionable changes sent(?:\r?\n)?(?![\s\S])/.exec(r.output ?? '');
+    if (match && Number.isSafeInteger(Number(match[1]))) {
+      outcome = 'events';
+      count = Number(match[1]);
+    }
+  }
+  return {
+    id: r.id,
+    startedAt: r.startedAt,
+    finishedAt: r.finishedAt,
+    trigger: r.trigger,
+    status: r.status,
+    outcome,
+    count,
+    exitCode: r.exitCode,
+    summary,
+  };
+}
+
+export function automationsAdapter(sdk: BbPluginApi['sdk']) {
+  async function rpc<T>(method: string, input: Record<string, string | number>, outputSchema: z.ZodType<T>) {
+    try {
+      return await sdk.plugins.callRpc({
+        pluginId: 'automations',
+        method,
+        input,
+        outputSchema,
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (error) {
+      throw externalFault(error);
+    }
+  }
+  function list(input: { projectId: string } | { targetThreadId: string }) {
+    return rpc('automations_list', input, z.array(read));
+  }
+  function checkPair(a: { projectId: string; id: string }, k: WatchTarget) {
+    if (a.projectId !== k.projectId || a.id !== k.automationId) throw new WatchFault('TARGET_CHANGED');
+  }
+  async function get(k: WatchTarget) {
+    let item;
+    try {
+      item = await rpc('automations_get', k, z.union([detail, problem]));
+    } catch (error) {
+      if (error instanceof WatchFault && error.code === 'INTERNAL') {
+        const records = await list({ projectId: k.projectId });
+        if (!records.some(a => a.projectId === k.projectId && a.id === k.automationId))
+          throw new WatchFault('NOT_FOUND');
+      }
+      throw error;
+    }
+    checkPair(item, k);
+    return item;
+  }
+  async function candidates(thread: { id: string; projectId: string }, projectId?: string) {
+    const queries = projectId
+      ? [list({ projectId })]
+      : [list({ targetThreadId: thread.id }), list({ projectId: thread.projectId })];
+    const results = await Promise.allSettled(queries);
+    if (results.every(r => r.status === 'rejected')) throw results[0].reason;
+    const found = new Map<string, Candidate>();
+    for (const [i, result] of results.entries()) {
+      if (result.status !== 'fulfilled') continue;
+      for (const a of result.value) {
+        if ('problem' in a || ((projectId || i === 1) && a.projectId !== (projectId ?? thread.projectId)))
+          continue;
+        const explicit = recipient(a);
+        if (explicit !== undefined && explicit !== thread.id) continue;
+        const match =
+          explicit === thread.id ? (a.execution.mode === 'script' ? 'watch-env' : 'target-thread') : 'manual';
+        if (!projectId && (match === 'manual' || (i === 1 && match !== 'watch-env'))) continue;
+        found.set(a.projectId + '/' + a.id, {
+          target: { projectId: a.projectId, automationId: a.id },
+          mode: a.execution.mode,
+          name: a.name,
+          enabled: a.enabled,
+          match,
+        });
+      }
+    }
+    return { items: [...found.values()], partial: results.some(r => r.status === 'rejected') };
+  }
+  async function history(k: WatchTarget, recognized: boolean) {
+    const runs: RunView[] = [];
+    let lastCompleted: RunView | null = null;
+    function normalize(records: Run[]) {
+      return records.map(r => {
+        if (r.automationId !== k.automationId) throw new WatchFault('TARGET_CHANGED');
+        return runView(r, recognized);
+      });
+    }
+    try {
+      const first = await rpc('automations_runs', { ...k, limit: 10 }, page);
+      runs.push(...normalize(first.runs));
+      lastCompleted = runs.find(r => r.status !== 'running') ?? null;
+      if (!lastCompleted && first.nextCursor) {
+        const next = await rpc('automations_runs', { ...k, limit: 10, cursor: first.nextCursor }, page);
+        lastCompleted = normalize(next.runs).find(r => r.status !== 'running') ?? null;
+      }
+      return { runs, lastCompleted, historyState: 'ready' as const };
+    } catch {
+      return { runs, lastCompleted, historyState: 'unavailable' as const };
+    }
+  }
+  async function host(a: Automation) {
+    const execution = a.execution;
+    const id =
+      execution.mode === 'script'
+        ? ((await sdk.system.config().catch(() => null))?.primaryHostId ?? null)
+        : execution.environment.type === 'host'
+          ? (execution.environment.hostId ?? null)
+          : null;
+    const name = id && (await sdk.hosts.list().catch(() => [])).find(h => h.id === id)?.name;
+    const label =
+      execution.mode === 'script' ? (name ? name + ' · сервер BB' : 'Сервер BB') : name || 'Окружение треда';
+    return { id, label };
+  }
+
+  // Cache only badge fields. In-flight reads share a promise and cannot repopulate an invalidated entry.
+  type Badge = { paused: boolean; failed: boolean };
+  const cache = new Map<string, { expires: number; data: Promise<Map<string, Badge>> }>();
+  function badges(projectId: string) {
+    const now = Date.now();
+    for (const [key, entry] of cache) if (entry.expires <= now) cache.delete(key);
+    const cached = cache.get(projectId);
+    if (cached) return cached.data;
+    const data = list({ projectId }).then(rows => {
+      const values = new Map<string, Badge>();
+      for (const a of rows)
+        if (a.projectId === projectId && !('problem' in a))
+          values.set(a.id, { paused: !a.enabled, failed: a.lastRunStatus === 'failed' });
+      return values;
+    });
+    cache.set(projectId, { expires: now + 30000, data });
+    void data.catch(() => {
+      if (cache.get(projectId)?.data === data) cache.delete(projectId);
+    });
+    return data;
+  }
+  return {
+    get,
+    candidates,
+    history,
+    host,
+    badges,
+    invalidate: (projectId: string) => cache.delete(projectId),
+    async setEnabled(k: WatchTarget, enabled: boolean) {
+      checkPair(await rpc(enabled ? 'automations_resume' : 'automations_pause', k, automation), k);
+    },
+    async run(k: WatchTarget, requestId: string, recognized: boolean) {
+      const result = await rpc(
+        'automations_run',
+        { ...k, idempotencyKey: 'bb-assistants:' + requestId },
+        z.strictObject({ run }),
+      );
+      if (result.run.automationId !== k.automationId) throw new WatchFault('TARGET_CHANGED');
+      return runView(result.run, recognized);
+    },
+  };
+}

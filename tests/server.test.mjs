@@ -1,130 +1,23 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import plugin from '../server.ts';
+import { automaticAvatar, resolveAvatarDisplay } from '../avatars.ts';
 import { assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
+import { harness, makeThread } from './server-fixture.mjs';
 
-const pluginId = 'bb-assistants';
 const otherId = 'asst_86ad98cd-9d69-4553-9a85-062445b97bf7';
-const v1 = `CREATE TABLE assistant_profiles (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      instructions TEXT NOT NULL,
-      preferences_json TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    )`;
 
-function migrate(db, migrations) {
-  db.exec('CREATE TABLE IF NOT EXISTS _bb_migrations (id INTEGER PRIMARY KEY, statement_hash TEXT NOT NULL)');
-  const read = db.prepare('SELECT statement_hash FROM _bb_migrations WHERE id = ?');
-  const record = db.prepare('INSERT INTO _bb_migrations (id, statement_hash) VALUES (?, ?)');
-  db.exec('BEGIN');
-  try {
-    for (const [index, sql] of migrations.entries()) {
-      const hash = createHash('sha256').update(sql).digest('hex');
-      const applied = read.get(index);
-      if (applied) {
-        assert.equal(hash, applied.statement_hash, `Migration ${index} changed`);
-      } else {
-        db.exec(sql);
-        record.run(index, hash);
-      }
-    }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-}
-
-function makeThread(id, patch = {}) {
-  return {
-    id, title: null, titleFallback: null, visibility: 'hidden', originPluginId: pluginId,
-    createdAt: 100, updatedAt: 200, archivedAt: null, deletedAt: null,
-    parentThreadId: null, sourceThreadId: null, ...patch,
-  };
-}
-
-function harness(t, { rows = [], metadata = new Map(), legacy = false, importedId = '' } = {}) {
-  const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
-  if (legacy) {
-    migrate(db, [v1]);
-    db.prepare('INSERT INTO assistant_profiles VALUES (?, ?, ?, ?, ?)')
-      .run(profileInput.id, profileInput.name, profileInput.instructions, JSON.stringify(profileInput.preferences), 123);
-  }
-
-  const invalidate = t.mock.fn();
-  const warn = t.mock.fn();
-  let handlers;
-  let contract;
-  let configure;
-  let onSettingsChange;
-  const threads = {
-    list: t.mock.fn(async ({ archived = false, originPluginId, threadIds, includeHidden, offset = 0, limit = 200 }) => rows
-      .filter(row => row.deletedAt === null && (row.archivedAt !== null) === archived
-        && (includeHidden || row.visibility !== 'hidden')
-        && (!originPluginId || row.originPluginId === originPluginId)
-        && (!threadIds || threadIds.includes(row.id)))
-      .slice(offset, offset + limit)),
-    experimental_listPluginMetadata: t.mock.fn(async ({ threadIds }) => {
-      assert.ok(threadIds.length > 0 && threadIds.length <= 200);
-      return { threads: threadIds.filter(id => metadata.has(id)).map(threadId => ({ threadId, metadata: metadata.get(threadId) })) };
-    }),
-    spawn: t.mock.fn(async ({ title, visibility, pluginMetadata }) => {
-      const thread = makeThread('thr_spawned', { title, visibility });
-      rows.push(thread);
-      metadata.set(thread.id, pluginMetadata);
-      return thread;
-    }),
-    update: t.mock.fn(async ({ threadId, title }) => {
-      const thread = rows.find(row => row.id === threadId);
-      assert.ok(thread);
-      thread.title = title;
-      return thread;
-    }),
-  };
-  // Minimal BbPluginApi mock. SQLite and RPC validation run against the real implementations.
-  const bb = {
-    pluginId,
-    log: { warn },
-    settings: { define: () => ({
-      get: async () => ({ threadId: importedId }),
-      onChange: callback => { onSettingsChange = callback; },
-    }) },
-    storage: { database: () => db, migrate },
-    sdk: { threads },
-    agents: { configure: callback => { configure = callback; } },
-    rpc: {
-      register(schema, methods) { contract = schema; handlers = methods; },
-      experimental_invalidate: invalidate,
-    },
-  };
-  plugin(bb);
-  return {
-    db, threads, invalidate, warn,
-    reload: () => plugin(bb),
-    async call(method, input = {}) {
-      const result = await handlers[method](contract[method].input.parse(input));
-      return contract[method].output.parse(result);
-    },
-    configure: context => configure(context),
-    importThread(id) { importedId = id; onSettingsChange(); },
-  };
-}
-
-test('migration v1 → v2 preserves the existing profile and is safe to reload', async t => {
+test('migration v1 → v3 preserves the existing profile and is safe to reload', async t => {
   const { call, db, reload } = harness(t, { legacy: true });
   const expected = [{ ...profileInput, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
   assert.deepEqual(await call('list'), expected);
   assert.deepEqual({ ...db.prepare('SELECT * FROM assistant_profiles').get() }, {
     id: assistantId, name: profileInput.name, instructions: profileInput.instructions,
-    preferences_json: JSON.stringify(profileInput.preferences), created_at: 123, avatar_json: null, updated_at: null,
+    preferences_json: JSON.stringify(profileInput.preferences), watch_project_id: null, watch_automation_id: null, watch_revision: 0,
+    created_at: 123, avatar_json: null, updated_at: null,
   });
   reload();
   assert.deepEqual(await call('list'), expected);
-  assert.equal(db.prepare('SELECT count(*) AS count FROM _bb_migrations').get().count, 2);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM _bb_migrations').get().count, 3);
 });
 
 test('list treats malformed or unsupported avatar JSON as null', async t => {
@@ -156,7 +49,7 @@ test('save creates a draft, then updates its fields and timestamp', async t => {
   assert.equal((await call('list'))[0].avatar, null);
   await call('save', edited);
   await call('save', { ...profileInput, name: edited.name, instructions: edited.instructions });
-  assert.equal((await call('list'))[0].avatar, null);
+  assert.deepEqual((await call('list'))[0].avatar, avatar);
   assert.equal(invalidate.mock.callCount(), 5);
 });
 
@@ -315,4 +208,155 @@ test('agents.configure injects current profile instructions for owned and import
     assert.deepEqual(configure({ ...config, thread: { ...thread, ...patch } }), { tools: [], skills: [] });
   }
   assert.deepEqual(configure({ thread, pluginMetadata: {} }), { tools: [], skills: [] });
+});
+
+
+test('v2 imported, linked and draft rows survive migration, repeated import and legacy saves', async t => {
+  const ids = ['thr_import', assistantId, otherId];
+  const old = [null, avatar, { v: 1, kind: 'icon', icon: 'Bot', color: 'jade' }];
+  const rows = [makeThread(ids[0], { originPluginId: null }), makeThread('thr_owned')];
+  const h = harness(t, {
+    importedId: ids[0],
+    rows,
+    metadata: new Map([['thr_owned', { assistantId }]]),
+    initV2(db) {
+      const insert = db.prepare('INSERT INTO assistant_profiles VALUES (?,?,?,?,?,?,?)');
+      ids.forEach((id, i) =>
+        insert.run(
+          id,
+          id,
+          'old',
+          JSON.stringify(profileInput.preferences),
+          i + 1,
+          old[i] && JSON.stringify(old[i]),
+          50 + i,
+        ),
+      );
+    },
+  });
+  const before = await h.call('list');
+  assert.deepEqual(
+    before.map(p => [p.id, p.threadId, p.avatar]),
+    [
+      [ids[0], ids[0], null],
+      [assistantId, 'thr_owned', avatar],
+      [otherId, null, old[2]],
+    ],
+  );
+  h.reload();
+  assert.deepEqual(await h.call('list'), before);
+  const read = h.db.prepare(
+    'SELECT watch_project_id, watch_automation_id, watch_revision, created_at FROM assistant_profiles WHERE id=?',
+  );
+  assert.deepEqual(
+    { ...read.get(ids[0]) },
+    { watch_project_id: null, watch_automation_id: null, watch_revision: 0, created_at: 1 },
+  );
+  h.db
+    .prepare(
+      "UPDATE assistant_profiles SET watch_project_id='proj_p',watch_automation_id='auto_a',watch_revision=3 WHERE id=?",
+    )
+    .run(ids[0]);
+  const bound = read.get(ids[0]);
+  await h.call('save', { ...profileInput, id: ids[0], avatar });
+  await h.call('save', { ...profileInput, id: ids[0] });
+  assert.deepEqual((await h.call('list'))[0].avatar, avatar);
+  assert.deepEqual(read.get(ids[0]), bound);
+});
+
+for (const [kind, avatar] of [
+  ['active', null],
+  ['archived', { v: 1, kind: 'preset', presetId: 'unknown', color: 'rose' }],
+  ['imported', { v: 1, kind: 'icon', icon: 'Bot', color: 'iris' }],
+  ['emoji', { v: 1, kind: 'emoji', emoji: '🔭', color: 'jade' }],
+  ['initials', { v: 1, kind: 'initials', color: 'brass' }],
+  ['explicit', automaticAvatar(otherId)],
+])
+  test('clone saved profile: ' + kind, async t => {
+    const thread = makeThread('thr_source', { archivedAt: kind === 'archived' ? 100 : null });
+    const id = kind === 'imported' ? thread.id : assistantId;
+    const h = harness(t, {
+      rows: [thread],
+      importedId: thread.id,
+      metadata: kind === 'imported' ? new Map() : new Map([[thread.id, { assistantId }]]),
+    });
+    await h.call('list');
+    const preferences = {
+      projectId: 'proj_x',
+      hostId: 'host_x',
+      model: { providerId: 'test', model: 'x', reasoningLevel: 'high' },
+    };
+    await h.call('save', { ...profileInput, id, avatar, preferences });
+    h.db
+      .prepare(
+        "UPDATE assistant_profiles SET watch_project_id='proj_x', watch_automation_id='auto_x', watch_revision=7 WHERE id=?",
+      )
+      .run(id);
+    const source = (await h.call('list'))[0];
+    assert.deepEqual(await h.call('cloneProfile', { id, draftId: otherId }), { ok: true, data: { id: otherId } });
+    assert.equal((await h.call('cloneProfile', { id, draftId: otherId })).code, 'CONFLICT');
+    assert.equal((await h.call('cloneProfile', { id: otherId, draftId: otherId })).code, 'CONFLICT');
+    const [original, copy] = await h.call('list');
+    assert.deepEqual(original, source);
+    assert.deepEqual(
+      [copy.id, copy.name, copy.instructions, copy.preferences, copy.threadId, copy.archived],
+      [otherId, source.name, source.instructions, preferences, null, false],
+    );
+    if (avatar?.kind === 'initials') assert.deepEqual(copy.avatar, avatar);
+    else assert.deepEqual(resolveAvatarDisplay(otherId, copy.avatar), resolveAvatarDisplay(id, avatar));
+    assert.equal((await h.call('watchGet', { id: otherId })).data.state, 'unbound');
+    for (let i = 0; i < 2; i++)
+      assert.deepEqual(await h.call('start', { id: otherId, request: composerRequest }), {
+        threadId: 'thr_spawned',
+      });
+    assert.equal(h.threads.spawn.mock.callCount(), 1);
+  });
+
+test('archive resolves hidden root, previews visible descendants, returns actual cascade and restores only root', async t => {
+  const thread = makeThread('thr_import', { originPluginId: null });
+  const h = harness(t, { rows: [thread], importedId: thread.id });
+  const id = thread.id;
+  const cascadeArgs = { threadIds: [id], action: 'archive' };
+  h.threads.experimental_listCascade = t.mock.fn(async args => {
+    assert.deepEqual(args, cascadeArgs);
+    return { threads: [{ threadId: id, cascadeThreadIds: ['thr_child'] }] };
+  });
+  const affected = [id, 'thr_child', 'thr_hidden'];
+  h.threads.archive = t.mock.fn(async args => {
+    assert.deepEqual(args, { threadId: id });
+    thread.archivedAt = 200;
+    return { ok: true, archivedThreadIds: affected };
+  });
+  h.threads.unarchive = t.mock.fn(async args => {
+    assert.deepEqual(args, { threadId: id });
+    thread.archivedAt = null;
+    return { ok: true };
+  });
+  assert.deepEqual((await h.call('archivePreview', { id })).data, {
+    threadId: id,
+    archived: false,
+    visibleDependentCount: 1,
+    watch: 'unbound',
+  });
+  const input = { id, expectedThreadId: id, confirmCascade: true, archived: true };
+  assert.equal((await h.call('setArchived', { ...input, confirmCascade: false })).code, 'CONFLICT');
+  assert.equal((await h.call('setArchived', { ...input, expectedThreadId: 'thr_stale' })).code, 'TARGET_CHANGED');
+  assert.deepEqual((await h.call('setArchived', input)).data, { id, archived: true, affectedThreadIds: affected });
+  assert.deepEqual((await h.call('setArchived', input)).data.affectedThreadIds, []);
+  assert.equal(h.threads.archive.mock.callCount(), 1);
+  assert.deepEqual((await h.call('setArchived', { ...input, archived: false })).data, {
+    id,
+    archived: false,
+    affectedThreadIds: [id],
+  });
+  assert.equal(h.threads.unarchive.mock.callCount(), 1);
+  thread.archivedAt = 500;
+  assert.deepEqual((await h.call('setArchived', input)).data.affectedThreadIds, []);
+  thread.archivedAt = null;
+  h.threads.experimental_listCascade = async () => {
+    throw Error('private SDK details');
+  };
+  assert.equal((await h.call('archivePreview', { id })).code, 'INTERNAL');
+  assert.equal((await h.call('setArchived', input)).code, 'INTERNAL');
+  assert.equal(h.threads.archive.mock.callCount(), 1);
 });

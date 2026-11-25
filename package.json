@@ -6,6 +6,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test \"tests/*.test.mjs\"",
+    "prebuild": "node scripts/check-watch-sha.mjs",
     "build": "bb plugin build"
   },
   "engines": {
@@ -24,6 +25,7 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@types/node": "^24.19.4",
     "@types/react": "^19.0.0",
     "typescript": "^5.7.0"
   }
