@@ -101,6 +101,7 @@ export const watchCandidate = z.strictObject({
   mode,
   enabled: z.boolean(),
   match: z.enum(['target-thread', 'watch-env', 'manual']),
+  updatedAt: ms.optional(),
 });
 export type Candidate = z.infer<typeof watchCandidate>;
 

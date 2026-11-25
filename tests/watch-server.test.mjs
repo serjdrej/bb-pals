@@ -140,7 +140,9 @@ test('pilot discovery, binding CAS, three quiet runs at zero count and legacy ta
     hasThread: true,
   });
   const { items, partial } = (await h.call('watchCandidates', { id })).data;
-  assert.deepEqual(items, [{ target, name: 'bb Watch', mode: 'script', enabled: true, match: 'watch-env' }]);
+  assert.deepEqual(items, [{
+    target, name: 'bb Watch', mode: 'script', enabled: true, match: 'watch-env', updatedAt: h.a.updatedAt,
+  }]);
   assert.equal(partial, false);
   assert.deepEqual(h.calls, [
     { method: 'automations_list', input: { targetThreadId: id } },

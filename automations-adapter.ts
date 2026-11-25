@@ -279,6 +279,7 @@ export function automationsAdapter(sdk: BbPluginApi['sdk']) {
           name: a.name,
           enabled: a.enabled,
           match,
+          updatedAt: a.updatedAt,
         });
       }
     }

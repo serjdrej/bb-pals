@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
-import { assistantRoute, groupProfiles, profileStatus, relativeTime } from '../ui-logic.ts';
+import {
+  assistantRoute, automationUrl, groupProfiles, profilePresets, profileStatus, relativeTime, resolveProfile,
+  runDuration, runOutcome, watchBadge, watchRuns, watchSchedule, watchTime,
+} from '../ui-logic.ts';
 import { profileInput } from './fixtures.mjs';
 
 test('lens finishes match the linear sRGB reference colors', () => {
@@ -105,12 +108,114 @@ test('status follows the live indicator without changing the RPC lifecycle', () 
   assert.equal(profileStatus({ ...profile, threadId: null }).label, 'Без чата');
 });
 
-test('the panel parses new, root and encoded profile routes safely', () => {
-  assert.deepEqual(assistantRoute(''), { kind: 'root' });
-  assert.deepEqual(assistantRoute('new'), { kind: 'new' });
-  assert.deepEqual(assistantRoute('thr_%77atch12/edit'), { kind: 'profile', id: 'thr_watch12', edit: true });
-  assert.deepEqual(assistantRoute('asst_test'), { kind: 'profile', id: 'asst_test', edit: false });
-  for (const path of ['thr_%E0/edit', 'thr_test/edit/extra', 'thr_test/other']) {
-    assert.deepEqual(assistantRoute(path), { kind: 'missing' });
+test('the panel parses routes and decodes the ID once', () => {
+  for (const [path, expected] of [
+    ['', { kind: 'root' }],
+    ['new', { kind: 'new' }],
+    ['thr_%77atch12/edit', { kind: 'profile', id: 'thr_watch12', view: 'edit' }],
+    ['asst_test', { kind: 'profile', id: 'asst_test', view: 'chat' }],
+    ['asst_test/watch', { kind: 'profile', id: 'asst_test', view: 'watch' }],
+    ['thr_%2577atch12/watch', { kind: 'profile', id: 'thr_%77atch12', view: 'watch' }],
+    ...['/watch', 'thr_%E0/watch', 'thr_test/watch/extra', 'thr_test/other', 'thr_test/chat', 'thr_test/'].map(path =>
+      [path, { kind: 'missing' }]),
+  ]) {
+    assert.deepEqual(assistantRoute(path), expected, path);
+  }
+});
+
+test('profile IDs take precedence and legacy thread IDs resolve in all profile views', () => {
+  const profile = makeProfile('asst_test', 10, 'thr_link');
+  const other = makeProfile('thr_link', 20, 'thr_old');
+  for (const suffix of ['', '/edit', '/watch']) {
+    const { id } = assistantRoute('thr_link' + suffix);
+    assert.equal(resolveProfile([profile], id), profile);
+    assert.equal(resolveProfile([profile, other], id), other);
+  }
+  assert.equal(resolveProfile([profile], 'thr_missing'), undefined);
+});
+
+test('all normalized watch outcomes have a label', () => {
+  for (const [outcome, count, label] of [
+    ['running', null, 'Выполняется'], ['quiet', null, 'Тихо'],
+    ['events', 3, 'Найдены события · 3'], ['events', null, 'Найдены события'],
+    ['error', null, 'Ошибка'], ['skipped', null, 'Пропущен'], ['success', null, 'Завершён'],
+  ]) {
+    assert.equal(runOutcome({ outcome, count }), label);
+  }
+});
+
+test('the current run is independent of the last completed outcome, including the quiet pilot', () => {
+  const quiet = { status: 'skipped', outcome: 'quiet', count: null, trigger: 'manual' };
+  const runs = [3, 2, 1].map(id => ({ ...quiet, id }));
+  const pilot = { runCount: 0, runs, lastCompleted: runs[0] };
+  assert.equal(watchRuns(pilot).lastCompleted, runs[0]);
+  assert.deepEqual(pilot.runs.map(runOutcome), ['Тихо', 'Тихо', 'Тихо']);
+  const running = { status: 'running', outcome: 'running', count: null };
+  const lastCompleted = { status: 'failed', outcome: 'error', count: null };
+  assert.deepEqual(watchRuns({ runs: [running], lastCompleted }), { running, lastCompleted });
+  assert.deepEqual(watchRuns({ runs: [running], lastCompleted: null }), { running, lastCompleted: null });
+});
+
+test('watch badge distinguishes pause, failure and stale results', () => {
+  for (const [paused, failed, stale, glyph, label] of [
+    [true, true, false, '!', 'Ошибка наблюдения · Наблюдение на паузе'],
+    [false, true, false, '!', 'Ошибка наблюдения'],
+    [true, false, false, 'Ⅱ', 'Наблюдение на паузе'],
+    [false, false, false, undefined, undefined],
+    [true, true, true, undefined, undefined],
+  ]) {
+    const badge = watchBadge({ paused, failed, stale });
+    assert.equal(badge?.glyph, glyph);
+    assert.equal(badge?.label, label);
+  }
+});
+
+test('schedules retain the time zone and non-daily cron expressions', () => {
+  const timezone = 'Europe/Moscow';
+  for (const [cron, expected] of [
+    ['0 9 * * *', 'Ежедневно в 09:00'],
+    ['7 23 * * *', 'Ежедневно в 23:07'],
+    ['  15 0 * * 1-5  ', '  15 0 * * 1-5  '],
+    ['*/10 * * * *', '*/10 * * * *'],
+    ['60 24 * * *', '60 24 * * *'],
+  ]) {
+    assert.equal(watchSchedule({ triggerType: 'schedule', cron, timezone }), expected + ' · ' + timezone);
+  }
+  const runAt = Date.UTC(2026, 10, 26, 6, 0, 1);
+  assert.equal(watchSchedule({ triggerType: 'once', runAt }), '26 нояб. 2026 г., 06:00:01 · UTC');
+  assert.equal(watchTime(runAt, timezone), '26 нояб. 2026 г., 09:00:01 · Europe/Moscow');
+  assert.equal(watchTime(runAt, 'Invalid/Zone'), watchTime(runAt));
+});
+
+test('run durations cover unfinished runs and elapsed units', () => {
+  for (const [finishedAt, label] of [
+    [null, '—'], [1, '—'], [100, '0 мс'], [231, '131 мс'], [1500, '1 с'],
+    [62_100, '1 мин 2 с'], [3_660_100, '1 ч 1 мин'],
+  ]) {
+    assert.equal(runDuration({ startedAt: 100, finishedAt }), label);
+  }
+});
+
+test('Automation card routes are same-origin and encode each ID independently', () => {
+  for (const [projectId, automationId, suffix] of [
+    ['proj_nuwmz6hgd4', 'auto_3izl3lqt7t4', 'proj_nuwmz6hgd4/auto_3izl3lqt7t4'],
+    ['proj/a?b', 'auto%#в', 'proj%2Fa%3Fb/auto%25%23%D0%B2'],
+  ]) {
+    assert.equal(automationUrl({ projectId, automationId }), '/plugins/automations/automations/' + suffix);
+  }
+});
+
+test('the four profile presets carry the approved text and lens finishes', () => {
+  const descriptions = [
+    ['Пустой', '', 'orbit', 'slate'],
+    ['Наблюдатель релизов и PR', 'Своди изменения отслеживаемых релизов и pull request. Укажи событие, ссылку и что требует внимания. При автоматическом уведомлении опирайся на переданные факты.', 'watch', 'amber'],
+    ['Ревьюер PR', 'Проверяй предложенные изменения на ошибки, регрессии и пробелы в тестах. Для каждого замечания укажи файл, условие воспроизведения и последствия. Отдельно перечисли непроверенное.', 'prism', 'iris'],
+    ['Хранитель документации', 'Сверяй документацию с поведением проекта. Указывай устаревшие места и источники, предлагай минимальные точные правки и сохраняй терминологию автора.', 'folio', 'jade'],
+  ];
+  assert.deepEqual(profilePresets, descriptions.map(([label, instructions, lens, color]) => ({
+    label, name: lens === 'orbit' ? '' : label, instructions, avatar: { v: 1, kind: 'preset', presetId: 'lenses-v1-' + lens, color },
+  })));
+  for (const { avatar } of profilePresets) {
+    assert.equal(resolveAvatarDisplay('thr_watch12', avatar).lens.id, avatar.presetId);
   }
 });

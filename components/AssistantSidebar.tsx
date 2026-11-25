@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { AssistantProfile } from '../rpc.ts';
-import { fullTime, groupProfiles, profileGroups, profileStatus, relativeTime } from '../ui-logic.ts';
+import { fullTime, groupProfiles, profileGroups, profileStatus, relativeTime, watchBadge, type WatchBadge } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { PanelIcon, StatusGlyph } from './PanelUi.tsx';
 
@@ -79,10 +79,11 @@ function ResizeHandle({ asideId, width, setWidth }: {
   );
 }
 
-function ProfileRow({ profile, selected, status, now, size, onOpen, onEdit }: {
+function ProfileRow({ profile, selected, status, badge, now, size, onOpen, onEdit }: {
   profile: AssistantProfile;
   selected: boolean;
   status: ReturnType<typeof profileStatus>;
+  badge?: WatchBadge;
   now: number;
   size: number;
   onOpen(): void;
@@ -91,14 +92,17 @@ function ProfileRow({ profile, selected, status, now, size, onOpen, onEdit }: {
   const relative = relativeTime(profile.updatedAt, now);
   const full = fullTime(profile.updatedAt);
   const editLabel = 'Настройки ' + profile.name;
+  const watch = watchBadge(badge);
+  const watchText = watch ? ' · ' + watch.label : '';
 
   return (
     <div className="assistants-row" data-selected={selected}>
       <button type="button" className="assistants-row-button" aria-current={selected ? 'page' : undefined}
-        aria-label={`${profile.name} · ${status.accessible} · ${relative}`} aria-description={full}
-        data-assistants-tip={`${profile.name} · ${status.label} · ${relative} (${full})`}
+        aria-label={`${profile.name} · ${status.accessible}${watchText} · ${relative}`} aria-description={full}
+        data-assistants-tip={`${profile.name} · ${status.label}${watchText} · ${relative} (${full})`}
         data-assistants-focus={'row:' + profile.id} onClick={onOpen}>
         <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={size} />
+        {watch && <span className="assistants-watch-badge" data-tone={watch.tone} aria-hidden="true">{watch.glyph}</span>}
         <span className="assistants-row-copy">
           <span className="assistants-row-name truncate">{profile.name}</span>
           <span className="assistants-row-status">
@@ -116,12 +120,15 @@ function ProfileRow({ profile, selected, status, now, size, onOpen, onEdit }: {
   );
 }
 
-export function AssistantSidebar({ groups, mobile, selected, selectionRoute, statusOf, now, onOpen, onEdit, onNew, onRetry,
+export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArchiveToggle, notice, badges, statusOf, now, onOpen, onEdit, onNew, onRetry,
   loading, empty, error, fetching }: {
   groups: ReturnType<typeof groupProfiles>;
   mobile: boolean;
   selected?: AssistantProfile;
-  selectionRoute: string;
+  archiveOpen: boolean;
+  onArchiveToggle(): void;
+  notice: string;
+  badges: ReadonlyMap<string, WatchBadge>;
   statusOf(profile: AssistantProfile): ReturnType<typeof profileStatus>;
   now: number;
   onOpen(id: string): void;
@@ -136,14 +143,9 @@ export function AssistantSidebar({ groups, mobile, selected, selectionRoute, sta
   const id = useId();
   const [width, setWidth] = useState(initialWidth);
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === 'true');
-  const [archiveOpen, setArchiveOpen] = useState(false);
   const directory = useRef<HTMLElement>(null);
   const focused = useRef<HTMLElement | null>(null);
   const selectedId = selected?.id;
-  const selectedArchived = selected?.archived;
-  useLayoutEffect(() => {
-    if (selectedArchived) setArchiveOpen(true);
-  }, [selectedId, selectedArchived, selectionRoute]);
   useLayoutEffect(() => {
     const previous = focused.current;
     if (!previous || previous.isConnected || document.activeElement !== document.body) return;
@@ -182,7 +184,7 @@ export function AssistantSidebar({ groups, mobile, selected, selectionRoute, sta
               {key === 'archive' ? (
                 <button type="button" className="assistants-group assistants-archive" aria-expanded={archiveOpen}
                   aria-controls={groupId} aria-label={`Архив, ${profiles.length}`} data-assistants-tip="Архив"
-                  onClick={() => setArchiveOpen(open => !open)}>
+                  onClick={onArchiveToggle}>
                   <span className="assistants-archive-arrow"><PanelIcon name="chevron" size={13} /></span>
                   <span className="assistants-archive-icon"><PanelIcon name="archive" /></span>
                   <span className="assistants-group-label">{label}</span>{count}
@@ -193,7 +195,7 @@ export function AssistantSidebar({ groups, mobile, selected, selectionRoute, sta
               <div id={groupId} hidden={key === 'archive' && !archiveOpen}>
                 {profiles.map(profile => (
                   <ProfileRow key={profile.id} profile={profile} selected={profile.id === selectedId}
-                    status={statusOf(profile)} now={now} size={collapsed && !mobile ? 34 : 28}
+                    status={statusOf(profile)} badge={badges.get(profile.id)} now={now} size={collapsed && !mobile ? 34 : 28}
                     onOpen={() => onOpen(profile.id)} onEdit={() => onEdit(profile.id)} />
                 ))}
               </div>
@@ -202,6 +204,7 @@ export function AssistantSidebar({ groups, mobile, selected, selectionRoute, sta
         })}
         {loading && <p className="assistants-sidebar-message" role="status">Загрузка помощников…</p>}
         {empty && <p className="assistants-sidebar-message">Пока нет профилей</p>}
+        {notice && <p className="assistants-sidebar-message" role="status">{notice}</p>}
         {error && (
           <div className="assistants-sidebar-error">
             <p role="alert">Не удалось загрузить список.</p>

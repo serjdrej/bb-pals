@@ -213,7 +213,8 @@ test('candidate replies expose only the declared Automation fields and match rea
   const schema = assistantsRpc.watchCandidates.output;
   const response = (patch, partial = true) => ({ ok: true, data: { items: [{ ...candidate, ...patch }], partial } });
   for (const match of ['target-thread', 'watch-env', 'manual']) assert.deepEqual(schema.parse(response({ match })), response({ match }));
-  for (const patch of [{ match: 'created-by' }, { mode: 'python3' }, { env: {} }, { execution: {} }, { output: 'text' }]) {
+  assert.deepEqual(schema.parse(response({ updatedAt: 123 })), response({ updatedAt: 123 }));
+  for (const patch of [{ match: 'created-by' }, { mode: 'python3' }, { env: {} }, { execution: {} }, { output: 'text' }, { updatedAt: -1 }]) {
     assert.equal(schema.safeParse(response(patch)).success, false);
   }
   assert.equal(schema.safeParse(response({}, 'yes')).success, false);

@@ -1,8 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import {
-  experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc,
+  experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc, type PluginRpcResult,
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantAvatar, type AssistantPreferences, type AssistantProfile } from '../rpc.ts';
+import { profilePresets } from '../ui-logic.ts';
+import { AssistantAvatar as Avatar } from './AssistantAvatar.tsx';
 import { AvatarPicker } from './AvatarPicker.tsx';
 
 const defaultPreferences: AssistantPreferences = { projectId: null, hostId: null, model: null };
@@ -80,12 +82,25 @@ function FirstChatPreferences({ value, onChange, disabled }: {
   );
 }
 
-export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onDiscardFailed }: {
+type Preset = (typeof profilePresets)[number];
+type ArchivePreview = Extract<PluginRpcResult<typeof assistantsRpc.archivePreview>, { ok: true }>['data'];
+
+const archiveWatchLabels = {
+  enabled: 'Расписание активно.',
+  paused: 'Расписание на паузе.',
+  unbound: 'Наблюдение не привязано.',
+  unknown: 'Состояние связанного расписания неизвестно.',
+};
+
+export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onWatch }: {
   profile?: AssistantProfile;
   onSaved(id: string): Promise<void>;
   onCancel(): void;
   onDiscarded(id: string): Promise<void>;
-  onDiscardFailed(): Promise<void>;
+  onRefresh(): Promise<void>;
+  onCloned(id: string): Promise<void>;
+  onArchived(id: string, notice?: string): Promise<void>;
+  onWatch(): void;
 }) {
   const rpc = useRpc<typeof assistantsRpc>();
   const inputId = useId();
@@ -93,18 +108,34 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onDisca
   const [name, setName] = useState(profile?.name ?? '');
   const [instructions, setInstructions] = useState(profile?.instructions ?? '');
   const [preferences, setPreferences] = useState(profile?.preferences ?? defaultPreferences);
-  const [avatar, setAvatar] = useState<AssistantAvatar | null>(profile?.avatar ?? null);
+  const [avatar, setAvatar] = useState<AssistantAvatar | null>(profile ? profile.avatar : profilePresets[0].avatar);
+  const [preset, setPreset] = useState<Preset>(profilePresets[0]);
+  const [nextPreset, setNextPreset] = useState<Preset>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [archive, setArchive] = useState<{ preview: ArchivePreview; mode?: 'script' | 'agent' }>();
+  const cloneRequest = useRef<{ draftId: string; uncertain: boolean }>(undefined);
   const pending = useRef(false);
   const nameField = useRef<HTMLInputElement>(null);
   const discardButton = useRef<HTMLButtonElement>(null);
   const keepButton = useRef<HTMLButtonElement>(null);
   const restoreDiscardFocus = useRef(false);
+  const archiveButton = useRef<HTMLButtonElement>(null);
+  const cancelArchiveButton = useRef<HTMLButtonElement>(null);
+  const restoreArchiveFocus = useRef(false);
   const isDraft = !profile?.threadId && !profile?.archived;
   const canDiscard = isDraft && !!profile?.id.startsWith('asst_');
   const confirming = canDiscard && confirmDiscard;
+  const canArchive = !!profile?.threadId;
+  const preview = canArchive && archive?.preview.threadId === profile?.threadId ? archive : undefined;
+  const dirty = !!profile && (name !== profile.name || instructions !== profile.instructions ||
+    JSON.stringify(avatar) !== JSON.stringify(profile.avatar) || JSON.stringify(preferences) !== JSON.stringify(profile.preferences));
+  const editedPresetFields = {
+    name: name !== preset.name,
+    instructions: instructions !== preset.instructions,
+    avatar: JSON.stringify(avatar) !== JSON.stringify(preset.avatar),
+  };
   const [nameError, setNameError] = useState(false);
 
   useLayoutEffect(() => {
@@ -114,6 +145,15 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onDisca
       discardButton.current?.focus();
     }
   }, [confirming]);
+
+  useLayoutEffect(() => {
+    if (busy) return;
+    if (preview) cancelArchiveButton.current?.focus();
+    else if (restoreArchiveFocus.current) {
+      restoreArchiveFocus.current = false;
+      archiveButton.current?.focus();
+    }
+  }, [preview, busy]);
 
   async function apply(operation: () => Promise<void>, fallback: string) {
     if (pending.current) return;
@@ -132,7 +172,7 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onDisca
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (confirming) return;
+    if (confirming || preview || nextPreset) return;
     if (!name.trim()) {
       setNameError(true);
       nameField.current?.focus();
@@ -155,23 +195,126 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onDisca
       try {
         await rpc.call('discardDraft', { id });
       } catch (cause) {
-        await onDiscardFailed();
+        await onRefresh();
         throw cause;
       }
       await onDiscarded(id);
     }, 'Не удалось удалить черновик.');
   }
 
+  function applyPreset(next: Preset, keepEdits = false) {
+    setPreset(next);
+    setNextPreset(undefined);
+    if (!keepEdits || !editedPresetFields.name) setName(next.name);
+    if (!keepEdits || !editedPresetFields.instructions) setInstructions(next.instructions);
+    if (!keepEdits || !editedPresetFields.avatar) setAvatar(next.avatar);
+    setNameError(false);
+    if (next.name === '') nameField.current?.focus();
+  }
+
+  function choosePreset(next: Preset) {
+    if (next === preset) {
+      setNextPreset(undefined);
+      if (next.name === '') nameField.current?.focus();
+      return;
+    }
+    if (Object.values(editedPresetFields).some(Boolean)) setNextPreset(next);
+    else applyPreset(next);
+  }
+
+  function clone() {
+    void apply(async () => {
+      const request = cloneRequest.current ??= { draftId: 'asst_' + crypto.randomUUID(), uncertain: false };
+      async function recoverDraft() {
+        const profiles = await rpc.call('list', {}).catch(() => undefined);
+        return profiles?.some(item => item.id === request.draftId && !item.threadId && !item.archived);
+      }
+      const response = await rpc.call('cloneProfile', { id, draftId: request.draftId }).catch(() => undefined);
+      if (!response) {
+        request.uncertain = true;
+        if (!await recoverDraft()) throw new Error('Не удалось подтвердить создание черновика. Повторите клонирование.');
+      } else if (!response.ok) {
+        if (!(response.code === 'CONFLICT' && request.uncertain && await recoverDraft())) {
+          throw new Error(response.message);
+        }
+      }
+      request.uncertain = true;
+      await onCloned(request.draftId);
+    }, 'Не удалось клонировать профиль.');
+  }
+
+  function cancelArchive() {
+    restoreArchiveFocus.current = true;
+    setArchive(undefined);
+    setError('');
+  }
+
+  function prepareArchive() {
+    void apply(async () => {
+      const response = await rpc.call('archivePreview', { id });
+      if (!response.ok) throw new Error(response.message);
+      if (response.data.threadId !== profile?.threadId) {
+        await onRefresh();
+        throw new Error('Чат профиля изменился. Повторите запрос.');
+      }
+      if (response.data.archived) {
+        await onArchived(id);
+        return;
+      }
+      const watch = response.data.watch === 'enabled' || response.data.watch === 'paused'
+        ? await rpc.call('watchGet', { id }).catch(() => undefined)
+        : undefined;
+      setArchive({ preview: response.data, mode: watch?.ok && watch.data.state === 'ready' ? watch.data.mode : undefined });
+    }, 'Не удалось проверить последствия архивации.');
+  }
+
+  function setArchived(archived: boolean, expectedThreadId: string) {
+    void apply(async () => {
+      const response = await rpc.call('setArchived', { id, expectedThreadId, archived, confirmCascade: archived });
+      if (!response.ok) {
+        if (response.code === 'CONFLICT' || response.code === 'TARGET_CHANGED') {
+          cancelArchive();
+          await onRefresh();
+        }
+        throw new Error(response.message);
+      }
+      let notice: string | undefined;
+      if (archived && preview?.mode === 'agent') {
+        const watch = await rpc.call('watchGet', { id }).catch(() => undefined);
+        notice = archiveWatchLabels[watch?.ok && watch.data.state === 'ready' ? (watch.data.enabled ? 'enabled' : 'paused') : 'unknown'];
+      }
+      await onArchived(response.data.id, notice);
+    }, archived ? 'Не удалось архивировать чат.' : 'Не удалось вернуть чат из архива.');
+  }
+
   return (
     <div className="assistants-main-scroll">
       <form className="assistants-form" onSubmit={save} aria-busy={busy || undefined} onKeyDown={event => {
-        if (event.key === 'Escape' && confirming && !pending.current) {
+        if (event.key === 'Escape' && (confirming || preview || nextPreset) && !pending.current) {
           event.preventDefault();
           event.stopPropagation();
-          keep();
+          if (confirming) keep();
+          else if (preview) cancelArchive();
+          else setNextPreset(undefined);
         }
       }}>
         <h2 className="assistants-page-title">{profile ? 'Настройки помощника' : 'Новый помощник'}</h2>
+        {!profile && <fieldset className="assistants-presets" disabled={busy}>
+          <legend>Пресеты</legend>
+          <div className="assistants-preset-options">
+            {profilePresets.map(item => (
+              <button key={item.label} type="button" className="assistants-button" aria-pressed={item === preset}
+                onClick={() => choosePreset(item)}>
+                <Avatar profileId={id} avatar={item.avatar} size={24} />{item.label}
+              </button>
+            ))}
+          </div>
+          {nextPreset && <div className="assistants-confirm" role="group" aria-label="Смена пресета">
+            <span>Применить «{nextPreset.label}» к полям, которые вы изменили?</span>
+            <button type="button" className="assistants-button" onClick={() => applyPreset(nextPreset)}>Заменить изменённые поля</button>
+            <button type="button" className="assistants-button" onClick={() => applyPreset(nextPreset, true)}>Оставить свой ввод</button>
+          </div>}
+        </fieldset>}
         <label className="assistants-field">
           Имя помощника
           <input ref={nameField} className="assistants-control" value={name} required maxLength={80} disabled={busy}
@@ -198,7 +341,7 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onDisca
         <div className="assistants-form-end">
           {error && <p role="alert" className="assistants-error">{error}</p>}
           <div className="assistants-actions">
-            <button type="submit" className="assistants-button assistants-primary" disabled={busy || confirming}>Сохранить профиль</button>
+            <button type="submit" className="assistants-button assistants-primary" disabled={busy || confirming || !!preview || !!nextPreset}>Сохранить профиль</button>
             <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={onCancel}>Отмена</button>
             {canDiscard && !confirming && (
               <button ref={discardButton} type="button" className="assistants-button assistants-quiet assistants-danger assistants-discard"
@@ -213,6 +356,35 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onDisca
             </div>
           )}
         </div>
+        {profile && <div className="assistants-profile-lifecycle">
+          <button type="button" className="assistants-button" disabled={busy || confirming || !!preview} onClick={clone}>
+            {dirty ? 'Клонировать сохранённый профиль' : 'Клонировать профиль'}
+          </button>
+          {profile.threadId && !preview && (profile.archived ? (
+            <button ref={archiveButton} type="button" className="assistants-button" disabled={busy}
+              onClick={() => setArchived(false, profile.threadId!)}>Вернуть из архива</button>
+          ) : (
+            <button ref={archiveButton} type="button" className="assistants-button assistants-danger" disabled={busy}
+              onClick={prepareArchive}>В архив</button>
+          ))}
+          {preview && (
+            <div className="assistants-confirm assistants-archive-confirm" role="group" aria-label="Подтверждение архивации">
+              <p>Видимые зависимые треды · {preview.preview.visibleDependentCount ?? 'число недоступно'}. Вместе с чатом BB может архивировать и скрытые зависимые треды.</p>
+              <p>{archiveWatchLabels[preview.preview.watch]}</p>
+              {preview.preview.watch === 'enabled' && (preview.mode === 'script'
+                ? <p>Расписание продолжит запускаться и может попытаться отправить сообщение в архивный чат</p>
+                : preview.mode === 'agent' ? <p>BB может отключить расписание, если чат указан получателем.</p>
+                  : <p>Сценарий может продолжить запуски после архивации чата.</p>)}
+              <div className="assistants-actions">
+                <button ref={cancelArchiveButton} type="button" className="assistants-button" disabled={busy} onClick={cancelArchive}>Оставить</button>
+                {preview.preview.watch !== 'unbound' && <button type="button" className="assistants-button" disabled={busy}
+                  onClick={onWatch}>Открыть наблюдение</button>}
+                <button type="button" className="assistants-button assistants-danger" disabled={busy}
+                  onClick={() => setArchived(true, preview.preview.threadId)}>Архивировать чат</button>
+              </div>
+            </div>
+          )}
+        </div>}
       </form>
     </div>
   );
