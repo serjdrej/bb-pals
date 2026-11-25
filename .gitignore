@@ -1,0 +1,4 @@
+/node_modules/
+/dist/
+/automation/bb-watch-memory.json
+/automation/bb-watch-memory.json.tmp

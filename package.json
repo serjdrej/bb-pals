@@ -1,0 +1,23 @@
+{
+  "name": "bb-plugin-bb-assistants",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "bb": ">=0.50.1",
+    "bbPluginSdk": ">=0.6.157"
+  },
+  "bb": {
+    "name": "Помощники",
+    "description": "Редактируемые профили помощников и их постоянные чаты в отдельном разделе bb.",
+    "branding": { "icon": "Bot" },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "dependencies": { "zod": "^4.3.6" },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157",
+    "@types/react": "^19.0.0",
+    "typescript": "^5.7.0"
+  }
+}
