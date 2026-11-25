@@ -48,7 +48,7 @@ test('display fallbacks preserve the stored avatar and its authored color', () =
 });
 
 test('custom emoji accepts one emoji grapheme after trimming', () => {
-  for (const emoji of ['🔭', '👩🏽‍💻', '🇷🇺', '7️⃣']) assert.equal(validateEmoji(' ' + emoji + ' '), emoji);
+  for (const emoji of ['🔭', '👩🏽‍💻', '🇷🇺', '🇷', '7️⃣']) assert.equal(validateEmoji(' ' + emoji + ' '), emoji);
   for (const value of ['', 'hello', 'Я', '7', 'A\u20E3', '\u20E3', '🔭🦉', '🚀 x', '😀' + '\u0301'.repeat(31)]) {
     assert.equal(validateEmoji(value), null);
   }
@@ -95,6 +95,8 @@ test('status follows the live indicator without changing the RPC lifecycle', () 
   });
   assert.equal(profileStatus(profile, { ...waiting, indicator: 'runtime', indicatorLabel: null }).label, 'В работе');
   assert.equal(profileStatus(profile, { ...waiting, indicator: 'none', runtimeStatus: 'waiting-for-host' }).label, 'Ждёт машину');
+  assert.equal(profileStatus(profile, { ...waiting, indicator: 'runtime', runtimeStatus: 'future', indicatorLabel: 'Resuming' }).label, 'Resuming');
+  assert.equal(profileStatus(profile, { ...waiting, indicator: 'future', indicatorLabel: '' }).label, 'В работе');
   assert.deepEqual(profileStatus(profile, { ...waiting, indicator: 'future-status', indicatorLabel: 'New status' }), {
     label: 'New status', accessible: 'New status', indicator: 'none', kind: 'thread',
   });

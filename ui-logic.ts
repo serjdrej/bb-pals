@@ -70,7 +70,8 @@ export function profileStatus(profile: AssistantProfile, thread?: PluginSidebarT
   const { indicator, indicatorLabel, runtimeStatus, status } = thread;
   const known = indicatorLabels.get(indicator);
   const runtime = indicator === 'runtime' || indicator === 'none';
-  const label = known ?? (runtime ? runtimeLabels.get(runtimeStatus) : indicatorLabel) ?? runtimeLabels.get(status) ?? open;
+  const label = known ?? (runtime ? runtimeLabels.get(runtimeStatus) : undefined)
+    ?? (indicatorLabel || runtimeLabels.get(status)) ?? open;
   return { label, accessible: indicatorLabel || label, indicator: known || runtime ? indicator : 'none', kind: 'thread' } as const;
 }
 
