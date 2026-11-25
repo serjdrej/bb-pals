@@ -5,6 +5,7 @@ import {
   watchAlert, watchConfig, watchErrorCode, watchView,
 } from '../rpc.ts';
 import { assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
+import { harness } from './server-fixture.mjs';
 
 const save = assistantsRpc.save.input;
 const list = assistantsRpc.list.output;
@@ -55,7 +56,7 @@ test('avatar rejects unknown versions and kinds, invalid IDs, colors and lengths
 
 test('list requires the v0.4 fields and an integer nonnegative timestamp', () => {
   const { avatar, ...remaining } = { ...profileInput, threadId: null, avatar: null, archived: false, updatedAt: 0 };
-  const profile = { ...remaining, avatar };
+  const profile = { ...remaining, avatar, instructionsRevision: 0, instructionsUpdatedAt: null };
   assert.deepEqual(list.parse([profile]), [profile]);
   assert.equal(list.safeParse([remaining]).success, false);
   for (const patch of [{ archived: 'false' }, { updatedAt: -1 }, { updatedAt: 0.5 }]) {
@@ -79,7 +80,7 @@ test('start rejects invalid send times and missing or malformed composer input',
 
 test('legacy RPC inputs and outputs preserve their original shapes and unknown-key behavior', () => {
   const checks = [
-    ['list', {}, [{ ...profileInput, threadId: 'thr_linked', avatar: null, archived: false, updatedAt: 2 }]],
+    ['list', {}, [{ ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: null, threadId: 'thr_linked', avatar: null, archived: false, updatedAt: 2 }]],
     ['catalog', {}, { projects: [{ id: 'proj_one', name: 'Project' }], hosts: [{ id: 'host_one', name: 'Host' }], personalProjectId: null }],
     ['save', profileInput, { id: assistantId }],
     ['discardDraft', { id: 'thr_legacy' }, { discarded: false }],
@@ -126,7 +127,32 @@ const unavailable = { ok: false, code: 'UNAVAILABLE', message: 'Метод по�
 const archivePreview = { threadId: id, archived: false, visibleDependentCount: null, watch: 'unknown' };
 const archiveInput = { id, expectedThreadId: id, archived: true, confirmCascade: true };
 const archiveResult = { id, archived: true, affectedThreadIds: [id, 'thr_child'] };
+const owner = { assistantId };
+const item = { ...owner, id: 'item', source: 'watch', kind: 'event', dedupeKey: 'pr/42', title: 'Review', evidence: 'Changes requested',
+  recommendation: null, sourceRef: { kind: 'github', repo: 'get-bb/bb', url: 'https://github.com/get-bb/bb/pull/42' },
+  importance: 'urgent', status: 'open', snoozedUntil: null, workThreadId: null, revision: 0, createdAt: 1, updatedAt: 1, lastSeenAt: 1 };
+const wake = { serverNow: 1, nextWakeAt: null };
+const blockInput = { ...owner, key: 'language', title: 'Language', body: 'Russian', pinned: true, active: false };
+const block = { ...blockInput, id: 'block', source: 'user', createdAt: 1, updatedAt: 1, revision: 0 };
+const v4Methods = [
+  ['inboxList', { status: 'open', limit: 30 }, { items: [item], nextCursor: null, ...wake }],
+  ['inboxGet', { itemId: item.id }, item],
+  ['inboxCounts', { assistantIds: [assistantId] }, { open: 1, urgent: 1, byAssistant: { [assistantId]: { open: 1, urgent: 1 } }, ...wake }],
+  ['inboxSetState', { itemId: item.id, expectedRevision: 0, action: 'resolve' }, { ...item, status: 'resolved', revision: 1 }],
+  ['workPrepare', owner, { requestId: uuid, initialPrompt: 'Review this', title: 'Review', preferences: profileInput.preferences }],
+  ['workStart', { ...owner, requestId: uuid, request: composerRequest }, { threadId: id, reused: false, canSpawnChild: true, visibility: 'visible' }],
+  ['workGet', { requestId: uuid }, { state: 'linked', availability: 'archived', threadId: id, canSpawnChild: false }],
+  ['memoryList', owner, { blocks: [block], maxBlocks: 32, usedPromptChars: 0, includedIds: [], omittedActiveCount: 0 }],
+  ['memoryPut', blockInput, block],
+  ['memoryDelete', { ...owner, blockId: block.id, expectedRevision: 0 }, { deleted: true }],
+  ['sopSave', { ...owner, text: '', expectedRevision: 0 }, { instructions: '', revision: 0, updatedAt: null }],
+];
+test('every v4 method returns its typed UNAVAILABLE failure', async t => {
+  const h = harness(t);
+  for (const [name, input] of v4Methods) assert.equal((await h.call(name, input)).code, 'UNAVAILABLE', name);
+});
 const newMethods = [
+  ...v4Methods,
   ['watchGet', { id }, ready],
   ['watchCandidates', { id, projectId: target.projectId }, { items: [candidate], partial: false }],
   ['watchSetBinding', { ...bound, target }, { target, revision: 1 }],
@@ -163,11 +189,39 @@ for (const [name, input, data] of newMethods) {
   });
 }
 
+test('v4 contracts enforce limits, conditional fields, safe source links and strict composer ownership', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const reject = (method, input) => assert.equal(assistantsRpc[method].input.safeParse(input).success, false, method);
+  const setState = { itemId: item.id, expectedRevision: 0, action: 'snooze' };
+  const max = 1000 + 90 * 86400000;
+  assert.equal(assistantsRpc.inboxList.input.parse({ status: 'open' }).limit, 30);
+  assert.equal(assistantsRpc.inboxSetState.input.parse({ ...setState, until: max }).until, max);
+  reject('inboxList', { status: 'open', limit: 101 });
+  reject('inboxCounts', { assistantIds: Array(101).fill(assistantId) });
+  for (const patch of [{}, { until: 1000 }, { until: max + 1 }, { action: 'resolve', until: max }])
+    reject('inboxSetState', { ...setState, ...patch });
+  reject('memoryPut', { ...blockInput, key: 'a'.repeat(65) });
+  reject('memoryPut', { ...blockInput, blockId: block.id });
+  assert.equal(assistantsRpc.memoryPut.input.parse({ ...blockInput, blockId: block.id, expectedRevision: 0 }).blockId, block.id);
+  reject('memoryDelete', { ...owner, blockId: block.id });
+  reject('sopSave', { ...owner, text: 'a'.repeat(3501), expectedRevision: 0 });
+  reject('workGet', { requestId: uuid, itemId: item.id });
+  reject('workGet', {});
+  const launch = { ...owner, requestId: uuid, request: composerRequest };
+  for (const patch of [{ originPluginId: 'x' }, { pluginMetadata: {} }, { parentThreadId: id },
+    { environment: { type: 'host' } }, { input: [{ type: 'localImage' }] }])
+    reject('workStart', { ...launch, request: { ...composerRequest, ...patch } });
+  for (const url of ['https://github.com/another/repo/pull/42', 'https://github.com/get-bb/bb/settings',
+    'https://x@github.com/get-bb/bb/pull/42', 'https://github.com/get-bb/bb/pull/42?token=x']) {
+    assert.equal(assistantsRpc.inboxGet.output.safeParse({ ok: true, data: { ...item, sourceRef: { ...item.sourceRef, url } } }).success, false);
+  }
+});
+
 test('Result failures have the complete vocabulary and bounded safe message shape', () => {
   const codes = [
     'NOT_FOUND', 'NO_THREAD', 'UNBOUND', 'ALREADY_BOUND', 'CONFLICT', 'BUSY', 'UNAVAILABLE',
     'INCOMPATIBLE', 'FORBIDDEN', 'TARGET_CHANGED', 'UNSUPPORTED', 'INVALID_CONFIG', 'INVALID_SNAPSHOT',
-    'GITHUB', 'TIMEOUT', 'EXPIRED', 'INTERNAL',
+    'GITHUB', 'TIMEOUT', 'EXPIRED', 'INTERNAL', 'LIMIT_REACHED', 'LAUNCH_UNCERTAIN',
   ];
   assert.deepEqual(watchErrorCode.options, codes);
   for (const code of codes) assert.equal(rpcFailure.parse({ ...unavailable, code }).code, code);

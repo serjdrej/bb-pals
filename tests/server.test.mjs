@@ -6,18 +6,117 @@ import { harness, makeThread } from './server-fixture.mjs';
 
 const otherId = 'asst_86ad98cd-9d69-4553-9a85-062445b97bf7';
 
-test('migration v1 → v3 preserves the existing profile and is safe to reload', async t => {
+const initialSop = { instructionsRevision: 0, instructionsUpdatedAt: null };
+
+test('v3 migration preserves the imported bb Watch binding, preferences and draft across reload', async t => {
+  const id = 'thr_7bedxqe6rb';
+  const prefs = { ...profileInput.preferences, hostId: 'host_pilot' };
+  const h = harness(t, {
+    rows: [makeThread(id, { originPluginId: null, archivedAt: 500 })],
+    initV3(db) {
+      const insert = db.prepare('INSERT INTO assistant_profiles VALUES (?,?,?,?,?,?,?,?,?,?)');
+      insert.run(id, 'bb Watch', 'pilot', JSON.stringify(prefs), 123, JSON.stringify(avatar), 456,
+        'proj_nuwmz6hgd4', 'auto_3izl3lqt7t4', 7);
+      insert.run(otherId, 'Draft', '', JSON.stringify(prefs), 124, null, null, null, null, 0);
+    },
+  });
+  const expected = [
+    { id, name: 'bb Watch', instructions: 'pilot', preferences: prefs, avatar, updatedAt: 456,
+      ...initialSop, threadId: id, archived: true },
+    { id: otherId, name: 'Draft', instructions: '', preferences: prefs, avatar: null, updatedAt: 124,
+      ...initialSop, threadId: null, archived: false },
+  ];
+  assert.deepEqual(await h.call('list'), expected);
+  h.reload();
+  assert.deepEqual(await h.call('list'), expected);
+  const watch = h.db.prepare('SELECT root_thread_id,watch_automation_id,watch_project_id,watch_revision FROM assistant_profiles WHERE id=?');
+  await h.call('save', { ...expected[0], expectedInstructionsRevision: 0 });
+  assert.deepEqual({ ...watch.get(id) }, { root_thread_id: id, watch_automation_id: 'auto_3izl3lqt7t4',
+    watch_project_id: 'proj_nuwmz6hgd4', watch_revision: 7 });
+});
+
+test('save checks SOP revision atomically, including unchanged text and legacy writers', async t => {
+  const h = harness(t, { legacy: true });
+  const input = { ...profileInput, avatar, name: 'Changed name', preferences: { ...profileInput.preferences, hostId: 'host_a' } };
+  await h.call('save', { ...input, expectedInstructionsRevision: 0 });
+  assert.equal((await h.call('list'))[0].instructionsUpdatedAt, null);
+  const writes = await Promise.allSettled(['first', 'second'].map(instructions =>
+    h.call('save', { ...input, instructions, expectedInstructionsRevision: 0 })));
+  assert.deepEqual(writes.map(r => r.status), ['fulfilled', 'rejected']);
+  assert.equal(writes[1].reason.code, 'CONFLICT');
+  const [saved] = await h.call('list');
+  assert.equal(saved.instructionsRevision, 1);
+  assert.equal(saved.instructionsUpdatedAt, saved.updatedAt);
+  await assert.rejects(h.call('save', { ...input, instructions: 'first', name: 'Stale', expectedInstructionsRevision: 0 }),
+    { code: 'CONFLICT' });
+  assert.deepEqual((await h.call('list'))[0], saved);
+  await h.call('save', { ...input, instructions: 'first', avatar: null });
+  assert.equal((await h.call('list'))[0].instructionsUpdatedAt, saved.instructionsUpdatedAt);
+  await h.call('save', { ...input, instructions: '' });
+  assert.equal((await h.call('list'))[0].instructionsRevision, 2);
+});
+
+test('discardDraft cascades through all four tables and rolls back the whole deletion on failure', async t => {
+  const { db, call } = harness(t, { legacy: true });
+  const tables = ['assistant_profiles', 'assistant_inbox_items', 'assistant_work_launches', 'assistant_memory_blocks', 'assistant_watch_receipts'];
+  const counts = () => tables.map(table => db.prepare('SELECT count(*) AS n FROM ' + table).get().n);
+  db.prepare(`INSERT INTO assistant_inbox_items VALUES
+    ('item',?,'watch','event','k','title','fact','{}',NULL,'normal','open',NULL,NULL,1,1,1,0)`).run(assistantId);
+  db.prepare("INSERT INTO assistant_work_launches VALUES ('req',?,'item','work-thread','proj_a','hash','reserved',NULL,1,1)").run(assistantId);
+  db.prepare("INSERT INTO assistant_memory_blocks VALUES ('block',?,'k','title','body','user',1,1,1,1,0)").run(assistantId);
+  db.prepare("INSERT INTO assistant_watch_receipts VALUES ('batch','hash',?,1)").run(assistantId);
+  db.exec("CREATE TRIGGER reject_delete BEFORE DELETE ON assistant_memory_blocks BEGIN SELECT RAISE(ABORT,'busy'); END");
+  await assert.rejects(call('discardDraft', { id: assistantId }), /busy/);
+  assert.deepEqual(counts(), [1,1,1,1,1]);
+  db.exec('DROP TRIGGER reject_delete');
+  assert.deepEqual(await call('discardDraft', { id: assistantId }), { discarded: true });
+  assert.deepEqual(counts(), [0,0,0,0,0]);
+});
+
+test('v4 indexes scope dedupe by profile and keep a single active launch per item', async t => {
+  const { db, call } = harness(t, { legacy: true });
+  await call('save', { ...profileInput, id: otherId });
+  const item = db.prepare(`INSERT INTO assistant_inbox_items VALUES
+    (?,?,'watch','event','same','title','fact','{}',NULL,'normal',?,?,?,1,1,1,0)`);
+  item.run('a', assistantId, 'open', null, 'thr_work');
+  assert.throws(() => item.run('b', assistantId, 'open', null, null), /UNIQUE/);
+  assert.throws(() => item.run('b', otherId, 'open', null, 'thr_work'), /UNIQUE/);
+  assert.throws(() => item.run('b', otherId, 'snoozed', null, null), /CHECK/);
+  item.run('b', otherId, 'snoozed', 200, null);
+
+  const launch = db.prepare(`INSERT INTO assistant_work_launches VALUES
+    (?,?,?,'work-thread','proj_a','hash',?,?,1,1)`);
+  launch.run('old', assistantId, 'a', 'failed', null);
+  launch.run('current', assistantId, 'a', 'reserved', null);
+  for (const state of ['reserved', 'submitting', 'linked'])
+    assert.throws(() => launch.run('repeat', assistantId, 'a', state, null), /UNIQUE/);
+  db.exec("UPDATE assistant_work_launches SET state='linked',thread_id='thr_work' WHERE request_id='current'");
+  assert.throws(() => launch.run('another', otherId, 'b', 'linked', 'thr_work'), /UNIQUE/);
+  const block = db.prepare("INSERT INTO assistant_memory_blocks VALUES (?,?,'k','t','b','user',1,0,1,1,0)");
+  block.run('first', assistantId);
+  assert.throws(() => block.run('repeat', assistantId), /UNIQUE/);
+  block.run('second', otherId);
+});
+
+test('migration v1 → v4 preserves the existing profile and is safe to reload', async t => {
   const { call, db, reload } = harness(t, { legacy: true });
-  const expected = [{ ...profileInput, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
+  const expected = [{ ...profileInput, ...initialSop, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
   assert.deepEqual(await call('list'), expected);
   assert.deepEqual({ ...db.prepare('SELECT * FROM assistant_profiles').get() }, {
     id: assistantId, name: profileInput.name, instructions: profileInput.instructions,
     preferences_json: JSON.stringify(profileInput.preferences), watch_project_id: null, watch_automation_id: null, watch_revision: 0,
     created_at: 123, avatar_json: null, updated_at: null,
+    root_thread_id: null, root_start_nonce: null, instructions_revision: 0, instructions_updated_at: null,
   });
   reload();
   assert.deepEqual(await call('list'), expected);
-  assert.equal(db.prepare('SELECT count(*) AS count FROM _bb_migrations').get().count, 3);
+  const hashes = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(r => r.statement_hash);
+  assert.equal(hashes.length, 4);
+  assert.deepEqual(hashes.slice(0, 3), [
+    '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
+    '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
+    '2c38e821433f0c3d7c36d66a3bd5db66d223a7a2f7c6907035fd3c5a182dc356',
+  ]);
 });
 
 test('list treats malformed or unsupported avatar JSON as null', async t => {
@@ -26,7 +125,7 @@ test('list treats malformed or unsupported avatar JSON as null', async t => {
   for (const json of ['{', '{"v":2,"kind":"initials","color":"blue"}', '{"v":1,"kind":"unknown"}', 'false']) {
     write.run(json, assistantId);
     const [profile] = await call('list');
-    assert.deepEqual(profile, { ...profileInput, threadId: null, avatar: null, archived: false, updatedAt: 123 });
+    assert.deepEqual(profile, { ...profileInput, ...initialSop, threadId: null, avatar: null, archived: false, updatedAt: 123 });
   }
 });
 
@@ -34,12 +133,12 @@ test('save creates a draft, then updates its fields and timestamp', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const { call, db, invalidate } = harness(t);
   assert.deepEqual(await call('save', profileInput), { id: assistantId });
-  assert.deepEqual(await call('list'), [{ ...profileInput, threadId: null, avatar: null, archived: false, updatedAt: 1000 }]);
+  assert.deepEqual(await call('list'), [{ ...profileInput, ...initialSop, threadId: null, avatar: null, archived: false, updatedAt: 1000 }]);
 
   t.mock.timers.setTime(2000);
   const edited = { ...profileInput, name: 'Release Watch', instructions: 'Only stable releases.', avatar };
   await call('save', edited);
-  assert.deepEqual(await call('list'), [{ ...edited, threadId: null, archived: false, updatedAt: 2000 }]);
+  assert.deepEqual(await call('list'), [{ ...edited, instructionsRevision: 1, instructionsUpdatedAt: 2000, threadId: null, archived: false, updatedAt: 2000 }]);
   const stored = db.prepare('SELECT created_at, updated_at, avatar_json FROM assistant_profiles').get();
   assert.equal(stored.created_at, 1000);
   assert.equal(stored.updated_at, 2000);
@@ -98,8 +197,10 @@ test('start creates a hidden attributed chat, and a repeated call returns that c
   assert.deepEqual(await call('start', start), { threadId: 'thr_spawned' });
   assert.deepEqual(await call('start', start), { threadId: 'thr_spawned' });
   assert.equal(threads.spawn.mock.callCount(), 1);
+  const { startNonce } = threads.spawn.mock.calls[0].arguments[0].pluginMetadata;
+  assert.match(startNonce, /^[a-f0-9-]{36}$/);
   assert.deepEqual(threads.spawn.mock.calls[0].arguments, [{
-    ...composerRequest, title: profileInput.name, visibility: 'hidden', pluginMetadata: { assistantId },
+    ...composerRequest, title: profileInput.name, visibility: 'hidden', pluginMetadata: { assistantId, kind: 'assistant-root', startNonce },
   }]);
 });
 
@@ -147,17 +248,17 @@ test('list imports the configured hidden chat, paginates, and skips children and
   await call('save', { ...profileInput, id: otherId });
   const profiles = new Map((await call('list')).map(row => [row.id, row]));
   assert.equal(profiles.size, 3);
-  assert.deepEqual(profiles.get(assistantId), { ...profileInput, threadId: active.id, archived: false, avatar: null, updatedAt: 1600 });
-  assert.deepEqual(profiles.get(otherId), { ...profileInput, id: otherId, threadId: archived.id, archived: true, avatar: null, updatedAt: 1000 });
+  assert.deepEqual(profiles.get(assistantId), { ...profileInput, ...initialSop, threadId: active.id, archived: false, avatar: null, updatedAt: 1600 });
+  assert.deepEqual(profiles.get(otherId), { ...profileInput, ...initialSop, id: otherId, threadId: archived.id, archived: true, avatar: null, updatedAt: 1000 });
   assert.deepEqual(profiles.get(imported.id), {
     id: imported.id, name: 'Legacy Watch', instructions: '', preferences: profileInput.preferences,
-    threadId: imported.id, archived: true, avatar: null, updatedAt: 200,
+    ...initialSop, threadId: imported.id, archived: true, avatar: null, updatedAt: 200,
   });
   assert.deepEqual(threads.list.mock.calls.map(call => call.arguments[0]).filter(args => args.originPluginId && !args.archived)
     .map(({ limit, offset, includeHidden }) => ({ limit, offset, includeHidden })), [
     { limit: 200, offset: 0, includeHidden: true }, { limit: 200, offset: 200, includeHidden: true },
   ]);
-  assert.deepEqual(threads.experimental_listPluginMetadata.mock.calls.map(call => call.arguments[0].threadIds.length), [200, 1, 1]);
+  assert.deepEqual(threads.experimental_listPluginMetadata.mock.calls.map(call => call.arguments[0].threadIds.length), [200, 1, 1, 1]);
 
   for (const id of [child.id, fork.id]) {
     importThread(id);
@@ -207,7 +308,7 @@ test('agents.configure injects current profile instructions for owned and import
   for (const patch of [{ parentThreadId: thread.id }, { sourceThreadId: thread.id }]) {
     assert.deepEqual(configure({ ...config, thread: { ...thread, ...patch } }), { tools: [], skills: [] });
   }
-  assert.deepEqual(configure({ thread, pluginMetadata: {} }), { tools: [], skills: [] });
+  assert.deepEqual(configure({ thread, pluginMetadata: {} }), configure(config));
 });
 
 

@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { assistantAvatar, assistantsRpc, preferences, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
 import { automaticAvatar, resolveAvatarDisplay } from './avatars.ts';
@@ -13,6 +15,10 @@ interface ProfileRow {
   id: string;
   name: string;
   instructions: string;
+  instructions_revision: number;
+  instructions_updated_at: number | null;
+  root_thread_id: string | null;
+  root_start_nonce: string | null;
   preferences_json: string;
   avatar_json: string | null;
   watch_revision: number;
@@ -47,6 +53,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     },
   });
   const db = bb.storage.database();
+  db.exec('PRAGMA foreign_keys = ON');
   bb.storage.migrate(db, [
     `CREATE TABLE assistant_profiles (
       id TEXT PRIMARY KEY,
@@ -64,12 +71,56 @@ ALTER TABLE assistant_profiles ADD COLUMN watch_revision INTEGER NOT NULL DEFAUL
 CREATE UNIQUE INDEX assistant_profiles_watch_target
   ON assistant_profiles(watch_project_id, watch_automation_id)
   WHERE watch_project_id IS NOT NULL AND watch_automation_id IS NOT NULL;`,
+    `ALTER TABLE assistant_profiles ADD COLUMN instructions_revision INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE assistant_profiles ADD COLUMN instructions_updated_at INTEGER;
+     ALTER TABLE assistant_profiles ADD COLUMN root_thread_id TEXT;
+     ALTER TABLE assistant_profiles ADD COLUMN root_start_nonce TEXT;
+     CREATE UNIQUE INDEX assistant_profiles_root ON assistant_profiles(root_thread_id) WHERE root_thread_id IS NOT NULL;
+
+     CREATE TABLE assistant_inbox_items (
+       id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+       source TEXT NOT NULL CHECK(source IN ('watch','assistant')),
+       kind TEXT NOT NULL CHECK(kind IN ('event','launch_proposal')),
+       dedupe_key TEXT NOT NULL, title TEXT NOT NULL, evidence TEXT NOT NULL, source_ref_json TEXT NOT NULL,
+       recommendation TEXT, importance TEXT NOT NULL CHECK(importance IN ('normal','urgent')),
+       status TEXT NOT NULL CHECK(status IN ('open','snoozed','resolved')), snoozed_until INTEGER, work_thread_id TEXT,
+       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
+       revision INTEGER NOT NULL CHECK(revision >= 0),
+       UNIQUE(assistant_id,source,dedupe_key), CHECK((status='snoozed')=(snoozed_until IS NOT NULL))
+     );
+     CREATE INDEX inbox_global ON assistant_inbox_items(status,importance,updated_at,id);
+     CREATE INDEX inbox_profile ON assistant_inbox_items(assistant_id,status,importance,updated_at,id);
+     CREATE INDEX inbox_wake ON assistant_inbox_items(snoozed_until) WHERE status='snoozed';
+     CREATE UNIQUE INDEX inbox_thread ON assistant_inbox_items(work_thread_id) WHERE work_thread_id IS NOT NULL;
+
+     CREATE TABLE assistant_memory_blocks (
+       id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+       key TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('user','assistant')),
+       pinned INTEGER NOT NULL CHECK(pinned IN (0,1)), active INTEGER NOT NULL CHECK(active IN (0,1)),
+       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL CHECK(revision >= 0),
+       UNIQUE(assistant_id,key)
+     );
+     CREATE INDEX memory_profile ON assistant_memory_blocks(assistant_id,active,pinned,updated_at,id);
+
+     CREATE TABLE assistant_work_launches (
+       request_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+       inbox_item_id TEXT REFERENCES assistant_inbox_items(id) ON DELETE CASCADE,
+       kind TEXT NOT NULL CHECK(kind IN ('work-thread','launched-thread')), project_id TEXT NOT NULL,
+       request_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','submitting','linked','failed')),
+       thread_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+     );
+     CREATE UNIQUE INDEX launch_item ON assistant_work_launches(inbox_item_id)
+       WHERE inbox_item_id IS NOT NULL AND state IN ('reserved','submitting','linked');
+     CREATE UNIQUE INDEX launch_thread ON assistant_work_launches(thread_id) WHERE thread_id IS NOT NULL;
+
+     CREATE TABLE assistant_watch_receipts (
+       batch_id TEXT PRIMARY KEY, payload_hash TEXT NOT NULL,
+       assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE, created_at INTEGER NOT NULL
+     );`,
   ]);
 
-  const profileColumns =
-    'id, name, instructions, preferences_json, avatar_json, created_at, updated_at, watch_project_id, watch_automation_id, watch_revision';
-  const readProfile = db.prepare(`SELECT ${profileColumns} FROM assistant_profiles WHERE id = ?`);
-  const readProfiles = db.prepare(`SELECT ${profileColumns} FROM assistant_profiles ORDER BY created_at, id`);
+  const readProfile = db.prepare('SELECT * FROM assistant_profiles WHERE id = ?');
+  const readProfiles = db.prepare('SELECT * FROM assistant_profiles ORDER BY created_at, id');
   const importProfile = db.prepare(`
     INSERT INTO assistant_profiles (id, name, instructions, preferences_json, created_at)
     VALUES (?, ?, '', ?, ?) ON CONFLICT(id) DO NOTHING
@@ -78,58 +129,153 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     INSERT INTO assistant_profiles (id, name, instructions, preferences_json, avatar_json, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
       name = excluded.name, instructions = excluded.instructions, preferences_json = excluded.preferences_json,
-      avatar_json = excluded.avatar_json, updated_at = excluded.updated_at
+      avatar_json = excluded.avatar_json, updated_at = excluded.updated_at,
+      instructions_revision = instructions_revision + (instructions <> excluded.instructions),
+      instructions_updated_at = CASE WHEN instructions <> excluded.instructions THEN excluded.updated_at ELSE instructions_updated_at END
   `);
   const deleteProfile = db.prepare('DELETE FROM assistant_profiles WHERE id = ?');
   const operations = new Set<string>();
   const refresh = () => bb.rpc.experimental_invalidate(['assistants']);
   settings.onChange(refresh);
 
+  function transaction<T>(action: () => T): T {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = action();
+      db.exec('COMMIT');
+      return value;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  const workThread = db.prepare(`SELECT 1 FROM assistant_work_launches WHERE thread_id=?
+    UNION ALL SELECT 1 FROM assistant_inbox_items WHERE work_thread_id=? LIMIT 1`);
+  const rootOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
+  const bindRoot = db.prepare(`UPDATE assistant_profiles SET root_thread_id=?, root_start_nonce=NULL
+    WHERE id=? AND root_thread_id IS NULL AND root_start_nonce IS ?`);
+  function roleOf(thread: ThreadRoleInput['thread'], pluginMetadata: ThreadRoleInput['pluginMetadata'],
+    pluginOrigin: boolean, historical = false, imported = false) {
+    const owner = rootOwner.get(thread.id) as { id: string } | undefined;
+    const claimant = typeof pluginMetadata?.assistantId === 'string'
+      ? readProfile.get(pluginMetadata.assistantId) as ProfileRow | undefined : undefined;
+    return classifyThreadRole({
+      thread, pluginMetadata, pluginOrigin, historical, imported,
+      knownWork: !!workThread.get(thread.id, thread.id), boundAssistantId: owner?.id,
+      pendingNonce: claimant?.root_start_nonce,
+    });
+  }
+
+  type Thread = Awaited<ReturnType<typeof bb.sdk.threads.list>>[number];
+  async function withMetadata(page: Thread[]) {
+    if (!page.length) return [];
+    // A successful batch omits absent namespaces. A rejected batch aborts the
+    // scan, so it cannot grant a binding or advance the reconciliation marker.
+    const { threads } = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map(t => t.id) });
+    const metadata = new Map(threads.map(item => [item.threadId, item.metadata]));
+    return page.map(thread => ({ thread, pluginMetadata: metadata.get(thread.id) ?? {} }));
+  }
+
   async function ownedThreads(archived: boolean) {
     const entries = [];
     for (let offset = 0; ; offset += 200) {
       const page = await bb.sdk.threads.list({ includeHidden: true, originPluginId: bb.pluginId, archived, limit: 200, offset });
-      if (page.length === 0) break;
-      const { threads } = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map(thread => thread.id) });
-      const metadata = new Map(threads.map(item => [item.threadId, item.metadata]));
-      entries.push(...page.map(thread => ({ thread, assistantId: metadata.get(thread.id)?.assistantId })));
+      for (const entry of await withMetadata(page)) {
+        // Discard excluded roles early on large historical scans. Recheck the
+        // local ownership of surviving candidates together at binding time.
+        const role = roleOf(entry.thread, entry.pluginMetadata, entry.thread.originPluginId === bb.pluginId, true);
+        if (role.role !== 'work' && role.role !== 'foreign') entries.push(entry);
+      }
       if (page.length < 200) break;
     }
     return entries;
   }
 
-  async function configuredThread(id: string) {
-    const query = { threadIds: [id], includeHidden: true };
-    const [thread] = await bb.sdk.threads.list(query);
-    if (thread) return thread;
-    const [archived] = await bb.sdk.threads.list({ ...query, archived: true });
-    return archived;
+  // Includes explicitly configured imports and older external thr_* rows,
+  // even when the setting has since moved to a different thread.
+  async function configuredThreads(ids: string[]) {
+    const entries = [];
+    for (let i = 0; i < ids.length; i += 200) {
+      const query = { threadIds: ids.slice(i, i + 200), includeHidden: true, limit: 200 };
+      const pages = await Promise.all([false, true].map(archived => bb.sdk.threads.list({ ...query, archived })));
+      for (const page of pages) entries.push(...await withMetadata(page));
+    }
+    return entries;
   }
 
-  async function linkedThreads() {
-    const { threadId } = await settings.get();
+  const markerKey = 'assistant-roots-v4';
+  type HistoricalClaim = { threadId: string; assistantId: string };
+  // A pending operation from a previous load may have multiple claimants.
+  // Reconcile it before accepting its first synchronous configure on this load.
+  let disputedRoots = new Set((readProfiles.all() as ProfileRow[]).filter(p => p.root_start_nonce).map(p => p.id));
+  async function scanThreads() {
+    const [{ threadId }, marker] = await Promise.all([settings.get(), bb.storage.kv.get<HistoricalClaim[]>(markerKey)]);
     const importedId = threadId.trim();
-    const [active, archived, imported] = await Promise.all([
-      ownedThreads(false),
-      ownedThreads(true),
-      importedId ? configuredThread(importedId) : undefined,
-    ]);
-    const threads = new Map<string, (typeof active)[number]['thread']>();
-    const entries = [...active, ...archived];
-    if (imported && !entries.some(({ thread }) => thread.id === imported.id)) {
-      entries.push({ thread: imported, assistantId: undefined });
+    const profiles = readProfiles.all() as ProfileRow[];
+    const entries = new Map<string, Awaited<ReturnType<typeof withMetadata>>[number]>();
+    if (!marker || profiles.some(p => p.root_start_nonce)) {
+      for (const page of await Promise.all([ownedThreads(false), ownedThreads(true)]))
+        for (const entry of page) entries.set(entry.thread.id, entry);
     }
-    for (const { thread, assistantId } of entries) {
-      if (thread.parentThreadId || thread.sourceThreadId) continue;
-      if (typeof assistantId === 'string') {
-        if (!threads.has(assistantId)) threads.set(assistantId, thread);
-      } else if (thread.deletedAt === null) {
-        importProfile.run(thread.id, thread.title || thread.titleFallback || 'Помощник', JSON.stringify(emptyPreferences), thread.createdAt);
-        threads.set(thread.id, thread);
+    const previousClaims = new Map(marker?.map(c => [c.threadId, c.assistantId]));
+    const ids = new Set([importedId, ...previousClaims.keys()]);
+    for (const p of profiles) {
+      if (p.root_thread_id) ids.add(p.root_thread_id);
+      else if (!marker && p.id.startsWith('thr_')) ids.add(p.id);
+    }
+    for (const entry of await configuredThreads([...ids].filter(id => id && !entries.has(id))))
+      entries.set(entry.thread.id, entry);
+
+    const threads = new Map<string, Thread>();
+    const conflicts = new Set<string>();
+    // Remember older external imports that BB temporarily omitted, even after
+    // the one-time window for anonymous plugin-owned roots closes.
+    const retry: HistoricalClaim[] = profiles
+      .filter(p => p.id.startsWith('thr_') && !p.root_thread_id && !entries.has(p.id)
+        && (!marker || previousClaims.get(p.id) === p.id))
+      .map(p => ({ threadId: p.id, assistantId: p.id }));
+    transaction(() => {
+      const candidates = new Map<string, { thread: Thread; nonce: string | null }[]>();
+      for (const { thread, pluginMetadata } of entries.values()) {
+        const historical = !marker || (previousClaims.has(thread.id) && previousClaims.get(thread.id) === pluginMetadata.assistantId);
+        const imported = thread.id === importedId || previousClaims.get(thread.id) === thread.id
+          || (!marker && thread.id.startsWith('thr_') && !!readProfile.get(thread.id));
+        const role = roleOf(thread, pluginMetadata, thread.originPluginId === bb.pluginId, historical, imported);
+        if (role.role === 'root') {
+          threads.set(role.assistantId, thread);
+        } else if (role.role === 'pending' || role.role === 'legacy') {
+          const candidatesForProfile = candidates.get(role.assistantId) ?? [];
+          candidatesForProfile.push({ thread, nonce: role.role === 'pending' ? role.nonce : null });
+          candidates.set(role.assistantId, candidatesForProfile);
+        }
       }
-    }
-    return threads;
+      for (const [id, claims] of candidates) {
+        if (threads.has(id)) continue;
+        if (claims.length > 1) {
+          conflicts.add(id);
+          bb.log.warn(`Несколько тредов претендуют на профиль ${id}: ${claims.map(c => c.thread.id).join(', ')}`);
+          for (const { thread } of claims) retry.push({ threadId: thread.id, assistantId: id });
+          continue;
+        }
+        const [{ thread, nonce }] = claims;
+        if (id === thread.id)
+          importProfile.run(id, thread.title || thread.titleFallback || 'Помощник', JSON.stringify(emptyPreferences), thread.createdAt);
+        if (bindRoot.run(thread.id, id, nonce).changes) threads.set(id, thread);
+      }
+    });
+    disputedRoots = conflicts;
+    if (!marker || JSON.stringify(marker) !== JSON.stringify(retry)) await bb.storage.kv.set(markerKey, retry);
+    return { threads, conflicts };
   }
+
+  // Concurrent readers share a complete scan, never a partially collected page.
+  let scanning: ReturnType<typeof scanThreads> | undefined;
+  function scan() {
+    return scanning ??= scanThreads().finally(() => { scanning = undefined; });
+  }
+  async function linkedThreads() { return (await scan()).threads; }
+  void scan().catch(error => bb.log.warn(`Сверка корней отложена: ${String(error)}`));
 
   const adapter = automationsAdapter(bb.sdk);
   bb.onDispose(() => service.dispose());
@@ -280,16 +426,26 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     }
   }
 
-  bb.agents.configure(({ thread, pluginMetadata }) => {
-    if (thread.parentThreadId || thread.sourceThreadId) return { tools: [], skills: [] };
-    const id = typeof pluginMetadata.assistantId === 'string' ? pluginMetadata.assistantId : thread.id;
-    const profile = readProfile.get(id) as ProfileRow | undefined;
-    if (!profile) return { tools: [], skills: [] };
-    const role = ['Твоё имя — ' + JSON.stringify(profile.name) + '.', profile.instructions].filter(Boolean).join('\n\n');
-    return { tools: [], skills: [], instructions: role };
+  bb.agents.configure(({ thread, pluginMetadata, origin }) => {
+    try {
+      const role = roleOf(thread, pluginMetadata, origin?.pluginId === bb.pluginId);
+      if (role.role !== 'root' && role.role !== 'pending') return { tools: [], skills: [] };
+      if (role.role === 'pending' && (disputedRoots.has(role.assistantId) || !bindRoot.run(thread.id, role.assistantId, role.nonce).changes))
+        return { tools: [], skills: [] };
+      const row = profile(role.assistantId);
+      const instructions = ['Твоё имя — ' + JSON.stringify(row.name) + '.', row.instructions].filter(Boolean).join('\n\n');
+      return { tools: [], skills: [], instructions };
+    } catch (error) {
+      bb.log.warn(`Не удалось определить профиль треда ${thread.id}: ${String(error)}`);
+      return { tools: [], skills: [] };
+    }
   });
 
+  const unavailable = (): Result<never> => ({ ok: false, code: 'UNAVAILABLE', retryable: false, message: 'Метод пока недоступен.' });
   bb.rpc.register(assistantsRpc, {
+    inboxList: unavailable, inboxGet: unavailable, inboxCounts: unavailable, inboxSetState: unavailable,
+    workPrepare: unavailable, workStart: unavailable, workGet: unavailable,
+    memoryList: unavailable, memoryPut: unavailable, memoryDelete: unavailable, sopSave: unavailable,
     async list() {
       const threads = await linkedThreads();
       return (readProfiles.all() as ProfileRow[]).map(row => {
@@ -298,6 +454,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
           id: row.id,
           name: row.name,
           instructions: row.instructions,
+          instructionsRevision: row.instructions_revision,
+          instructionsUpdatedAt: row.instructions_updated_at,
           preferences: preferences.parse(JSON.parse(row.preferences_json)),
           threadId: thread?.id ?? null,
           avatar: parseAvatar(row.avatar_json),
@@ -317,19 +475,17 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
         personalProjectId: projects.find(project => project.kind === 'personal')?.id ?? null,
       };
     },
-    async save({ id, name, instructions, preferences: selected, avatar }) {
+    async save({ id, name, instructions, preferences: selected, avatar, expectedInstructionsRevision }) {
       if (operations.has(id)) throw new Error('Подождите, пока откроется чат помощника.');
-      const previous = readProfile.get(id) as ProfileRow | undefined;
-      const now = Date.now();
-      saveProfile.run(
-        id,
-        name,
-        instructions,
-        JSON.stringify(selected),
-        avatar === undefined ? (previous?.avatar_json ?? null) : avatar === null ? null : JSON.stringify(avatar),
-        now,
-        now,
-      );
+      const previous = transaction(() => {
+        const row = readProfile.get(id) as ProfileRow | undefined;
+        if (expectedInstructionsRevision !== undefined && expectedInstructionsRevision !== (row?.instructions_revision ?? 0))
+          throw new WatchFault('CONFLICT');
+        const now = Date.now();
+        saveProfile.run(id, name, instructions, JSON.stringify(selected),
+          avatar === undefined ? (row?.avatar_json ?? null) : avatar === null ? null : JSON.stringify(avatar), now, now);
+        return row;
+      });
       if (previous && previous.name !== name) {
         operations.add(id);
         try {
@@ -348,8 +504,13 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       if (operations.has(id)) throw new Error('Помощник уже открывает чат.');
       operations.add(id);
       try {
-        if (id.startsWith('thr_') || (await linkedThreads()).has(id)) throw new Error('У помощника есть чат.');
-        const discarded = deleteProfile.run(id).changes > 0;
+        const { conflicts } = await scan();
+        const discarded = transaction(() => {
+          const row = readProfile.get(id) as ProfileRow | undefined;
+          if (conflicts.has(id)) throw new WatchFault('CONFLICT');
+          if (id.startsWith('thr_') || row?.root_thread_id || row?.root_start_nonce) throw new Error('У помощника есть чат.');
+          return deleteProfile.run(id).changes > 0;
+        });
         refresh();
         return { discarded };
       } finally {
@@ -361,16 +522,26 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       operations.add(id);
       try {
         if (!readProfile.get(id)) throw new Error('Профиль помощника не найден.');
-        const attached = (await linkedThreads()).get(id);
+        const { threads, conflicts } = await scan();
+        if (conflicts.has(id)) throw new WatchFault('CONFLICT');
+        const attached = threads.get(id);
         if (attached) return { threadId: attached.id };
-        const { name } = readProfile.get(id) as ProfileRow;
-        // The metadata and chat are persisted together before BB dispatches the first turn.
+        const { name } = profile(id);
+        const startNonce = randomUUID();
+        if (!db.prepare(`UPDATE assistant_profiles SET root_start_nonce=? WHERE id=?
+          AND root_thread_id IS NULL AND root_start_nonce IS NULL`).run(startNonce, id).changes)
+          throw new WatchFault('LAUNCH_UNCERTAIN');
+        const pluginMetadata = { kind: 'assistant-root', assistantId: id, startNonce };
         const thread = await bb.sdk.threads.spawn({
           ...(request as NewThreadRequest),
           title: name,
           visibility: 'hidden',
-          pluginMetadata: { assistantId: id },
+          pluginMetadata,
         });
+        const role = roleOf(thread, pluginMetadata, thread.originPluginId === bb.pluginId);
+        if (role.role === 'pending') bindRoot.run(thread.id, id, startNonce);
+        if ((role.role !== 'root' && role.role !== 'pending') || profile(id).root_thread_id !== thread.id)
+          throw new WatchFault('TARGET_CHANGED');
         refresh();
         return { threadId: thread.id };
       } finally {

@@ -28,6 +28,8 @@ const messages: Record<WatchErrorCode, string> = {
   TIMEOUT: 'Истекло время ожидания.',
   EXPIRED: 'Результат теста больше недоступен.',
   INTERNAL: 'Не удалось выполнить операцию.',
+  LIMIT_REACHED: 'Достигнут лимит.',
+  LAUNCH_UNCERTAIN: 'Пока не удалось подтвердить создание треда.',
 };
 
 export class WatchFault extends Error {

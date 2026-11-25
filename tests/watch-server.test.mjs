@@ -114,6 +114,7 @@ async function setup(t, options = {}) {
   };
   const h = harness(t, {
     rows: [thread, ...(options.rows ?? [])],
+    legacy: options.legacy,
     metadata: options.metadata,
     importedId: id,
     sdk,
@@ -387,8 +388,7 @@ test('a replay of the current binding rechecks its revision after external reads
 
 test('binding locks, CAS, stale reads and uniqueness across profiles', async t => {
   const second = makeThread('thr_second');
-  const h = await setup(t, { bind: false, rows: [second], metadata: new Map([[second.id, { assistantId }]]) });
-  await h.call('save', profileInput);
+  const h = await setup(t, { bind: false, legacy: true, rows: [second], metadata: new Map([[second.id, { assistantId }]]) });
   delete h.a.execution.env.BB_WATCH_THREAD_ID;
   const get = h.handlers.automations_get;
   const entered = Promise.withResolvers(),

@@ -44,8 +44,8 @@ export function makeThread(id, patch = {}) {
   };
 }
 
-export function harness(t, { rows = [], metadata = new Map(), legacy = false, importedId = '', sdk = {}, initV2, service } = {}) {
-  const db = new DatabaseSync(':memory:');
+export function harness(t, { rows = [], metadata = new Map(), legacy = false, importedId = '', sdk = {}, initV2, initV3, service } = {}) {
+  const db = new DatabaseSync(':memory:', { enableForeignKeyConstraints: false });
   t.after(() => db.close());
   if (legacy) {
     migrate(db, [v1]);
@@ -53,10 +53,18 @@ export function harness(t, { rows = [], metadata = new Map(), legacy = false, im
       .run(profileInput.id, profileInput.name, profileInput.instructions, JSON.stringify(profileInput.preferences), 123);
   }
 
-  if (initV2) {
-    migrate(db, [v1, `ALTER TABLE assistant_profiles ADD COLUMN avatar_json TEXT;
-     ALTER TABLE assistant_profiles ADD COLUMN updated_at INTEGER;`]);
-    initV2(db);
+  if (initV2 || initV3) {
+    const migrations = [v1, `ALTER TABLE assistant_profiles ADD COLUMN avatar_json TEXT;
+     ALTER TABLE assistant_profiles ADD COLUMN updated_at INTEGER;`];
+    if (initV3) migrations.push(`ALTER TABLE assistant_profiles ADD COLUMN watch_project_id TEXT;
+ALTER TABLE assistant_profiles ADD COLUMN watch_automation_id TEXT;
+ALTER TABLE assistant_profiles ADD COLUMN watch_revision INTEGER NOT NULL DEFAULT 0;
+
+CREATE UNIQUE INDEX assistant_profiles_watch_target
+  ON assistant_profiles(watch_project_id, watch_automation_id)
+  WHERE watch_project_id IS NOT NULL AND watch_automation_id IS NOT NULL;`);
+    migrate(db, migrations);
+    (initV3 ?? initV2)(db);
   }
 
   const invalidate = t.mock.fn();
@@ -90,6 +98,7 @@ export function harness(t, { rows = [], metadata = new Map(), legacy = false, im
     }),
   };
   // Minimal BbPluginApi mock. SQLite and RPC validation run against the real implementations.
+  const kv = new Map();
   const bb = {
     pluginId,
     log: { warn },
@@ -97,7 +106,14 @@ export function harness(t, { rows = [], metadata = new Map(), legacy = false, im
       get: async () => ({ threadId: importedId }),
       onChange: callback => { onSettingsChange = callback; },
     }) },
-    storage: { database: () => db, migrate },
+    storage: {
+      database: () => db,
+      migrate(db, sql) {
+        assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+        migrate(db, sql);
+      },
+      kv: { get: async key => kv.get(key), set: async (key, value) => { kv.set(key, value); } },
+    },
     sdk: { threads, ...sdk },
     onDispose: hook => t.after(hook),
     agents: { configure: callback => { configure = callback; } },
@@ -109,13 +125,13 @@ export function harness(t, { rows = [], metadata = new Map(), legacy = false, im
   const reload = () => service ? registerAssistants(bb, service) : plugin(bb);
   reload();
   return {
-    db, threads, invalidate, warn,
+    db, threads, invalidate, warn, kv,
     reload,
     async call(method, input = {}) {
       const result = await handlers[method](contract[method].input.parse(input));
       return contract[method].output.parse(result);
     },
-    configure: context => configure(context),
+    configure: context => configure({ origin: { pluginId: context.thread.originPluginId }, ...context }),
     importThread(id) { importedId = id; onSettingsChange(); },
   };
 }
