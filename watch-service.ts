@@ -20,7 +20,7 @@ import { WatchFault, type Automation } from './automations-adapter.ts';
 import type { DryRunState, WatchConfig } from './rpc.ts';
 
 export const legacySha = '70af879f91d25bb88fd9a5d97c54b1ce2003d1bc0053636fb2090024ab041c08';
-export const currentSha = '4c9a60b01d76d8a3e9136c9ee9976ae1dea0032b72289b5bfa4dde7535b08c6e';
+export const currentSha = 'b1e8668582fc38e59899a2e31a02d19194e0d2fc18060273526f06c8c1764585';
 const pilot = {
   host: 'host_hjkarb6d7g',
   project: 'proj_nuwmz6hgd4',
@@ -64,7 +64,7 @@ export function inspectInstallation(a: Automation, threadId: string | undefined,
   else {
     version = pilotVersion(a);
     if (version === 'legacy') {
-      reason = 'Установленный сценарий использует встроенные цели и ещё не читает список из файла.';
+      reason = 'Установленный сценарий использует встроенные цели. Чтобы редактировать список, обновите сохранённую копию сценария в Automations до версии 0.5.0.';
     } else if (!version) reason = 'Хеш установленного сценария отличается от поддерживаемых версий.';
   }
   return { version, reason };

@@ -137,7 +137,7 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
   onRetry(): void;
   loading: boolean;
   empty: boolean;
-  error?: string;
+  error: boolean;
   fetching: boolean;
 }) {
   const id = useId();
@@ -209,7 +209,7 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
           <div className="assistants-sidebar-error">
             <p role="alert">Не удалось загрузить список.</p>
             <button type="button" className="assistants-button" disabled={fetching} onClick={onRetry}
-              aria-label="Повторить загрузку списка" data-assistants-tip={error}>
+              aria-label="Повторить загрузку списка" data-assistants-tip="Повторить загрузку списка">
               <PanelIcon name="reset" /><span>Повторить</span>
             </button>
           </div>

@@ -401,7 +401,10 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
             if (same && !controlMatches(row, a, thread.id)) throw new WatchFault('TARGET_CHANGED');
             selected = a;
           }
-          if (same) return { target, revision: row.watch_revision };
+          if (same) {
+            checkRevision(profile(id), row.watch_revision);
+            return { target, revision: row.watch_revision };
+          }
           try {
             if (
               !updateBinding.run(target?.projectId ?? null, target?.automationId ?? null, id, expectedRevision)

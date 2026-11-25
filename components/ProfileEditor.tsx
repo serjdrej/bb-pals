@@ -11,6 +11,8 @@ const defaultPreferences: AssistantPreferences = { projectId: null, hostId: null
 const defaultLabel = 'По умолчанию в BB';
 const instructionLimit = 3500;
 
+class ProfileActionError extends Error {}
+
 function FirstChatPreferences({ value, onChange, disabled }: {
   value: AssistantPreferences;
   onChange: Dispatch<SetStateAction<AssistantPreferences>>;
@@ -72,7 +74,7 @@ function FirstChatPreferences({ value, onChange, disabled }: {
         </div>
         {catalog.error && (
           <div className="assistants-query-error">
-            <p role="alert" className="assistants-error">Не удалось загрузить проекты и машины. {catalog.error.message}</p>
+            <p role="alert" className="assistants-error">Не удалось загрузить проекты и машины.</p>
             <button type="button" className="assistants-button" disabled={catalog.isFetching}
               onClick={() => void catalog.refetch()}>Повторить</button>
           </div>
@@ -163,7 +165,7 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefre
     try {
       await operation();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : fallback);
+      setError(cause instanceof ProfileActionError ? cause.message : fallback);
     } finally {
       pending.current = false;
       setBusy(false);
@@ -232,10 +234,10 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefre
       const response = await rpc.call('cloneProfile', { id, draftId: request.draftId }).catch(() => undefined);
       if (!response) {
         request.uncertain = true;
-        if (!await recoverDraft()) throw new Error('Не удалось подтвердить создание черновика. Повторите клонирование.');
+        if (!await recoverDraft()) throw new ProfileActionError('Не удалось подтвердить создание черновика. Повторите клонирование.');
       } else if (!response.ok) {
         if (!(response.code === 'CONFLICT' && request.uncertain && await recoverDraft())) {
-          throw new Error(response.message);
+          throw new ProfileActionError(response.message);
         }
       }
       request.uncertain = true;
@@ -252,10 +254,10 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefre
   function prepareArchive() {
     void apply(async () => {
       const response = await rpc.call('archivePreview', { id });
-      if (!response.ok) throw new Error(response.message);
+      if (!response.ok) throw new ProfileActionError(response.message);
       if (response.data.threadId !== profile?.threadId) {
         await onRefresh();
-        throw new Error('Чат профиля изменился. Повторите запрос.');
+        throw new ProfileActionError('Чат профиля изменился. Повторите запрос.');
       }
       if (response.data.archived) {
         await onArchived(id);
@@ -276,7 +278,7 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefre
           cancelArchive();
           await onRefresh();
         }
-        throw new Error(response.message);
+        throw new ProfileActionError(response.message);
       }
       let notice: string | undefined;
       if (archived && preview?.mode === 'agent') {

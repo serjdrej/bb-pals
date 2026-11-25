@@ -27,14 +27,14 @@ export function FirstChat({ profile, onStarted }: {
   function start(request: NewThreadRequest) {
     if (submission.current) return submission.current;
     setError('');
-    submission.current = rpc.call('start', { id: profile.id, request }).then(
-      ({ threadId }) => onStarted(threadId),
-      cause => {
-        setError(cause instanceof Error ? cause.message : 'Не удалось открыть чат.');
+    submission.current = rpc.call('start', { id: profile.id, request })
+      .then(({ threadId }) => onStarted(threadId))
+      .catch(() => {
+        const message = 'Не удалось открыть чат. Повторите запрос.';
+        setError(message);
         submission.current = null;
-        throw cause;
-      },
-    );
+        throw new Error(message);
+      });
     return submission.current;
   }
 
@@ -54,7 +54,7 @@ export function FirstChat({ profile, onStarted }: {
           catalog.error || catalog.data ? (
             <div className="assistants-query-error">
               <p role="alert" className="assistants-error">
-                {catalog.error?.message ?? 'Личный проект для выбранной машины недоступен.'}
+                {catalog.error ? 'Не удалось загрузить проекты.' : 'Личный проект для выбранной машины недоступен.'}
               </p>
               <button type="button" className="assistants-button" disabled={catalog.isFetching}
                 onClick={() => void catalog.refetch()}>Повторить</button>

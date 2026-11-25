@@ -136,6 +136,12 @@ export function watchRuns(view: Pick<Extract<WatchView, { state: 'ready' }>, 'ru
 
 export type WatchBadge = { paused: boolean; failed: boolean; stale: boolean };
 
+export function awaitingRunHistory(view: WatchView, ack: { revision: number; run: RunView }) {
+  if (view.state !== 'ready' || view.revision !== ack.revision) return false;
+  return ![...view.runs, view.lastCompleted].some(run => run &&
+    (run.id === ack.run.id ? run.status !== 'running' : run.startedAt > ack.run.startedAt));
+}
+
 export function watchBadge(badge?: WatchBadge) {
   if (!badge || badge.stale || (!badge.paused && !badge.failed)) return undefined;
   return {

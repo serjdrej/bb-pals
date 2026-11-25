@@ -391,7 +391,7 @@ async function runGh(args, { signal, timeoutMs }) {
 }
 
 function deliver(alerts, threadId) {
-  if (!/^thr_[a-zA-Z0-9]+$/.test(threadId ?? '')) {
+  if (!/^thr_[a-zA-Z0-9_-]+$/.test(threadId ?? '')) {
     throw new WatchError('INTERNAL', 'BB_WATCH_THREAD_ID is missing or invalid');
   }
   const report = alerts.map(alert => `- ${alert.text}`).join('\n');

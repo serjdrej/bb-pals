@@ -358,6 +358,33 @@ test('badge summaries group by project, expire, invalidate and degrade independe
   assert.equal((await read())[0].paused, true);
 });
 
+test('an invalidated badge request cannot report the old schedule state', async t => {
+  const h = await setup(t);
+  const beforePause = structuredClone(h.a);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  h.handlers.automations_list = async () => {
+    entered.resolve();
+    await release.promise;
+    return [beforePause];
+  };
+  const pending = h.call('watchBadges', { ids: [id] });
+  await entered.promise;
+  assert.equal((await h.call('watchSetEnabled', { ...bound, expectedEnabled: true, enabled: false })).ok, true);
+  release.resolve();
+  assert.deepEqual((await pending).data.items, [{ id, paused: false, failed: false, stale: true }]);
+});
+
+test('a replay of the current binding rechecks its revision after external reads', async t => {
+  const h = await setup(t);
+  const get = h.handlers.automations_get;
+  h.handlers.automations_get = () => {
+    h.db.prepare('UPDATE assistant_profiles SET watch_project_id=NULL, watch_automation_id=NULL, watch_revision=2 WHERE id=?').run(id);
+    return get();
+  };
+  assert.equal((await h.bind()).code, 'CONFLICT');
+});
+
 test('binding locks, CAS, stale reads and uniqueness across profiles', async t => {
   const second = makeThread('thr_second');
   const h = await setup(t, { bind: false, rows: [second], metadata: new Map([[second.id, { assistantId }]]) });

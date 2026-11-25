@@ -423,14 +423,14 @@ test('CLI regular mode preserves the legacy representation and advances lastAler
   assert.equal(statSync(fx.memoryPath, { bigint: true }).mtimeNs, mtime);
 
   fx.setGithub({ ...changed, allowDelivery: true });
-  const sent = fx.run([], { threadId: 'thr_receiver' });
+  const sent = fx.run([], { threadId: 'thr_test-receiver_1' });
   assert.equal(sent.status, 0, sent.stderr);
   assert.equal(sent.stderr, '');
   assert.match(sent.stdout, /^bb watch: 1 actionable changes sent\r?\n$/);
   const deliveries = fx.calls('bb');
   assert.equal(deliveries.length, 2);
-  for (const call of deliveries) {
-    assert.deepEqual(call.args, ['tell', 'thr_receiver', '--mode', 'queue', '--message-file', '-']);
+  for (const [index, call] of deliveries.entries()) {
+    assert.deepEqual(call.args, ['tell', index === 0 ? 'thr_receiver' : 'thr_test-receiver_1', '--mode', 'queue', '--message-file', '-']);
     assert.deepEqual(call.memory, afterQuiet);
     assert.ok(call.message.includes('- Вышел [bb v2](' + changed.releases[bbRepo].url + ')'));
   }

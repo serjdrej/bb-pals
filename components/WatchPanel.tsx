@@ -3,7 +3,7 @@ import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import {
   assistantsRpc, type DryReport, type RpcFailure, type RunView, type WatchTarget, type WatchView,
 } from '../rpc.ts';
-import { automationUrl, runDuration, runOutcome, watchRuns, watchSchedule, watchTime } from '../ui-logic.ts';
+import { automationUrl, awaitingRunHistory, runDuration, runOutcome, watchRuns, watchSchedule, watchTime } from '../ui-logic.ts';
 import { useVisiblePolling } from '../use-visible-polling.ts';
 import { PanelIcon } from './PanelUi.tsx';
 import { WatchTargets } from './WatchTargets.tsx';
@@ -52,7 +52,7 @@ function RunHistory({ view, timezone }: { view: ReadyWatch; timezone: string }) 
             <thead><tr><th scope="col">Время</th><th scope="col">Запуск</th><th scope="col">Исход</th><th scope="col">Длительность</th></tr></thead>
             <tbody>{view.runs.slice(0, 10).map(run => (
               <tr key={run.id}>
-                <td>{watchTime(run.startedAt, timezone)}</td>
+                <td>{watchTime(run.finishedAt ?? run.startedAt, timezone)}</td>
                 <td>{run.trigger === 'manual' ? 'Вручную' : 'По расписанию'}</td>
                 <td>{(run.outcome === 'error' || run.outcome === 'skipped') && run.summary ? (
                   <details><summary aria-label={`${runOutcome(run)} · показать причину`}><RunStatus run={run} /></summary><p>{run.summary}</p></details>
@@ -114,7 +114,7 @@ export function WatchPanel({ id, onBadgeChange }: { id: string; onBadgeChange():
   });
   const projectName = (id: string) => catalog.data?.projects.find(project => project.id === id)?.name ?? id;
   const found = candidates.data?.ok ? candidates.data.data : undefined;
-  const candidateError = candidates.error?.message ?? (candidates.data?.ok === false ? candidates.data.message : '');
+  const candidateError = candidates.error ? 'Не удалось загрузить подходящие Automation.' : (candidates.data?.ok === false ? candidates.data.message : '');
   const { lastCompleted, running } = ready ? watchRuns(ready) : { lastCompleted: null, running: undefined };
   const activeRun = running ?? (ready && runAck?.revision === ready.revision ? runAck.run : undefined);
   const currentDry = ready && dry?.revision === ready.revision ? dry : undefined;
@@ -145,9 +145,7 @@ export function WatchPanel({ id, onBadgeChange }: { id: string; onBadgeChange():
         const next = result.data;
         setView(next);
         setReadError('');
-        setRunAck(ack => next.state === 'ready' && ack?.revision === next.revision &&
-          next.historyState === 'unavailable' && !next.runs.some(run => run.id === ack.run.id) &&
-          next.lastCompleted?.id !== ack.run.id ? ack : undefined);
+        setRunAck(ack => ack && awaitingRunHistory(next, ack) ? ack : undefined);
       } catch {
         if (!signal.aborted) setReadError('Не удалось загрузить наблюдение.');
       }
@@ -225,7 +223,6 @@ export function WatchPanel({ id, onBadgeChange }: { id: string; onBadgeChange():
         id, expectedRevision: view.revision, requestId: runRequest.current.requestId,
       });
       if (!result.ok) {
-        if (!result.retryable && result.code !== 'CONFLICT' && result.code !== 'TARGET_CHANGED') runRequest.current = undefined;
         return result;
       }
       runRequest.current = undefined;

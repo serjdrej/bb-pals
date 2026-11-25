@@ -65,9 +65,8 @@ const readStates = {
   missing: { title: 'Не найдено', icon: 'chat', copy: 'Вернитесь к списку и выберите другой профиль.', action: 'К списку' },
 } as const;
 
-function ReadScreen({ state, error, fetching, onAction }: {
+function ReadScreen({ state, fetching, onAction }: {
   state: keyof typeof readStates;
-  error?: string;
   fetching: boolean;
   onAction(): void;
 }) {
@@ -79,7 +78,7 @@ function ReadScreen({ state, error, fetching, onAction }: {
           {'icon' in content && <PanelIcon name={content.icon} size={35} />}
         </div>
         <h2 className="assistants-page-title" role={state === 'error' ? 'alert' : state === 'loading' ? 'status' : undefined}>{content.title}</h2>
-        {'copy' in content ? <p>{state === 'error' && error ? error : content.copy}</p> : (
+        {'copy' in content ? <p>{content.copy}</p> : (
           <div className="assistants-skeletons" aria-hidden="true"><span /><span /></div>
         )}
         {'action' in content && (
@@ -302,7 +301,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     const state = loading ? 'loading' : !list.data ? 'error' : rootRoute ? 'empty' : 'missing';
     body = <>
       <PanelHeader title="Помощники" onBack={!rootRoute ? () => backToList() : undefined} />
-      <ReadScreen state={state} error={list.error?.message} fetching={list.isFetching}
+      <ReadScreen state={state} fetching={list.isFetching}
         onAction={state === 'error' ? retry : state === 'missing' ? () => backToList() : openNew} />
     </>;
   }
@@ -314,7 +313,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         badges={badges} statusOf={statusOf} now={now} onOpen={openProfile}
         onEdit={id => editProfile(id, 'edit:' + id)} onNew={openNew} onRetry={retry}
         loading={loading} fetching={list.isFetching}
-        empty={!!list.data && profiles.length === 0} error={list.error?.message} />
+        empty={!!list.data && profiles.length === 0} error={!!list.error} />
       <main className="assistants-main" aria-label="Рабочая область">{mobile && rootRoute ? null : body}</main>
       <PanelTooltip root={root} />
     </div>

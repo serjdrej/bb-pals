@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
 import {
-  assistantRoute, automationUrl, groupProfiles, profilePresets, profileStatus, relativeTime, resolveProfile,
+  assistantRoute, automationUrl, awaitingRunHistory, groupProfiles, profilePresets, profileStatus, relativeTime, resolveProfile,
   runDuration, runOutcome, watchBadge, watchRuns, watchSchedule, watchTime,
 } from '../ui-logic.ts';
 import { profileInput } from './fixtures.mjs';
@@ -154,6 +154,18 @@ test('the current run is independent of the last completed outcome, including th
   const lastCompleted = { status: 'failed', outcome: 'error', count: null };
   assert.deepEqual(watchRuns({ runs: [running], lastCompleted }), { running, lastCompleted });
   assert.deepEqual(watchRuns({ runs: [running], lastCompleted: null }), { running, lastCompleted: null });
+});
+
+test('keep a confirmed run active while its history page lags behind', () => {
+  const run = { id: 'manual', status: 'running', startedAt: 20 };
+  const ack = { revision: 1, run };
+  const older = { id: 'previous', startedAt: 10, status: 'skipped' };
+  const view = { state: 'ready', revision: 1, runs: [older], lastCompleted: older };
+  assert.ok(awaitingRunHistory(view, ack));
+  assert.ok(awaitingRunHistory({ ...view, runs: [run] }, ack));
+  assert.equal(awaitingRunHistory({ ...view, revision: 2 }, ack), false);
+  assert.equal(awaitingRunHistory({ ...view, runs: [{ ...run, status: 'succeeded' }] }, ack), false);
+  assert.equal(awaitingRunHistory({ ...view, runs: [{ ...older, startedAt: 30 }] }, ack), false);
 });
 
 test('watch badge distinguishes pause, failure and stale results', () => {

@@ -28,7 +28,7 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
   const config = (draft ?? data)?.config;
   const editable = canWrite && !!data?.editable;
   const disabled = busy || saving;
-  const readError = latest ? '' : (query.error?.message ?? (query.data?.ok === false ? query.data.message : ''));
+  const readError = latest ? '' : query.error ? 'Не удалось загрузить цели наблюдения.' : (query.data?.ok === false ? query.data.message : '');
 
   function edit(next: WatchConfig) {
     if (!data) return;

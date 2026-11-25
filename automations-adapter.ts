@@ -324,23 +324,29 @@ export function automationsAdapter(sdk: BbPluginApi['sdk']) {
   // Cache only badge fields. In-flight reads share a promise and cannot repopulate an invalidated entry.
   type Badge = { paused: boolean; failed: boolean };
   const cache = new Map<string, { expires: number; data: Promise<Map<string, Badge>> }>();
-  function badges(projectId: string) {
+  async function badges(projectId: string) {
     const now = Date.now();
     for (const [key, entry] of cache) if (entry.expires <= now) cache.delete(key);
-    const cached = cache.get(projectId);
-    if (cached) return cached.data;
-    const data = list({ projectId }).then(rows => {
-      const values = new Map<string, Badge>();
-      for (const a of rows)
-        if (a.projectId === projectId && !('problem' in a))
-          values.set(a.id, { paused: !a.enabled, failed: a.lastRunStatus === 'failed' });
+    let entry = cache.get(projectId);
+    if (!entry) {
+      const data = list({ projectId }).then(rows => {
+        const values = new Map<string, Badge>();
+        for (const a of rows)
+          if (a.projectId === projectId && !('problem' in a))
+            values.set(a.id, { paused: !a.enabled, failed: a.lastRunStatus === 'failed' });
+        return values;
+      });
+      entry = { expires: now + 30000, data };
+      cache.set(projectId, entry);
+    }
+    try {
+      const values = await entry.data;
+      if (cache.get(projectId) !== entry || entry.expires <= Date.now()) throw new WatchFault('CONFLICT');
       return values;
-    });
-    cache.set(projectId, { expires: now + 30000, data });
-    void data.catch(() => {
-      if (cache.get(projectId)?.data === data) cache.delete(projectId);
-    });
-    return data;
+    } catch (error) {
+      if (cache.get(projectId) === entry) cache.delete(projectId);
+      throw error;
+    }
   }
   return {
     get,
