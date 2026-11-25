@@ -15,6 +15,20 @@ export const preferences = z.object({
   model: model.nullable(),
 });
 
+const avatarId = z.string().max(80).regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/);
+const avatarAppearance = {
+  v: z.literal(1),
+  color: z.string().max(32).regex(/^(?:[a-z][a-z0-9_-]*|#[a-fA-F0-9]{6})$/),
+};
+
+export const assistantAvatar = z.discriminatedUnion('kind', [
+  z.object({ ...avatarAppearance, kind: z.literal('preset'), presetId: avatarId }),
+  z.object({ ...avatarAppearance, kind: z.literal('icon'), icon: avatarId }),
+  z.object({ ...avatarAppearance, kind: z.literal('emoji'), emoji: z.string().trim().min(1).max(32) }),
+  z.object({ ...avatarAppearance, kind: z.literal('initials') }),
+]);
+export type AssistantAvatar = z.infer<typeof assistantAvatar>;
+
 const profileInput = z.object({
   id: profileId,
   name: z.string().trim().min(1).max(80),
@@ -22,7 +36,12 @@ const profileInput = z.object({
   preferences,
 });
 
-const profile = profileInput.extend({ threadId: z.string().nullable() });
+const profile = profileInput.extend({
+  threadId: z.string().nullable(),
+  avatar: assistantAvatar.nullable(),
+  archived: z.boolean(),
+  updatedAt: z.number().int().nonnegative(),
+});
 export type AssistantProfile = z.infer<typeof profile>;
 export type AssistantPreferences = z.infer<typeof preferences>;
 
@@ -52,7 +71,7 @@ export const assistantsRpc = defineRpcContract({
       personalProjectId: z.string().nullable(),
     }),
   },
-  save: { input: profileInput, output: z.object({ id: profileId }) },
+  save: { input: profileInput.extend({ avatar: assistantAvatar.nullable().optional() }), output: z.object({ id: profileId }) },
   discardDraft: { input: z.object({ id: profileId }), output: z.object({ discarded: z.boolean() }) },
   start: {
     input: z.object({ id: profileId, request: composerRequest }),

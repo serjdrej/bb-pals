@@ -3,6 +3,11 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"tests/*.test.mjs\"",
+    "build": "bb plugin build"
+  },
   "engines": {
     "bb": ">=0.50.1",
     "bbPluginSdk": ">=0.6.157"
@@ -14,9 +19,11 @@
     "server": "./server.ts",
     "app": "./app.tsx"
   },
-  "dependencies": { "zod": "^4.3.6" },
-  "devDependencies": {
+  "dependencies": {
     "@get-bb/plugin-sdk": "0.6.157",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
     "@types/react": "^19.0.0",
     "typescript": "^5.7.0"
   }
