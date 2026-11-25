@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assistantAvatar, assistantsRpc } from '../rpc.ts';
+import {
+  assistantAvatar, assistantsRpc, dryReport, dryRunState, rpcFailure, runView,
+  watchAlert, watchConfig, watchErrorCode, watchView,
+} from '../rpc.ts';
 import { assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
 
 const save = assistantsRpc.save.input;
@@ -72,4 +75,249 @@ test('start rejects invalid send times and missing or malformed composer input',
     const input = { id: assistantId, request: { ...composerRequest, ...patch } };
     assert.equal(start.safeParse(input).success, false, JSON.stringify(patch));
   }
+});
+
+test('legacy RPC inputs and outputs preserve their original shapes and unknown-key behavior', () => {
+  const checks = [
+    ['list', {}, [{ ...profileInput, threadId: 'thr_linked', avatar: null, archived: false, updatedAt: 2 }]],
+    ['catalog', {}, { projects: [{ id: 'proj_one', name: 'Project' }], hosts: [{ id: 'host_one', name: 'Host' }], personalProjectId: null }],
+    ['save', profileInput, { id: assistantId }],
+    ['discardDraft', { id: 'thr_legacy' }, { discarded: false }],
+    ['start', { id: assistantId, request: composerRequest }, { threadId: 'thr_new' }],
+  ];
+  for (const [name, input, output] of checks) {
+    const method = assistantsRpc[name];
+    assert.deepEqual(method.input.parse({ ...input, legacyExtra: true }), input, name);
+    assert.deepEqual(method.output.parse(output), output, name);
+  }
+  assert.deepEqual(assistantAvatar.parse({ ...avatar, legacyExtra: true }), avatar);
+  assert.equal(Object.hasOwn(save.parse(profileInput), 'avatar'), false);
+  assert.equal(save.parse({ ...profileInput, avatar: null }).avatar, null);
+});
+
+const id = 'thr_bb-watch';
+const target = { projectId: 'proj_nuwmz6hgd4', automationId: 'auto_3izl3lqt7t4' };
+const watchBase = { id, revision: 0, target };
+const bound = { id, expectedRevision: 0 };
+const uuid = '86ad98cd-9d69-4553-9a85-062445b97bf7';
+const candidate = { target, name: 'bb Watch', mode: 'script', enabled: true, match: 'watch-env' };
+const run = {
+  id: 'arun_xxuq9mzduzu', startedAt: 100, finishedAt: 200, trigger: 'manual',
+  status: 'skipped', outcome: 'quiet', count: null, exitCode: 0, summary: null,
+};
+const ready = {
+  ...watchBase, state: 'ready', name: 'bb Watch', enabled: true, mode: 'script',
+  trigger: { triggerType: 'schedule', cron: '0 9 * * *', timezone: 'Europe/Moscow' },
+  host: { id: null, label: 'Сервер BB' }, nextRunAt: 300, runs: [run], lastCompleted: run,
+  historyState: 'ready', capabilities: { control: true, dryRun: true, configRead: true, configWrite: false },
+  capabilityReason: 'Сценарий старой версии',
+};
+const config = { version: 1, releases: ['get-bb/bb'], pulls: [{ repo: 'get-bb/bb', number: 8037 }] };
+const etag = '0123456789abcdef'.repeat(4);
+const release = {
+  kind: 'release', repo: 'get-bb/bb', url: 'https://github.com/get-bb/bb/releases/tag/v0.5.0', text: 'Вышел релиз.',
+};
+const report = {
+  version: 1, mode: 'dry-run', ok: true, checkedAt: '2026-11-25T12:46:25.087Z',
+  baseline: 'existing', previousCheckedAt: '2026-11-24T06:00:00.000Z',
+  targets: { releases: 1, pulls: 1 }, alerts: [release], wouldNotify: true,
+};
+const unavailable = { ok: false, code: 'UNAVAILABLE', message: 'Метод подключается на следующем шаге.', retryable: false };
+const archivePreview = { threadId: id, archived: false, visibleDependentCount: null, watch: 'unknown' };
+const archiveInput = { id, expectedThreadId: id, archived: true, confirmCascade: true };
+const archiveResult = { id, archived: true, affectedThreadIds: [id, 'thr_child'] };
+const newMethods = [
+  ['watchGet', { id }, ready],
+  ['watchCandidates', { id, projectId: target.projectId }, { items: [candidate], partial: false }],
+  ['watchSetBinding', { ...bound, target }, { target, revision: 1 }],
+  ['watchBadges', { ids: [id, assistantId] }, { items: [{ id, paused: true, failed: true, stale: false }] }],
+  ['watchSetEnabled', { ...bound, enabled: false, expectedEnabled: true }, { enabled: false, nextRunAt: null }],
+  ['watchRunNow', { ...bound, requestId: uuid }, { run }],
+  ['watchDryRun', { ...bound, requestId: uuid }, { jobId: uuid }],
+  ['watchDryRunResult', { ...bound, jobId: uuid }, { state: 'done', report }],
+  ['watchConfigGet', bound, { config, etag: 'default', source: 'default', editable: true }],
+  ['watchConfigSave', { ...bound, config, expectedEtag: 'default' }, { config, etag }],
+  ['cloneProfile', { id, draftId: `asst_${uuid}` }, { id: `asst_${uuid}` }],
+  ['archivePreview', { id }, archivePreview],
+  ['setArchived', archiveInput, archiveResult],
+];
+
+for (const [name, input, data] of newMethods) {
+  test(`${name} parses its exact input and both Result branches`, () => {
+    const method = assistantsRpc[name];
+    const success = { ok: true, data };
+    assert.deepEqual(method.input.parse(input), input);
+    assert.deepEqual(method.output.parse(success), success);
+    assert.deepEqual(method.output.parse(unavailable), unavailable);
+    for (const extra of ['execution', 'env', 'output']) {
+      assert.equal(method.input.safeParse({ ...input, [extra]: {} }).success, false);
+      assert.equal(method.output.safeParse({ ...success, [extra]: {} }).success, false);
+      assert.equal(method.output.safeParse({ ...success, data: { ...data, [extra]: {} } }).success, false);
+      assert.equal(method.output.safeParse({ ...unavailable, [extra]: {} }).success, false);
+    }
+    assert.equal(method.output.safeParse({ ...success, code: 'INTERNAL' }).success, false);
+    assert.equal(method.output.safeParse({ ...unavailable, data }).success, false);
+    assert.equal(method.output.safeParse({ ok: true }).success, false);
+    assert.equal(method.output.safeParse({ ok: false }).success, false);
+    assert.equal(method.output.safeParse({ ...unavailable, ok: 'false' }).success, false);
+  });
+}
+
+test('Result failures have the complete vocabulary and bounded safe message shape', () => {
+  const codes = [
+    'NOT_FOUND', 'NO_THREAD', 'UNBOUND', 'ALREADY_BOUND', 'CONFLICT', 'BUSY', 'UNAVAILABLE',
+    'INCOMPATIBLE', 'FORBIDDEN', 'TARGET_CHANGED', 'UNSUPPORTED', 'INVALID_CONFIG', 'INVALID_SNAPSHOT',
+    'GITHUB', 'TIMEOUT', 'EXPIRED', 'INTERNAL',
+  ];
+  assert.deepEqual(watchErrorCode.options, codes);
+  for (const code of codes) assert.equal(rpcFailure.parse({ ...unavailable, code }).code, code);
+  for (const patch of [{ code: 'EACCES' }, { message: 'x'.repeat(301) }, { retryable: 'true' }]) {
+    assert.equal(rpcFailure.safeParse({ ...unavailable, ...patch }).success, false);
+  }
+});
+
+test('watch inputs check identifiers, revisions, UUIDs, badge limits and mutator fields', () => {
+  const reject = (name, input) => assert.equal(assistantsRpc[name].input.safeParse(input).success, false, JSON.stringify(input));
+  assert.deepEqual(assistantsRpc.watchCandidates.input.parse({ id }), { id });
+  assert.equal(assistantsRpc.watchSetBinding.input.parse({ ...bound, target: null }).target, null);
+  assert.deepEqual(assistantsRpc.watchBadges.input.parse({ ids: [] }), { ids: [] });
+  assert.equal(assistantsRpc.watchBadges.input.parse({ ids: Array.from({ length: 100 }, (_, i) => `thr_${i}`) }).ids.length, 100);
+  for (const projectId of ['prj_wrong', 'proj_', 'proj_has/slash', 'proj_' + 'x'.repeat(124)]) {
+    reject('watchCandidates', { id, projectId });
+  }
+  for (const automationId of ['run_wrong', 'auto_', 'auto_has space', 'auto_' + 'x'.repeat(124)]) {
+    reject('watchSetBinding', { ...bound, target: { ...target, automationId } });
+  }
+  reject('watchSetBinding', { ...bound, target: { ...target, env: {} } });
+  reject('watchSetBinding', { ...bound, target: { projectId: target.projectId } });
+  for (const expectedRevision of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '1', undefined]) {
+    reject('watchConfigGet', { id, expectedRevision });
+  }
+  reject('watchBadges', { ids: [id, id] });
+  reject('watchBadges', { ids: Array.from({ length: 101 }, (_, i) => `thr_${i}`) });
+  reject('watchBadges', { ids: ['thr_'] });
+  reject('watchSetEnabled', { ...bound, enabled: true });
+  reject('watchSetEnabled', { ...bound, enabled: true, expectedEnabled: 0 });
+  for (const invalid of ['request-1', '00000000-0000-0000-0000-00000000000x', `asst_${uuid}`, undefined]) {
+    reject('watchRunNow', { ...bound, requestId: invalid });
+    reject('watchDryRun', { ...bound, requestId: invalid });
+    reject('watchDryRunResult', { ...bound, jobId: invalid });
+  }
+  for (const expectedEtag of [etag.toUpperCase(), 'sha1', etag.slice(1), 'DEFAULT', undefined]) {
+    reject('watchConfigSave', { ...bound, config, expectedEtag });
+  }
+  assert.equal(assistantsRpc.watchConfigSave.input.parse({ ...bound, config, expectedEtag: etag }).expectedEtag, etag);
+});
+
+test('candidate replies expose only the declared Automation fields and match reasons', () => {
+  const schema = assistantsRpc.watchCandidates.output;
+  const response = (patch, partial = true) => ({ ok: true, data: { items: [{ ...candidate, ...patch }], partial } });
+  for (const match of ['target-thread', 'watch-env', 'manual']) assert.deepEqual(schema.parse(response({ match })), response({ match }));
+  for (const patch of [{ match: 'created-by' }, { mode: 'python3' }, { env: {} }, { execution: {} }, { output: 'text' }]) {
+    assert.equal(schema.safeParse(response(patch)).success, false);
+  }
+  assert.equal(schema.safeParse(response({}, 'yes')).success, false);
+});
+
+test('WatchView distinguishes all states and validates nested triggers, history, runs and capabilities', () => {
+  const unbound = { ...watchBase, target: null, state: 'unbound', hasThread: true };
+  assert.deepEqual(watchView.parse(unbound), unbound);
+  assert.equal(watchView.safeParse({ ...unbound, items: [] }).success, false);
+  for (const state of ['missing', 'invalid', 'unavailable', 'incompatible']) {
+    const view = { ...watchBase, state, message: 'Состояние недоступно.' };
+    assert.deepEqual(watchView.parse(view), view);
+    assert.equal(watchView.safeParse({ ...view, message: 'x'.repeat(301) }).success, false);
+    assert.equal(watchView.safeParse({ ...view, hasThread: true }).success, false);
+  }
+  const running = { ...run, status: 'running', outcome: 'running', finishedAt: null, exitCode: null };
+  const once = {
+    ...ready, enabled: false, mode: 'agent', trigger: { triggerType: 'once', runAt: 300 }, nextRunAt: null,
+    runs: [running], lastCompleted: null, historyState: 'unavailable', capabilityReason: null,
+  };
+  assert.deepEqual(watchView.parse(once), once);
+  for (const patch of [
+    { state: 'paused' }, { revision: -1 }, { nextRunAt: -1 }, { historyState: 'partial' },
+    { host: { ...ready.host, url: 'https://example.com' } },
+    { trigger: { ...ready.trigger, runAt: 200 } }, { trigger: { triggerType: 'once', runAt: -1 } },
+    { capabilities: { ...ready.capabilities, runNow: true } }, { capabilityReason: 'x'.repeat(301) },
+    { runs: [{ ...run, finishedAt: 1.25 }] }, { lastCompleted: { ...run, output: 'raw' } },
+  ]) {
+    assert.equal(watchView.safeParse({ ...ready, ...patch }).success, false, JSON.stringify(patch));
+  }
+  for (const outcome of ['running', 'quiet', 'events', 'error', 'skipped', 'success']) {
+    assert.equal(runView.parse({ ...run, outcome }).outcome, outcome);
+  }
+  for (const patch of [
+    { status: 'cancelled' }, { trigger: 'system' }, { startedAt: -1 }, { count: 1.5 },
+    { exitCode: '0' }, { summary: 'x'.repeat(301) }, { output: 'raw' },
+  ]) assert.equal(runView.safeParse({ ...run, ...patch }).success, false, JSON.stringify(patch));
+});
+
+test('WatchConfig rejects invalid or duplicate targets, extra properties and out-of-range inputs', () => {
+  const repos = Array.from({ length: 11 }, (_, i) => `owner/repo${i}`);
+  const pulls = Array.from({ length: 31 }, (_, i) => ({ repo: 'owner/repo', number: i + 1 }));
+  const boundary = { version: 1, releases: repos.slice(1), pulls: pulls.slice(1) };
+  assert.deepEqual(watchConfig.parse(boundary), boundary);
+  assert.deepEqual(watchConfig.parse({ ...config, releases: [] }).releases, []);
+  for (const patch of [
+    { version: 2 }, { releases: repos }, { pulls }, { releases: [], pulls: [] }, { extra: true },
+    { releases: ['get-bb/bb', 'Get-BB/BB'] }, { pulls: [config.pulls[0], { repo: 'Get-BB/BB', number: 8037 }] },
+    { pulls: [{ ...config.pulls[0], extra: true }] },
+    ...['https://github.com/a/b', 'a/..', '-a/b', 'a/-b', 'a/b/c', 'a/b?x', 'a/b\n', 'a/β', 'a/repo;cmd']
+      .flatMap(repo => [{ releases: [repo] }, { pulls: [{ repo, number: 1 }] }]),
+    ...[0, -1, 2.5, '1', Number.MAX_SAFE_INTEGER + 1].map(number => ({ pulls: [{ repo: 'a/b', number }] })),
+  ]) assert.equal(watchConfig.safeParse({ ...config, ...patch }).success, false, JSON.stringify(patch));
+});
+
+test('DryReport checks report variants, counts, timestamps, alert kinds and repository URL ownership', () => {
+  const missing = { ...report, baseline: 'missing', previousCheckedAt: null, alerts: [], wouldNotify: false };
+  assert.deepEqual(dryReport.parse(missing), missing);
+  for (const state of [
+    { state: 'running' }, { state: 'done', report }, { state: 'failed', code: 'TIMEOUT', message: 'Просрочено.' },
+  ]) assert.deepEqual(dryRunState.parse(state), state);
+  for (const state of [
+    { state: 'running', report }, { state: 'done' }, { state: 'failed', code: 'timeout', message: 'bad status' },
+  ]) assert.equal(dryRunState.safeParse(state).success, false);
+  for (const patch of [
+    { mode: 'live' }, { version: 2 }, { ok: false }, { checkedAt: 'now' }, { previousCheckedAt: -1 },
+    { baseline: 'new' }, { targets: { releases: 11, pulls: 0 } }, { targets: { releases: 1, pulls: 31 } },
+    { targets: { releases: 0, pulls: 1, other: 2 } }, { wouldNotify: false }, { alerts: [] },
+  ]) assert.equal(dryReport.safeParse({ ...report, ...patch }).success, false, JSON.stringify(patch));
+  for (const kind of ['merged', 'closed', 'changes_requested', 'ci_failed']) {
+    const alert = { ...release, kind, number: 8037, url: 'https://github.com/Get-BB/BB/pull/8037' };
+    assert.deepEqual(watchAlert.parse(alert), alert);
+  }
+  for (const patch of [
+    { kind: 'pull' }, { number: 0 }, { extra: true },
+    ...[
+      'http://github.com/get-bb/bb', 'https://github.com.evil/get-bb/bb', 'https://github.com/get-bb/bb2',
+      'https://github.com/other/bb', 'https://x:y@github.com/get-bb/bb', 'https://github.com:123/get-bb/bb',
+      'https://github.com/get-bb/bb\n', 'https://github.com/get-bb/bb/../wrong',
+    ].map(url => ({ url })),
+  ]) assert.equal(watchAlert.safeParse({ ...release, ...patch }).success, false, JSON.stringify(patch));
+});
+
+test('cloneProfile accepts a legacy source and requires a complete new assistant UUID', () => {
+  const schema = assistantsRpc.cloneProfile.input;
+  assert.equal(schema.parse({ id, draftId: `asst_${uuid}` }).draftId, `asst_${uuid}`);
+  for (const draftId of [id, uuid, `asst_${uuid.toUpperCase()}`, 'asst_' + '-'.repeat(36), `asst_${uuid}.extra`, `asst_x${uuid}`, 'asst_']) {
+    assert.equal(schema.safeParse({ id, draftId }).success, false);
+  }
+});
+
+test('archivePreview and setArchived expose preview uncertainty and strictly typed cascade confirmation', () => {
+  const preview = assistantsRpc.archivePreview.output;
+  for (const watch of ['enabled', 'paused', 'unbound', 'unknown']) {
+    const data = { ...archivePreview, watch, visibleDependentCount: 0 };
+    assert.deepEqual(preview.parse({ ok: true, data }).data, data);
+  }
+  for (const patch of [{ watch: 'scheduled' }, { visibleDependentCount: 0.5 }, { threadId: null }]) {
+    assert.equal(preview.safeParse({ ok: true, data: { ...archivePreview, ...patch } }).success, false);
+  }
+  const { input, output } = assistantsRpc.setArchived;
+  assert.equal(input.parse({ ...archiveInput, archived: false, confirmCascade: false }).confirmCascade, false);
+  for (const patch of [{ confirmCascade: undefined }, { expectedThreadId: null }, { archived: 1 }]) {
+    assert.equal(input.safeParse({ ...archiveInput, ...patch }).success, false);
+  }
+  assert.equal(output.safeParse({ ok: true, data: { ...archiveResult, affectedThreadIds: [1] } }).success, false);
 });

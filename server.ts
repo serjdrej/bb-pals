@@ -1,6 +1,13 @@
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
-import { assistantAvatar, assistantsRpc, preferences, type AssistantAvatar, type AssistantPreferences } from './rpc.ts';
+import { assistantAvatar, assistantsRpc, preferences, type AssistantAvatar, type AssistantPreferences, type RpcFailure } from './rpc.ts';
+
+const unavailable = (): RpcFailure => ({
+  ok: false,
+  code: 'UNAVAILABLE',
+  message: 'Метод подключается на следующем шаге.',
+  retryable: false,
+});
 
 interface ProfileRow {
   id: string;
@@ -198,5 +205,18 @@ export default function plugin(bb: BbPluginApi) {
         operations.delete(id);
       }
     },
+    watchGet: unavailable,
+    watchCandidates: unavailable,
+    watchSetBinding: unavailable,
+    watchBadges: unavailable,
+    watchSetEnabled: unavailable,
+    watchRunNow: unavailable,
+    watchDryRun: unavailable,
+    watchDryRunResult: unavailable,
+    watchConfigGet: unavailable,
+    watchConfigSave: unavailable,
+    cloneProfile: unavailable,
+    archivePreview: unavailable,
+    setArchived: unavailable,
   });
 }
