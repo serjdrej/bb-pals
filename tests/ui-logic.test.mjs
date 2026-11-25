@@ -49,7 +49,7 @@ test('display fallbacks preserve the stored avatar and its authored color', () =
 
 test('custom emoji accepts one emoji grapheme after trimming', () => {
   for (const emoji of ['🔭', '👩🏽‍💻', '🇷🇺', '7️⃣']) assert.equal(validateEmoji(' ' + emoji + ' '), emoji);
-  for (const value of ['', 'hello', 'Я', '7', '🔭🦉', '🚀 x', '😀' + '\u0301'.repeat(31)]) {
+  for (const value of ['', 'hello', 'Я', '7', 'A\u20E3', '\u20E3', '🔭🦉', '🚀 x', '😀' + '\u0301'.repeat(31)]) {
     assert.equal(validateEmoji(value), null);
   }
 });

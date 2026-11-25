@@ -4,18 +4,28 @@
 
 ## Состав
 
-- `app.tsx`, `server.ts`, `rpc.ts` — раздел «Помощники», профили и запуск чатов через SDK bb.
+- `app.tsx`, `components/`, `panel.css` — навигация, список помощников, первый чат и редактор профиля.
+- `avatars.ts`, `ui-logic.ts` — линзы, цвета, выбор автоаватара, группировка, статусы и маршруты.
+- `server.ts`, `rpc.ts` — SQLite, миграции, контракты RPC и запуск чатов через SDK bb.
+- `tests/` — проверки RPC, миграции, первого запуска, логики интерфейса и сценария bb Watch.
 - [automation/bb-watch.mjs](automation/bb-watch.mjs) — проверка релизов и PR с сохранением последнего снимка.
 - [PRODUCT-LOG.md](PRODUCT-LOG.md) — история разработки, решений и проверок.
 
 ## Плагин
 
-Для версии 0.3.0 требуются bb 0.50.1 или новее и Plugin SDK 0.6.157 или новее. Из корня checkout:
+Для версии 0.4.0 требуются bb 0.50.1 или новее и Plugin SDK 0.6.157 или новее. Для локальных проверок используйте Node.js 24. Из корня checkout выполните
 
 ```sh
 npm ci --ignore-scripts
-npx tsc --noEmit
-bb plugin build
+npm run typecheck
+npm test
+bb plugin types --check
+npm run build
+```
+
+Сборка помещает приложение, сервер и стили в `dist/`. BB подключает `dist/app.css` при открытии панели. Для установки собранного плагина выполните
+
+```sh
 bb plugin install .
 ```
 

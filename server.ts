@@ -93,8 +93,11 @@ export default function plugin(bb: BbPluginApi) {
       importedId ? configuredThread(importedId) : undefined,
     ]);
     const threads = new Map<string, (typeof active)[number]['thread']>();
-    const configured = imported ? [{ thread: imported, assistantId: undefined }] : [];
-    for (const { thread, assistantId } of [...configured, ...active, ...archived]) {
+    const entries = [...active, ...archived];
+    if (imported && !entries.some(({ thread }) => thread.id === imported.id)) {
+      entries.push({ thread: imported, assistantId: undefined });
+    }
+    for (const { thread, assistantId } of entries) {
       if (thread.parentThreadId || thread.sourceThreadId) continue;
       if (typeof assistantId === 'string') {
         if (!threads.has(assistantId)) threads.set(assistantId, thread);

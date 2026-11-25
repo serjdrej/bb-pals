@@ -156,7 +156,7 @@ const emojiSegmenter = new Intl.Segmenter('ru', { granularity: 'grapheme' })
 
 export function validateEmoji(input: string): string | null {
   const emoji = input.trim()
-  if (!emoji || emoji.length > 32 || !/(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|\u20E3)/u.test(emoji)) return null
+  if (!emoji || emoji.length > 32 || !/(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|^[#*0-9]\uFE0F?\u20E3$)/u.test(emoji)) return null
   return Array.from(emojiSegmenter.segment(emoji)).length === 1 ? emoji : null
 }
 

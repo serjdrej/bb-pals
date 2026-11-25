@@ -273,6 +273,29 @@ test('list imports the configured hidden chat, paginates, and skips children and
   assert.equal(invalidate.mock.callCount(), 4);
 });
 
+test('configuring an owned chat retains its single metadata-linked profile', async t => {
+  const thread = makeThread('thr_owned');
+  const { call } = harness(t, {
+    rows: [thread], importedId: thread.id, metadata: new Map([[thread.id, { assistantId }]]),
+  });
+  await call('save', profileInput);
+  assert.deepEqual((await call('list')).map(p => [p.id, p.threadId]), [[assistantId, thread.id]]);
+});
+
+test('renaming imported bb Watch preserves null and legacy avatar variants', async t => {
+  const thread = makeThread('thr_watch', { originPluginId: null });
+  const { call } = harness(t, { rows: [thread], importedId: thread.id });
+  await call('list');
+  for (const avatar of [null, { v: 1, kind: 'icon', icon: 'Bot', color: 'brass' },
+    { v: 1, kind: 'initials', color: 'lagoon' }]) {
+    await call('save', { ...profileInput, id: thread.id, avatar });
+    const [profile] = await call('list');
+    await call('save', { ...profile, name: 'Новое имя' });
+    assert.deepEqual((await call('list'))[0].avatar, avatar);
+    assert.equal(thread.title, 'Новое имя');
+  }
+});
+
 test('agents.configure injects current profile instructions for owned and imported roots only', async t => {
   const thread = makeThread('thr_linked');
   const imported = makeThread('thr_external', { originPluginId: null, title: 'Legacy Watch' });

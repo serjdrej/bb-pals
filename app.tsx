@@ -258,7 +258,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         onEdit={id => editProfile(id, 'edit:' + id)} onNew={openNew} onRetry={retry}
         loading={loading} fetching={list.isFetching}
         empty={!!list.data && profiles.length === 0} error={list.error?.message} />
-      <main className="assistants-main" aria-label="Рабочая область">{body}</main>
+      <main className="assistants-main" aria-label="Рабочая область">{mobile && rootRoute ? null : body}</main>
       <PanelTooltip root={root} />
     </div>
   );
