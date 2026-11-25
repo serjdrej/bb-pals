@@ -23,8 +23,36 @@ export type WatchSnapshot = WatchSample & {
   lastAlertAt: string | null;
 };
 
+type ReleaseObject = { repo: string; url: string };
+type PullObject = ReleaseObject & { number: number };
+type PullState = Pull['state'];
+export type WatchEvent =
+  | { kind: 'release'; object: ReleaseObject; evidence: { tag: string } }
+  | { kind: 'merged'; object: PullObject; evidence: { from: PullState; to: 'MERGED' } }
+  | { kind: 'closed'; object: PullObject; evidence: { from: PullState; to: 'CLOSED' } }
+  | { kind: 'changes_requested'; object: PullObject; evidence: { reviewIds: string[] } }
+  | { kind: 'ci_failed'; object: PullObject; evidence: { head: string; failures: string[] } };
+
+export type WatchBatch = {
+  version: 1;
+  batchId: string;
+  projectId: string;
+  automationId: string;
+  recipientThreadId: string;
+  checkedAt: string;
+  events: WatchEvent[];
+};
+
 type FileContents = string | Uint8Array | null;
 type Read = () => FileContents | Promise<FileContents>;
+
+export const watchStagingLimit: number;
+export const watchStagingSuffix: string;
+export function parseWatchStaging(contents: NonNullable<FileContents>): {
+  batch: WatchBatch;
+  phase: 'pending' | 'acknowledged' | 'notified';
+  snapshot: WatchSnapshot;
+};
 
 export interface DryRunDependencies {
   /** Return null for an absent file, or throw for any other read error. */

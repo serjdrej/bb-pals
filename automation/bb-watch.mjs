@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { hash, randomUUID } from 'node:crypto';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const legacyRepo = 'get-bb/bb';
@@ -16,6 +16,8 @@ const defaultConfig = {
 };
 const configLimit = 32 * 1024;
 const snapshotLimit = 4 * 1024 * 1024;
+export const watchStagingLimit = 256 * 1024;
+export const watchStagingSuffix = '.staging.json';
 const deadlineMs = 90_000;
 const processLimit = { encoding: 'utf8', timeout: 25_000, maxBuffer: 4 * 1024 * 1024, shell: false };
 const concurrency = 4;
@@ -164,18 +166,14 @@ function byLowercaseKey(entries) {
   return new Map(entries.map(([key, value]) => [key.toLowerCase(), value]));
 }
 
-export function evaluateAlerts(previous, current) {
+function compareSnapshots(previous, current) {
   if (!previous) return [];
   const alerts = [];
   const oldReleases = byLowercaseKey(releaseEntries(previous));
   for (const [repo, { tag, url }] of releaseEntries(current)) {
     const old = oldReleases.get(repo.toLowerCase());
     if (old && tag !== old.tag) {
-      const label = repo.toLowerCase() === legacyRepo ? 'bb' : repo;
-      alerts.push({
-        kind: 'release', repo, url,
-        text: `Вышел [${label} ${tag}](${url}). Посмотреть изменения и решить, когда обновить сервер.`,
-      });
+      alerts.push({ kind: 'release', object: { repo, url }, evidence: { tag } });
     }
   }
   const oldPulls = byLowercaseKey(Object.entries(previous.pulls));
@@ -183,24 +181,44 @@ export function evaluateAlerts(previous, current) {
     const old = oldPulls.get(ref.toLowerCase());
     if (!old) continue;
     const { repo, number } = parsePullRef(ref);
-    const url = pr.url;
-    const link = `[${ref}](${url})`;
+    const object = { repo, number, url: pr.url };
     if (old.state !== pr.state && pr.state === 'MERGED') {
-      alerts.push({ kind: 'merged', repo, number, url, text: `${link} принят. Для локального форка проверьте, когда изменение попадёт в релиз.` });
+      alerts.push({ kind: 'merged', object, evidence: { from: old.state, to: pr.state } });
     }
     if (old.state !== pr.state && pr.state === 'CLOSED') {
-      alerts.push({ kind: 'closed', repo, number, url, text: `${link} закрыт без слияния. Проверьте причину закрытия.` });
+      alerts.push({ kind: 'closed', object, evidence: { from: old.state, to: pr.state } });
     }
     if (pr.state !== 'OPEN') continue;
-    const newReview = pr.changesRequested.some(id => !old.changesRequested.includes(id));
-    if (newReview || (pr.reviewDecision === 'CHANGES_REQUESTED' && old.reviewDecision !== pr.reviewDecision)) {
-      alerts.push({ kind: 'changes_requested', repo, number, url, text: `${link} получил запрос на правки. Откройте замечания ревью.` });
+    const reviewIds = [...new Set(pr.changesRequested.filter(id => !old.changesRequested.includes(id)))].sort();
+    if (reviewIds.length || (pr.reviewDecision === 'CHANGES_REQUESTED' && old.reviewDecision !== pr.reviewDecision)) {
+      alerts.push({ kind: 'changes_requested', object, evidence: { reviewIds } });
     }
     if (pr.failures.length && (old.head !== pr.head || pr.failures.some(name => !old.failures.includes(name)))) {
-      alerts.push({ kind: 'ci_failed', repo, number, url, text: `В ${link} упала проверка CI. Откройте вкладку Checks.` });
+      alerts.push({ kind: 'ci_failed', object, evidence: { head: pr.head, failures: pr.failures } });
     }
   }
   return alerts;
+}
+
+function alertMessage({ kind, object, evidence }) {
+  const { repo, url } = object;
+  const link = `[${pullRef(object)}](${url})`;
+  switch (kind) {
+    case 'release': {
+      const label = repo.toLowerCase() === legacyRepo ? 'bb' : repo;
+      return `Вышел [${label} ${evidence.tag}](${url}). Посмотреть изменения и решить, когда обновить сервер.`;
+    }
+    case 'merged': return `${link} принят. Для локального форка проверьте, когда изменение попадёт в релиз.`;
+    case 'closed': return `${link} закрыт без слияния. Проверьте причину закрытия.`;
+    case 'changes_requested': return `${link} получил запрос на правки. Откройте замечания ревью.`;
+    case 'ci_failed': return `В ${link} упала проверка CI. Откройте вкладку Checks.`;
+  }
+}
+
+const asAlert = event => ({ kind: event.kind, ...event.object, text: alertMessage(event) });
+
+export function evaluateAlerts(previous, current) {
+  return compareSnapshots(previous, current).map(asAlert);
 }
 
 export function findAlerts(previous, current) {
@@ -310,17 +328,17 @@ async function evaluate({ readConfig, readSnapshot, runGh }, options) {
     ...(legacyFormat ? {} : { releases }),
     pulls,
   };
-  const alerts = evaluateAlerts(previous, current);
-  return { previous, current, alerts, targets: { releases: config.releases.length, pulls: config.pulls.length } };
+  const events = compareSnapshots(previous, current);
+  return { previous, current, events, targets: { releases: config.releases.length, pulls: config.pulls.length } };
 }
 
 /** Compute a report using only injected reads and an abortable GitHub runner. */
 export async function evaluateDryRun(dependencies, options = {}) {
   try {
-    const { previous, current, alerts, targets } = await evaluate(dependencies, options);
+    const { previous, current, events, targets } = await evaluate(dependencies, options);
     return {
       ...reportHeader, ok: true, checkedAt: current.checkedAt, baseline: previous ? 'existing' : 'missing',
-      previousCheckedAt: previous?.checkedAt ?? null, targets, alerts, wouldNotify: alerts.length > 0,
+      previousCheckedAt: previous?.checkedAt ?? null, targets, alerts: events.map(asAlert), wouldNotify: events.length > 0,
     };
   } catch (error) {
     return failureReport(error);
@@ -336,9 +354,11 @@ function failureReport(error) {
   return { ...reportHeader, ok: false, code, message };
 }
 
-function readOptional(path, limit) {
+function readOptional(path, limit, staging = false) {
+  let original;
   try {
-    if (!lstatSync(path).isFile()) throw new Error();
+    original = lstatSync(path);
+    if (!original.isFile()) throw new Error();
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -346,7 +366,10 @@ function readOptional(path, limit) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > limit) throw new Error();
+    if (!stat.isFile() || stat.size > limit || (staging && (
+      stat.dev !== original.dev || stat.ino !== original.ino || stat.nlink !== 1
+      || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o022) !== 0))
+    ))) throw new Error();
     const bytes = Buffer.alloc(limit + 1);
     let size = 0;
     while (size < bytes.length) {
@@ -390,29 +413,104 @@ async function runGh(args, { signal, timeoutMs }) {
   }
 }
 
-function deliver(alerts, threadId) {
-  if (!/^thr_[a-zA-Z0-9_-]+$/.test(threadId ?? '')) {
-    throw new WatchError('INTERNAL', 'BB_WATCH_THREAD_ID is missing or invalid');
+function boundedString(value, max) {
+  return typeof value === 'string' && value.length <= max && value.trim().length > 0 && !/\p{Cc}/u.test(value);
+}
+
+function identifier(value, prefix) {
+  return boundedString(value, 128) && value.startsWith(prefix) && /^[A-Za-z0-9_-]+$/.test(value.slice(prefix.length));
+}
+
+function validEvent({ kind, object, evidence }) {
+  if (!hasKeys(object, kind === 'release' ? ['repo', 'url'] : ['repo', 'number', 'url'])
+    || !isRepo(object.repo) || !boundedString(object.url, 2048) || !isRepoUrl(object.url, object.repo)) return false;
+  const url = new URL(object.url);
+  if (url.search || url.hash) return false;
+  const target = url.pathname.split('/').slice(3).join('/');
+  if (kind === 'release') {
+    return hasKeys(evidence, ['tag']) && boundedString(evidence.tag, 256)
+      && target.startsWith('releases/tag/') && decodeURIComponent(target.slice('releases/tag/'.length)) === evidence.tag;
   }
-  const report = alerts.map(alert => `- ${alert.text}`).join('\n');
+  if (!isPullNumber(object.number) || target !== `pull/${object.number}`) return false;
+  const strings = (items, max) => Array.isArray(items) && items.length <= 256
+    && items.every(value => boundedString(value, max)) && new Set(items).size === items.length;
+  switch (kind) {
+    case 'ci_failed':
+      return hasKeys(evidence, ['head', 'failures']) && typeof evidence.head === 'string'
+        && /^[a-f0-9]{40}$/i.test(evidence.head) && strings(evidence.failures, 256) && evidence.failures.length > 0;
+    case 'changes_requested':
+      return hasKeys(evidence, ['reviewIds']) && strings(evidence.reviewIds, 128);
+    case 'merged':
+    case 'closed':
+      return hasKeys(evidence, ['from', 'to']) && evidence.to === kind.toUpperCase()
+        && pullStates.has(evidence.from) && evidence.from !== evidence.to;
+    default: return false;
+  }
+}
+
+function validBatch(batch) {
+  return hasKeys(batch, ['version', 'batchId', 'projectId', 'automationId', 'recipientThreadId', 'checkedAt', 'events'])
+    && batch.version === 1 && typeof batch.batchId === 'string'
+    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(batch.batchId)
+    && identifier(batch.projectId, 'proj_') && identifier(batch.automationId, 'auto_')
+    && identifier(batch.recipientThreadId, 'thr_') && isTimestamp(batch.checkedAt)
+    && Array.isArray(batch.events) && batch.events.length > 0 && batch.events.length <= 100
+    && batch.events.every(event => hasKeys(event, ['kind', 'object', 'evidence']) && validEvent(event))
+    && new Set(batch.events.map(event => JSON.stringify([event.object.repo.toLowerCase(), event.object.number, event.kind])))
+      .size === batch.events.length;
+}
+
+/** Shared by the runner and the Inbox CLI, which reads the same fixed file. */
+export function parseWatchStaging(contents) {
   try {
-    execFileSync('bb', ['thread', 'tell', threadId, '--mode', 'queue', '--message-file', '-'], {
+    const value = parseJson(contents, watchStagingLimit, 'INVALID_SNAPSHOT');
+    if (hasKeys(value, ['batch', 'phase', 'snapshot']) && validBatch(value.batch)
+      && ['pending', 'acknowledged', 'notified'].includes(value.phase)
+      && value.snapshot?.checkedAt === value.batch.checkedAt && value.snapshot.lastAlertAt === value.batch.checkedAt) {
+      parseSnapshot(JSON.stringify(value.snapshot));
+      return value;
+    }
+  } catch {
+    // Return the same bounded error for malformed JSON and invalid content.
+  }
+  throw new WatchError('INVALID_SNAPSHOT', 'Некорректная партия bb Watch.');
+}
+
+function ingest(batch) {
+  try {
+    const stdout = execFileSync('bb', ['assistants', 'watch-ingest', '--json'], {
+      ...processLimit, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, killSignal: 'SIGKILL',
+    });
+    const ack = JSON.parse(stdout);
+    if (ack.ok === true && ack.batchId === batch.batchId && ack.payloadHash === hash('sha256', JSON.stringify(batch))) return;
+  } catch {
+    // A lost ACK is safe to retry with the same batch.
+  }
+  throw new WatchError('INTERNAL', 'Не получено подтверждение записи bb Watch во Входящие.');
+}
+
+function deliver(batch) {
+  const report = batch.events.map(event => `- ${alertMessage(event)}`).join('\n');
+  try {
+    execFileSync('bb', ['thread', 'tell', batch.recipientThreadId, '--mode', 'queue', '--message-file', '-'], {
       ...processLimit,
       input: `Ежедневная проверка bb нашла события для пользователя. Верни краткую сводку из этих пунктов. Пройди только по этим фактам, без инструментов и без действий с релизами или PR.\n\n${report}\n`,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      killSignal: 'SIGKILL',
     });
   } catch {
     throw new WatchError('INTERNAL', 'Не удалось доставить уведомление bb Watch.');
   }
 }
 
-function saveSnapshot(path, contents) {
+function saveAtomic(path, contents) {
   const staged = `${path}.${randomUUID()}.tmp`;
   const fd = openSync(staged, 'wx', 0o600);
   try {
     try {
       writeFileSync(fd, contents, 'utf8');
+      fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
@@ -423,6 +521,69 @@ function saveSnapshot(path, contents) {
   }
 }
 
+function lockSnapshot(memoryPath) {
+  const directory = dirname(memoryPath);
+  const prefix = `${basename(memoryPath).normalize('NFC').toLowerCase()}.lock-`;
+  const owner = `${prefix}${process.pid}-${randomUUID()}`;
+  const lock = join(directory, owner);
+  closeSync(openSync(lock, 'wx', 0o600));
+  try {
+    // Publish our claim before scanning. Two overlapping writers cannot both
+    // miss the other's claim. Names are never reused, even after a crash.
+    for (const entry of readdirSync(directory)) {
+      if (!entry.startsWith(prefix) || entry === owner) continue;
+      const match = /^([1-9]\d*)-[a-f0-9-]{36}$/.exec(entry.slice(prefix.length));
+      if (!match || Number(match[1]) > 0x7fffffff) continue;
+      try {
+        process.kill(Number(match[1]), 0);
+      } catch (error) {
+        if (error.code === 'ESRCH') {
+          try { unlinkSync(join(directory, entry)); } catch (cleanup) {
+            if (cleanup.code !== 'ENOENT') throw cleanup;
+          }
+          continue;
+        }
+        if (error.code !== 'EPERM') throw error;
+      }
+      throw new WatchError('INTERNAL', 'Снимок уже обрабатывается другим прогоном bb Watch.');
+    }
+  } catch (error) {
+    unlinkSync(lock);
+    throw error;
+  }
+  return () => unlinkSync(lock);
+}
+
+function saveStaging(path, value) {
+  const contents = JSON.stringify(value);
+  // Leave room for the longest phase so a batch that fits can always advance.
+  if (Buffer.byteLength(contents) + 'acknowledged'.length - value.phase.length > watchStagingLimit)
+    throw new WatchError('INVALID_SNAPSHOT', 'Партия и снимок bb Watch превышают 256 КиБ.');
+  parseWatchStaging(contents);
+  saveAtomic(path, contents);
+}
+
+function finishDelivery(memoryPath, stagingPath, staged, binding) {
+  const { batch } = staged;
+  if (batch.projectId !== binding.projectId || batch.automationId !== binding.automationId
+    || batch.recipientThreadId !== binding.recipientThreadId) {
+    throw new WatchError('INTERNAL', 'Получатель или автоматизация партии bb Watch изменились.');
+  }
+  if (staged.phase === 'pending') {
+    ingest(batch);
+    staged.phase = 'acknowledged';
+    saveStaging(stagingPath, staged);
+  }
+  if (staged.phase === 'acknowledged') {
+    deliver(batch);
+    staged.phase = 'notified';
+    saveStaging(stagingPath, staged);
+  }
+  saveAtomic(memoryPath, `${JSON.stringify(staged.snapshot, null, 2)}\n`);
+  unlinkSync(stagingPath);
+  console.log(`bb watch: ${batch.events.length} actionable changes sent`);
+}
+
 async function main(args) {
   const dryRun = args.length === 1 && args[0] === '--dry-run';
   if (args.length && !dryRun) {
@@ -430,7 +591,7 @@ async function main(args) {
     process.exitCode = 1;
     return;
   }
-  const memoryPath = process.env.BB_WATCH_MEMORY_PATH ?? join(process.cwd(), 'automation', 'bb-watch-memory.json');
+  let memoryPath = resolve(process.env.BB_WATCH_MEMORY_PATH ?? join('automation', 'bb-watch-memory.json'));
   const configPath = join(dirname(memoryPath), 'bb-watch-config.json');
   const dependencies = {
     readConfig: () => readOptional(configPath, configLimit),
@@ -443,13 +604,40 @@ async function main(args) {
     if (!report.ok) process.exitCode = 1;
     return;
   }
-  const { previous, current, alerts } = await evaluate(dependencies, {});
-  const lastAlertAt = alerts.length ? current.checkedAt : previous?.lastAlertAt ?? null;
-  const contents = `${JSON.stringify({ ...current, lastAlertAt }, null, 2)}\n`;
-  if (Buffer.byteLength(contents) > snapshotLimit) throw new WatchError('INVALID_SNAPSHOT');
-  if (alerts.length) deliver(alerts, process.env.BB_WATCH_THREAD_ID);
-  saveSnapshot(memoryPath, contents);
-  if (alerts.length) console.log(`bb watch: ${alerts.length} actionable changes sent`);
+  memoryPath = join(realpathSync.native(dirname(memoryPath)), basename(memoryPath));
+  const stagingPath = memoryPath + watchStagingSuffix;
+  const unlock = lockSnapshot(memoryPath);
+  try {
+    const binding = {
+      projectId: process.env.BB_PROJECT_ID,
+      automationId: process.env.BB_AUTOMATION_ID,
+      recipientThreadId: process.env.BB_WATCH_THREAD_ID,
+    };
+    const pending = readOptional(stagingPath, watchStagingLimit, true);
+    if (pending) {
+      finishDelivery(memoryPath, stagingPath, parseWatchStaging(pending), binding);
+      return;
+    }
+    const { previous, current, events } = await evaluate(dependencies, {});
+    const lastAlertAt = events.length ? current.checkedAt : previous?.lastAlertAt ?? null;
+    const snapshot = { ...current, lastAlertAt };
+    const contents = `${JSON.stringify(snapshot, null, 2)}\n`;
+    if (Buffer.byteLength(contents) > snapshotLimit) throw new WatchError('INVALID_SNAPSHOT');
+    if (!events.length) {
+      saveAtomic(memoryPath, contents);
+      return;
+    }
+    if (!identifier(binding.projectId, 'proj_') || !identifier(binding.automationId, 'auto_')
+      || !identifier(binding.recipientThreadId, 'thr_')) {
+      throw new WatchError('INTERNAL', 'Требуются BB_PROJECT_ID, BB_AUTOMATION_ID и BB_WATCH_THREAD_ID.');
+    }
+    const batch = { version: 1, batchId: randomUUID(), ...binding, checkedAt: current.checkedAt, events };
+    const staged = { batch, phase: 'pending', snapshot };
+    saveStaging(stagingPath, staged);
+    finishDelivery(memoryPath, stagingPath, staged, binding);
+  } finally {
+    unlock();
+  }
 }
 
 if (import.meta.main) {

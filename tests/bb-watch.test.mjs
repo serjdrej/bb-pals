@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { evaluateAlerts, evaluateDryRun, findAlerts, parseWatchConfig } from '../automation/bb-watch.mjs';
 import { dryReport } from '../rpc.ts';
+import { watchProcessFixture } from './server-fixture.mjs';
 
 const ref = 'kalindudc/burn#24';
 const url = 'https://github.com/kalindudc/burn/pull/24';
@@ -245,83 +244,8 @@ test('evaluateDryRun returns safe errors for failed reads and invalid snapshot s
   }
 });
 
-// Node executables named gh/bb run the fixture entries directly on Windows, where execFile
-// cannot launch .cmd files without a shell. The POSIX launchers use the same fixture entries.
-const mockCli = `
-const fs = require('node:fs');
-const { basename } = require('node:path');
-const command = basename(process.argv[1]);
-const args = process.argv.slice(2);
-const fixture = JSON.parse(fs.readFileSync('github.json', 'utf8'));
-if (command === 'thread') {
-  const memoryPath = process.env.BB_WATCH_MEMORY_PATH || 'automation/bb-watch-memory.json';
-  const memory = fs.existsSync(memoryPath) ? JSON.parse(fs.readFileSync(memoryPath, 'utf8')) : null;
-  fs.appendFileSync('bb.log', JSON.stringify({ args, memory, message: fs.readFileSync(0, 'utf8') }) + '\\n');
-  if (!fixture.allowDelivery) {
-    console.error(${JSON.stringify(internal.stderr + internal.token)});
-    process.exitCode = 21;
-  }
-} else {
-  fs.appendFileSync('gh.log', JSON.stringify([command, ...args]) + '\\n');
-  if (process.env.BB_WATCH_TEST_SECRET || process.env.GH_PROMPT_DISABLED !== '1' || process.env.GH_HOST !== 'github.com') {
-    throw new Error('Unexpected gh environment');
-  }
-  const payload = command === 'api'
-    ? fixture.releases[args[0].split('/').slice(1, 3).join('/')]
-    : fixture.pulls[args[3] + '#' + args[1]];
-  if (payload === 'FAIL') {
-    console.log(${JSON.stringify(internal.token)});
-    console.error(${JSON.stringify(internal.stderr + internal.token)});
-    process.exitCode = 22;
-  } else {
-    console.log(JSON.stringify(payload));
-  }
-}
-`;
-
-function cliFixture(t, { fixture = githubFixture(), configFile, memory, nested = false } = {}) {
-  const cwd = mkdtempSync(join(tmpdir(), 'bb-watch-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const bin = join(cwd, 'bin');
-  const directory = join(cwd, nested ? 'custom snapshot directory' : 'automation');
-  const memoryPath = join(directory, nested ? 'previous.json' : 'bb-watch-memory.json');
-  const configPath = join(directory, 'bb-watch-config.json');
-  mkdirSync(bin);
-  mkdirSync(directory);
-  const putJson = (path, contents) => writeFileSync(path, typeof contents === 'string' ? contents : JSON.stringify(contents));
-  for (const name of ['api', 'pr', 'thread']) writeFileSync(join(cwd, name), "require('./fixture.cjs');\n");
-  writeFileSync(join(cwd, 'fixture.cjs'), mockCli);
-  if (process.platform === 'win32') {
-    const gh = join(bin, 'gh.exe');
-    copyFileSync(process.execPath, gh);
-    linkSync(gh, join(bin, 'bb.exe'));
-  } else {
-    const node = "'" + process.execPath.replaceAll("'", "'\\''") + "'";
-    for (const name of ['gh', 'bb']) writeFileSync(join(bin, name), `#!/bin/sh\nexec ${node} "$@"\n`, { mode: 0o700 });
-  }
-  const setGithub = contents => putJson(join(cwd, 'github.json'), contents);
-  const setConfig = contents => putJson(configPath, contents);
-  setGithub(fixture);
-  if (configFile !== undefined) setConfig(configFile);
-  if (memory !== undefined) putJson(memoryPath, memory);
-  for (const name of ['gh.log', 'bb.log']) writeFileSync(join(cwd, name), '');
-  const calls = name => readFileSync(join(cwd, name + '.log'), 'utf8').split('\n').filter(Boolean).map(JSON.parse);
-  const files = () => readdirSync(cwd, { recursive: true }).sort();
-  const stored = () => JSON.parse(readFileSync(memoryPath, 'utf8'));
-  function run(args, { threadId, scriptArgs = [script] } = {}) {
-    const env = { ...process.env, BB_WATCH_TEST_SECRET: internal.token };
-    for (const key of Object.keys(env)) {
-      if (['PATH', 'BB_WATCH_THREAD_ID', 'BB_WATCH_MEMORY_PATH', 'NODE_OPTIONS', 'NODE_PATH'].includes(key.toUpperCase())) delete env[key];
-    }
-    env.PATH = bin + delimiter + (process.env.PATH ?? '');
-    if (nested) env.BB_WATCH_MEMORY_PATH = memoryPath;
-    if (threadId) env.BB_WATCH_THREAD_ID = threadId;
-    const child = spawnSync(process.execPath, [...scriptArgs, ...args], { cwd, env, encoding: 'utf8', timeout: 15_000 });
-    assert.ifError(child.error);
-    return child;
-  }
-  return { run, calls, files, stored, memoryPath, configPath, setConfig, setGithub };
-}
+const cliFixture = (t, { fixture = githubFixture(), ...options } = {}) =>
+  watchProcessFixture(t, { fixture, internal, ...options });
 
 for (const { label, memory, fixture, configFile, args = ['--dry-run'], code, kinds, ghCalls = 4 } of [
   { label: 'quiet', memory: legacyMemory(), kinds: [] },
@@ -413,7 +337,7 @@ test('CLI regular mode preserves the legacy representation and advances lastAler
   fx.setGithub(changed);
   const bytes = readFileSync(fx.memoryPath);
   const mtime = statSync(fx.memoryPath, { bigint: true }).mtimeNs;
-  const failed = fx.run([], { threadId: 'thr_receiver' });
+  const failed = fx.run([]);
   assert.equal(failed.status, 1);
   assert.equal(failed.stdout, '');
   assert.match(failed.stderr, /Не удалось доставить/);
@@ -421,16 +345,22 @@ test('CLI regular mode preserves the legacy representation and advances lastAler
   assert.ok(!failed.stderr.includes(internal.stderr));
   assert.deepEqual(readFileSync(fx.memoryPath), bytes);
   assert.equal(statSync(fx.memoryPath, { bigint: true }).mtimeNs, mtime);
+  assert.equal(fx.staged().phase, 'acknowledged');
 
   fx.setGithub({ ...changed, allowDelivery: true });
-  const sent = fx.run([], { threadId: 'thr_test-receiver_1' });
+  const wrongRecipient = fx.run([], { recipient: 'thr_other' });
+  assert.equal(wrongRecipient.status, 1);
+  assert.match(wrongRecipient.stderr, /автоматизация партии/);
+  const sent = fx.run([]);
   assert.equal(sent.status, 0, sent.stderr);
   assert.equal(sent.stderr, '');
   assert.match(sent.stdout, /^bb watch: 1 actionable changes sent\r?\n$/);
-  const deliveries = fx.calls('bb');
+  const [ingest, ...deliveries] = fx.calls('bb');
+  assert.deepEqual(ingest.args, ['watch-ingest', '--json']);
+  assert.equal(ingest.staged.phase, 'pending');
   assert.equal(deliveries.length, 2);
-  for (const [index, call] of deliveries.entries()) {
-    assert.deepEqual(call.args, ['tell', index === 0 ? 'thr_receiver' : 'thr_test-receiver_1', '--mode', 'queue', '--message-file', '-']);
+  for (const call of deliveries) {
+    assert.deepEqual(call.args, ['tell', 'thr_receiver', '--mode', 'queue', '--message-file', '-']);
     assert.deepEqual(call.memory, afterQuiet);
     assert.ok(call.message.includes('- Вышел [bb v2](' + changed.releases[bbRepo].url + ')'));
   }
@@ -438,6 +368,105 @@ test('CLI regular mode preserves the legacy representation and advances lastAler
   assert.equal(afterSent.lastAlertAt, afterSent.checkedAt);
   assert.deepEqual(afterSent.release, changed.releases[bbRepo]);
   assert.deepEqual(fx.files(), before);
+});
+
+test('CLI stages evidence for all five events and keeps the same batch across a bad ACK', t => {
+  const head = 'a'.repeat(40);
+  const mergedRef = 'get-bb/bb#8037';
+  const closedRef = 'kalindudc/burn#26';
+  const pr = (target, state = 'OPEN') => ({
+    state, headRefOid: head, url: `https://github.com/${target.replace('#', '/pull/')}`,
+    reviewDecision: '', reviews: [], statusCheckRollup: [],
+  });
+  const fixture = githubFixture({ bbRelease: release(bbRepo, 'v2'), pulls: {
+    [mergedRef]: pr(mergedRef, 'MERGED'),
+    [closedRef]: pr(closedRef, 'CLOSED'),
+    [ref]: { ...pr(ref), reviewDecision: 'CHANGES_REQUESTED',
+      reviews: [{ id: 'R1', state: 'CHANGES_REQUESTED' }, { id: 'R2', state: 'CHANGES_REQUESTED' }],
+      statusCheckRollup: [{ name: 'lint', conclusion: 'FAILURE' }, { name: 'test', conclusion: 'SUCCESS' }] },
+  } });
+  const memory = legacyMemory();
+  for (const [target, pull] of Object.entries(githubFixture().pulls)) {
+    memory.pulls[target] = { state: 'OPEN', url: pull.url, head, reviewDecision: '', changesRequested: [], failures: [] };
+  }
+  memory.pulls[ref].changesRequested = ['R1'];
+  const fx = cliFixture(t, { memory, fixture: { ...fixture, ingestFailure: 'wrong-ack' } });
+  const failed = fx.run([]);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /подтверждение/);
+  const staged = fx.staged();
+  assert.equal(staged.phase, 'pending');
+  assert.deepEqual(staged.batch.events, [
+    { kind: 'release', object: { repo: bbRepo, url: fixture.releases[bbRepo].url }, evidence: { tag: 'v2' } },
+    { kind: 'merged', object: { repo: bbRepo, number: 8037, url: pr(mergedRef).url }, evidence: { from: 'OPEN', to: 'MERGED' } },
+    { kind: 'changes_requested', object: { ...pull, url }, evidence: { reviewIds: ['R2'] } },
+    { kind: 'ci_failed', object: { ...pull, url }, evidence: { head, failures: ['lint'] } },
+    { kind: 'closed', object: { ...pull, number: 26, url: pr(closedRef).url }, evidence: { from: 'OPEN', to: 'CLOSED' } },
+  ]);
+  assert.deepEqual(fx.stored(), memory);
+  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants']);
+  fx.setGithub({ ...fixture, allowDelivery: true });
+  assert.equal(fx.run([]).status, 0);
+  assert.deepEqual(fx.calls('bb')[1].staged, staged);
+  assert.deepEqual(fx.stored(), staged.snapshot);
+  assert.equal(fx.calls('gh').length, 4);
+});
+
+test('CLI resumes after saving the ACK and after failing to publish the snapshot', t => {
+  const fx = cliFixture(t, {
+    memory: legacyMemory(), fixture: { ...githubFixture({ bbRelease: release(bbRepo, 'v2') }), allowDelivery: true },
+  });
+  const scriptArgs = failure => ['--import', 'data:text/javascript;base64,' + Buffer.from(`
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (${JSON.stringify(failure)} === 'publication' && to.endsWith('bb-watch-memory.json')) throw Error('publish failed');
+      rename(from, to);
+      if (${JSON.stringify(failure)} === 'after-ack' && to.endsWith('.staging.json')
+        && JSON.parse(fs.readFileSync(to)).phase === 'acknowledged') throw Error('interrupted before tell');
+    };
+    syncBuiltinESMExports();
+  `).toString('base64'), script];
+  const bytes = readFileSync(fx.memoryPath);
+  const mtime = statSync(fx.memoryPath, { bigint: true }).mtimeNs;
+  assert.equal(fx.run([], { scriptArgs: scriptArgs('after-ack') }).status, 1);
+  assert.equal(fx.staged().phase, 'acknowledged');
+  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants']);
+  assert.equal(fx.run([], { scriptArgs: scriptArgs('publication') }).status, 1);
+  assert.equal(fx.staged().phase, 'notified');
+  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants', 'thread']);
+  assert.deepEqual(readFileSync(fx.memoryPath), bytes);
+  assert.equal(statSync(fx.memoryPath, { bigint: true }).mtimeNs, mtime);
+  assert.equal(fx.run([]).status, 0);
+  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants', 'thread']);
+  assert.equal(fx.calls('gh').length, 4);
+  assert.equal(fx.files().some(file => /staging|\.lock-/.test(file)), false);
+});
+
+test('CLI serializes concurrent writers and cleans abandoned claims', async t => {
+  const fixture = { ...githubFixture(), waitForGithub: true };
+  const fx = cliFixture(t, { fixture });
+  // This PID is outside the usable PID range on the supported hosts.
+  const stale = fx.memoryPath + '.lock-2147483647-00000000-0000-0000-0000-000000000000';
+  writeFileSync(stale, '');
+  const first = fx.runAsync([]);
+  try {
+    for (let attempts = 0; !fx.calls('gh').length && attempts < 200; attempts++) await delay(20);
+    assert.ok(fx.calls('gh').length);
+    const contender = await fx.runAsync([]);
+    assert.equal(contender.status, 1);
+    assert.match(contender.stderr, /другим прогоном/);
+    assert.equal(fx.files().filter(file => file.includes('.lock-')).length, 1);
+  } finally {
+    fx.releaseGithub();
+    const result = await first;
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout + result.stderr, '');
+  }
+  assert.deepEqual(fx.calls('bb'), []);
+  assert.equal(fx.stored().lastAlertAt, null);
+  assert.equal(fx.files().some(file => /staging|\.lock-/.test(file)), false);
 });
 
 test('CLI regular mode checkpoints added, removed and restored targets and restores the default snapshot format', t => {

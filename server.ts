@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
 import type { StoredProfile } from './assistant-storage.ts';
 import { registerAssistantTools, toolNames } from './assistant-tools.ts';
 import { inboxService } from './inbox-service.ts';
@@ -10,7 +10,7 @@ import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { assistantAvatar, assistantsRpc, preferences, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
 import { automaticAvatar, resolveAvatarDisplay } from './avatars.ts';
 import { automationsAdapter, failure, recipient, WatchFault, type Automation } from './automations-adapter.ts';
-import { inspectInstallation, pilotVersion, watchService } from './watch-service.ts';
+import { acceptWatchBatch, inboxUpgradeReason, inspectInstallation, pilotVersion, watchPilotTarget, watchService } from './watch-service.ts';
 
 async function result<T>(action: () => Promise<T> | T): Promise<Result<T>> {
   try { return { ok: true, data: await action() }; } catch (error) { return failure(error); }
@@ -278,6 +278,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   bb.onDispose(() => service.dispose());
   const updateBinding = db.prepare(`UPDATE assistant_profiles SET watch_project_id=?, watch_automation_id=?,
     watch_revision=watch_revision+1 WHERE id=? AND watch_revision=?`);
+  const readWatchOwner = db.prepare('SELECT * FROM assistant_profiles WHERE watch_project_id=? AND watch_automation_id=?');
+  const watchOwner = () => readWatchOwner.get(watchPilotTarget.projectId, watchPilotTarget.automationId) as ProfileRow | undefined;
   const pairLocks = new Set<string>();
   const observed = new Map<string, { revision: number; mode: string; recipient: string | undefined }>();
   const pairKey = (k: WatchTarget) => k.projectId + '/' + k.automationId;
@@ -377,6 +379,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       checkRevision(profile(id), row.watch_revision);
       const control = controlMatches(row, a, thread?.id);
       if (control) remember(row, a);
+      const capabilityReason = control ? reason : 'Проверьте получателя и привяжите автоматизацию заново.';
       return {
         ...base,
         state: 'ready',
@@ -391,9 +394,11 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
           control,
           dryRun: control && !!version,
           configRead: control && !!version,
-          configWrite: control && version === 'current',
+          configWrite: control && !!version?.configWrite,
+          inboxDelivery: control && !!version?.inboxDelivery,
         },
-        capabilityReason: control ? reason : 'Проверьте получателя и привяжите автоматизацию заново.',
+        capabilityReason,
+        inboxDeliveryReason: control && version ? (version.inboxDelivery ? null : inboxUpgradeReason) : capabilityReason,
       };
     } catch (error) {
       const f = failure(error);
@@ -424,6 +429,41 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   }
 
   const invalidate = (tags: string[]) => bb.rpc.experimental_invalidate(tags);
+  bb.cli.register(defineCli({
+    name: 'assistants',
+    summary: 'Помощники BB',
+    commands: {
+      'watch-ingest': cliCommand({
+        summary: 'Прочитать сохранённую партию bb Watch и подтвердить запись во Входящие.',
+        options: { json: { type: 'boolean', description: 'Вывести ошибки в JSON.' } },
+        async run(_input, { signal }) {
+          try {
+            const owner = watchOwner();
+            if (!owner) throw new WatchFault('UNBOUND');
+            const [thread, system] = await Promise.all([requireThread(owner.id), bb.sdk.system.config()]);
+            const a = await validAutomation(watchPilotTarget);
+            const { version, reason } = inspectInstallation(a, thread.id, system.primaryHostId ?? null);
+            if (!version?.inboxDelivery) throw new WatchFault('UNSUPPORTED', version ? inboxUpgradeReason : reason ?? undefined);
+            const batch = service.readInboxBatch();
+            if (batch.projectId !== watchPilotTarget.projectId || batch.automationId !== watchPilotTarget.automationId
+              || batch.recipientThreadId !== recipient(a)) throw new WatchFault('TARGET_CHANGED');
+            signal?.throwIfAborted();
+            const ack = transaction(() => {
+              const current = watchOwner();
+              if (current?.id !== owner.id || current.watch_revision !== owner.watch_revision
+                || current.root_thread_id !== batch.recipientThreadId) throw new WatchFault('CONFLICT');
+              return acceptWatchBatch(db, owner.id, batch);
+            });
+            invalidate(['inbox', 'inbox-counts']);
+            return { exitCode: 0, stdout: JSON.stringify(ack) + '\n' };
+          } catch (error) {
+            const { code, message } = failure(error);
+            throw new PluginCliError(message, { code });
+          }
+        },
+      }),
+    },
+  }));
   const inbox = inboxService(db, transaction, invalidate);
   const memory = memoryService(db, transaction, profile, invalidate);
   const work = workLaunchService(bb, db, transaction, profile, async id => {

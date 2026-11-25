@@ -148,8 +148,10 @@ export const watchView = z.discriminatedUnion('state', [
     historyState: z.enum(['ready', 'unavailable']),
     capabilities: z.strictObject({
       control: z.boolean(), dryRun: z.boolean(), configRead: z.boolean(), configWrite: z.boolean(),
+      inboxDelivery: z.boolean(),
     }),
     capabilityReason: message.nullable(),
+    inboxDeliveryReason: message.nullable(),
   }),
 ]);
 export type WatchView = z.infer<typeof watchView>;

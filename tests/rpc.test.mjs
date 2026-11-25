@@ -109,8 +109,9 @@ const ready = {
   ...watchBase, state: 'ready', name: 'bb Watch', enabled: true, mode: 'script',
   trigger: { triggerType: 'schedule', cron: '0 9 * * *', timezone: 'Europe/Moscow' },
   host: { id: null, label: 'Сервер BB' }, nextRunAt: 300, runs: [run], lastCompleted: run,
-  historyState: 'ready', capabilities: { control: true, dryRun: true, configRead: true, configWrite: false },
+  historyState: 'ready', capabilities: { control: true, dryRun: true, configRead: true, configWrite: false, inboxDelivery: false },
   capabilityReason: 'Сценарий старой версии',
+  inboxDeliveryReason: 'Доставка во Входящие доступна после обновления сценария',
 };
 const config = { version: 1, releases: ['get-bb/bb'], pulls: [{ repo: 'get-bb/bb', number: 8037 }] };
 const etag = '0123456789abcdef'.repeat(4);

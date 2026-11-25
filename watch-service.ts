@@ -15,34 +15,47 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { evaluateDryRun, parseWatchConfig, type DryRunDependencies } from './automation/bb-watch.mjs';
+import {
+  evaluateDryRun, parseWatchConfig, parseWatchStaging, watchStagingLimit, watchStagingSuffix,
+  type DryRunDependencies, type WatchBatch, type WatchEvent,
+} from './automation/bb-watch.mjs';
+import type { Database } from './assistant-storage.ts';
 import { WatchFault, type Automation } from './automations-adapter.ts';
-import type { DryRunState, WatchConfig } from './rpc.ts';
+import { writeInboxItem } from './inbox-service.ts';
+import { sourceRef, type DryRunState, type WatchConfig, type WatchTarget } from './rpc.ts';
 
 export const legacySha = '70af879f91d25bb88fd9a5d97c54b1ce2003d1bc0053636fb2090024ab041c08';
-export const currentSha = 'b1e8668582fc38e59899a2e31a02d19194e0d2fc18060273526f06c8c1764585';
+export const configSha = 'b1e8668582fc38e59899a2e31a02d19194e0d2fc18060273526f06c8c1764585';
+export const currentSha = 'eadb28f8d0a052d025b416219fe64290150ba266bc2accf1a2e2636108ef4b9d';
+export const watchPilotTarget: Readonly<WatchTarget> = {
+  projectId: 'proj_nuwmz6hgd4',
+  automationId: 'auto_3izl3lqt7t4',
+};
 const pilot = {
   host: 'host_hjkarb6d7g',
-  project: 'proj_nuwmz6hgd4',
-  automation: 'auto_3izl3lqt7t4',
   thread: 'thr_7bedxqe6rb',
   directory: '/Users/dboxee/projects/bb/BB-настройка',
 };
 const configName = 'bb-watch-config.json';
 const snapshotName = 'bb-watch-memory.json';
 const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
-type Installation = 'legacy' | 'current';
+const installations = new Map([
+  [legacySha, { configWrite: false, inboxDelivery: false }],
+  [configSha, { configWrite: true, inboxDelivery: false }],
+  [currentSha, { configWrite: true, inboxDelivery: true }],
+]);
+type Installation = { configWrite: boolean; inboxDelivery: boolean };
+export const inboxUpgradeReason = 'Доставка во Входящие доступна после обновления сценария';
 
 export function pilotVersion(a: Automation): Installation | null {
   if (
-    a.projectId !== pilot.project ||
-    a.id !== pilot.automation ||
+    a.projectId !== watchPilotTarget.projectId ||
+    a.id !== watchPilotTarget.automationId ||
     a.execution.mode !== 'script' ||
     a.execution.interpreter !== 'node'
   )
     return null;
-  const sha = hash(a.execution.script ?? '');
-  return sha === currentSha ? 'current' : sha === legacySha ? 'legacy' : null;
+  return installations.get(hash(a.execution.script ?? '')) ?? null;
 }
 
 export function inspectInstallation(a: Automation, threadId: string | undefined, hostId: string | null) {
@@ -50,8 +63,8 @@ export function inspectInstallation(a: Automation, threadId: string | undefined,
   let version: Installation | null = null;
   let reason: string | null = null;
   if (
-    a.projectId !== pilot.project ||
-    a.id !== pilot.automation ||
+    a.projectId !== watchPilotTarget.projectId ||
+    a.id !== watchPilotTarget.automationId ||
     e.mode !== 'script' ||
     e.interpreter !== 'node'
   )
@@ -63,8 +76,8 @@ export function inspectInstallation(a: Automation, threadId: string | undefined,
     reason = 'Сценарий использует другой путь снимка.';
   else {
     version = pilotVersion(a);
-    if (version === 'legacy') {
-      reason = 'Установленный сценарий использует встроенные цели. Чтобы редактировать список, обновите сохранённую копию сценария в Automations до версии 0.5.0.';
+    if (version && !version.configWrite) {
+      reason = 'Установленный сценарий использует встроенные цели. Чтобы редактировать список, обновите сохранённую копию сценария в Automations.';
     } else if (!version) reason = 'Хеш установленного сценария отличается от поддерживаемых версий.';
   }
   return { version, reason };
@@ -85,11 +98,13 @@ function trustedDirectory(directory: string) {
   return canonical;
 }
 
-function readOptional(directory: string, name: string, limit: number) {
+function readOptional(directory: string, name: string, limit: number, staging = false) {
   const path = join(trustedDirectory(directory), name);
+  let original;
   let fd;
   try {
-    if (!lstatSync(path).isFile()) throw new WatchFault('FORBIDDEN');
+    original = lstatSync(path);
+    if (!original.isFile()) throw new WatchFault('FORBIDDEN');
     fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -97,7 +112,14 @@ function readOptional(directory: string, name: string, limit: number) {
   }
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > limit) throw new Error('Invalid file');
+    if (!stat.isFile() || (staging && (
+      stat.dev !== original.dev || stat.ino !== original.ino || stat.nlink !== 1
+      || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o022) !== 0))
+    ))) throw new WatchFault('FORBIDDEN');
+    if (stat.size > limit) {
+      if (staging) throw new WatchFault('INVALID_SNAPSHOT');
+      throw new Error('Invalid file');
+    }
     const bytes = Buffer.alloc(stat.size + 1);
     let length = 0;
     while (length < bytes.length) {
@@ -110,6 +132,71 @@ function readOptional(directory: string, name: string, limit: number) {
   } finally {
     closeSync(fd);
   }
+}
+
+const titles = {
+  release: 'Вышел релиз',
+  merged: 'PR принят',
+  closed: 'PR закрыт без слияния',
+  changes_requested: 'Запрошены правки',
+  ci_failed: 'Ошибка CI',
+};
+
+function clipped(value: string, limit: number) {
+  if (value.length <= limit) return value;
+  return value.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+}
+
+function inboxEvent(event: WatchEvent, batchId: string) {
+  const { kind, object } = event;
+  const { repo, url } = object;
+  const ref = sourceRef.safeParse({ kind: 'github', repo, url });
+  if (!ref.success) throw new WatchFault('INVALID_SNAPSHOT', 'Некорректная ссылка события bb Watch.');
+  const identity: unknown[] = [repo.toLowerCase(), 'number' in object ? object.number : null, kind];
+  let evidence;
+  switch (event.kind) {
+    case 'release':
+      identity.push(event.evidence.tag);
+      evidence = `Тег ${event.evidence.tag}`;
+      break;
+    case 'ci_failed': {
+      const head = event.evidence.head.toLowerCase();
+      identity.push(head);
+      evidence = `Head ${head}\nУпавшие проверки: ${[...event.evidence.failures].sort().join(', ')}`;
+      break;
+    }
+    case 'changes_requested': {
+      const ids = [...event.evidence.reviewIds].sort();
+      identity.push(ids.length ? ids : batchId);
+      evidence = ids.length ? `Новые ревью: ${ids.join(', ')}` : 'Решение ревью изменилось на CHANGES_REQUESTED.';
+      break;
+    }
+    default:
+      identity.push(batchId);
+      evidence = `Состояние PR: ${event.evidence.from} → ${event.evidence.to}`;
+  }
+  const target = 'number' in object ? `${repo}#${object.number}` : repo;
+  return {
+    key: hash(JSON.stringify(identity)), title: clipped(`${titles[kind]} · ${target}`, 120),
+    evidence: clipped(evidence, 2000), sourceRef: ref.data, source: 'watch' as const, kind: 'event' as const,
+  };
+}
+
+// Called inside the binding check's SQLite transaction.
+export function acceptWatchBatch(db: Database, assistantId: string, batch: WatchBatch) {
+  const { batchId } = batch;
+  const payloadHash = hash(JSON.stringify(batch));
+  const receipt = db.prepare('SELECT payload_hash, assistant_id, created_at FROM assistant_watch_receipts WHERE batch_id=?')
+    .get(batchId) as { payload_hash: string; assistant_id: string; created_at: number } | undefined;
+  if (receipt && (receipt.payload_hash !== payloadHash || receipt.assistant_id !== assistantId))
+    throw new WatchFault('CONFLICT');
+  const createdAt = receipt?.created_at ?? Date.now();
+  if (!receipt) {
+    for (const event of batch.events) writeInboxItem(db, { assistantId, ...inboxEvent(event, batchId) }, createdAt);
+    db.prepare('INSERT INTO assistant_watch_receipts (batch_id,payload_hash,assistant_id,created_at) VALUES (?,?,?,?)')
+      .run(batchId, payloadHash, assistantId, createdAt);
+  }
+  return { ok: true as const, batchId, payloadHash, createdAt };
 }
 
 const exec = promisify(execFile);
@@ -193,7 +280,7 @@ type Job = {
 export function watchService(directory = pilot.directory, github = runGh, deadlineMs = 110000) {
   const jobs = new Map<string, Job>();
   function readConfig(version: Installation) {
-    return version === 'legacy' ? null : readOptional(directory, configName, 32 * 1024);
+    return version.configWrite ? readOptional(directory, configName, 32 * 1024) : null;
   }
   function configGet(version: Installation) {
     try {
@@ -202,7 +289,7 @@ export function watchService(directory = pilot.directory, github = runGh, deadli
         config: parseWatchConfig(bytes),
         etag: bytes ? hash(bytes) : 'default',
         source: bytes ? ('file' as const) : ('default' as const),
-        editable: version === 'current',
+        editable: version.configWrite,
       };
     } catch (error) {
       if (error instanceof WatchFault) throw error;
@@ -210,7 +297,7 @@ export function watchService(directory = pilot.directory, github = runGh, deadli
     }
   }
   function configSave(version: Installation, config: WatchConfig, expectedEtag: string) {
-    if (version !== 'current') throw new WatchFault('UNSUPPORTED');
+    if (!version.configWrite) throw new WatchFault('UNSUPPORTED');
     const path = join(trustedDirectory(directory), configName);
     if (writers.has(path)) throw new WatchFault('BUSY');
     writers.add(path);
@@ -296,6 +383,21 @@ export function watchService(directory = pilot.directory, github = runGh, deadli
     start,
     configGet,
     configSave,
+    readInboxBatch() {
+      let bytes: Buffer | null;
+      try {
+        bytes = readOptional(directory, snapshotName + watchStagingSuffix, watchStagingLimit, true);
+      } catch (error) {
+        if (error instanceof WatchFault) throw error;
+        throw new WatchFault('FORBIDDEN');
+      }
+      if (!bytes) throw new WatchFault('NOT_FOUND', 'Нет сохранённой партии bb Watch.');
+      try {
+        return parseWatchStaging(bytes).batch;
+      } catch {
+        throw new WatchFault('INVALID_SNAPSHOT', 'Некорректная партия bb Watch.');
+      }
+    },
     result(profile: string, revision: number, jobId: string) {
       const job = jobs.get(jobId);
       if (!job || job.profile !== profile || job.revision !== revision || job.expires <= Date.now())

@@ -2,3 +2,6 @@
 /dist/
 /automation/bb-watch-memory.json
 /automation/bb-watch-memory.json.tmp
+/automation/bb-watch-memory.json.staging.json
+/automation/bb-watch-memory.json.lock-*
+/automation/bb-watch-memory.json.*.tmp

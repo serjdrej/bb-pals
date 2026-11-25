@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { hash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { currentSha } from '../watch-service.ts';
+import { configSha, currentSha, legacySha } from '../watch-service.ts';
 
-const bytes = readFileSync(new URL('../automation/bb-watch.mjs', import.meta.url));
-assert.equal(hash('sha256', bytes), currentSha, 'Distributed watch script differs from the approved pilot SHA-256');
+for (const [path, expected] of [
+  ['../tests/data/bb-watch-v0.4.txt', legacySha],
+  ['../tests/data/bb-watch-v0.5.0.txt', configSha],
+  ['../automation/bb-watch.mjs', currentSha],
+]) {
+  const bytes = readFileSync(new URL(path, import.meta.url));
+  assert.ok(!bytes.includes(13), `${path} must use LF line endings`);
+  assert.equal(hash('sha256', bytes), expected, `${path} differs from the approved SHA-256`);
+}

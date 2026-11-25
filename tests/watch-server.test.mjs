@@ -1,28 +1,34 @@
 import assert from 'node:assert/strict';
 import { hash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { assistantsRpc } from '../rpc.ts';
 import { runView } from '../automations-adapter.ts';
-import { currentSha, legacySha, watchService } from '../watch-service.ts';
-import { harness, makeThread } from './server-fixture.mjs';
+import { watchStagingSuffix } from '../automation/bb-watch.mjs';
+import { configSha, currentSha, legacySha, pilotVersion, watchService } from '../watch-service.ts';
+import { harness, makeThread, watchProcessFixture } from './server-fixture.mjs';
 import { assistantId, profileInput } from './fixtures.mjs';
 
 const script = readFileSync(new URL('../automation/bb-watch.mjs', import.meta.url), 'utf8');
 const legacy = readFileSync(new URL('./data/bb-watch-v0.4.txt', import.meta.url), 'utf8');
+const configScript = readFileSync(new URL('./data/bb-watch-v0.5.0.txt', import.meta.url), 'utf8');
 const target = { projectId: 'proj_nuwmz6hgd4', automationId: 'auto_3izl3lqt7t4' };
 const hostId = 'host_hjkarb6d7g';
 const id = 'thr_7bedxqe6rb';
@@ -73,6 +79,17 @@ function pilot() {
     updatedAt: 100,
   };
 }
+
+function installation(source) {
+  const a = pilot();
+  a.execution.script = source;
+  const version = pilotVersion(a);
+  assert.ok(version);
+  return version;
+}
+const legacyInstallation = installation(legacy);
+const configInstallation = installation(configScript);
+const currentInstallation = installation(script);
 
 async function setup(t, options = {}) {
   const a = pilot();
@@ -129,6 +146,7 @@ async function setup(t, options = {}) {
 test('distributed and frozen pilot sources match the allowed SHA-256 bytes', () => {
   assert.equal(hash('sha256', script), currentSha);
   assert.equal(hash('sha256', legacy), legacySha);
+  assert.equal(hash('sha256', configScript), configSha);
 });
 
 test('pilot discovery, binding CAS, three quiet runs at zero count and legacy targets', async t => {
@@ -158,7 +176,7 @@ test('pilot discovery, binding CAS, three quiet runs at zero count and legacy ta
     ['quiet', 'quiet', 'quiet'],
   );
   assert.deepEqual(view.lastCompleted, view.runs[0]);
-  assert.deepEqual(view.capabilities, { control: true, configRead: true, configWrite: false, dryRun: true });
+  assert.deepEqual(view.capabilities, { control: true, configRead: true, configWrite: false, dryRun: true, inboxDelivery: false });
   assert.match(view.capabilityReason, /встроенные/);
   assert.deepEqual(h.calls.at(-1), { method: 'automations_runs', input: { ...target, limit: 10 } });
   const config = (await h.call('watchConfigGet', bound)).data;
@@ -556,8 +574,265 @@ function files(t) {
     directory,
     config: join(directory, 'bb-watch-config.json'),
     memory: join(directory, 'bb-watch-memory.json'),
+    staging: join(directory, 'bb-watch-memory.json' + watchStagingSuffix),
   };
 }
+
+const checkedAt = '2026-11-25T09:12:00.000Z';
+const releaseRepo = 'get-bb/bb';
+const releaseVersion = tag => ({ tag, url: `https://github.com/${releaseRepo}/releases/tag/${tag}` });
+const releaseEvent = tag => ({
+  kind: 'release', object: { repo: releaseRepo, url: releaseVersion(tag).url }, evidence: { tag },
+});
+const pullObject = number => ({ repo: 'sample/repo', number, url: `https://github.com/sample/repo/pull/${number}` });
+const ciEvent = (head, failures) => ({ kind: 'ci_failed', object: pullObject(3), evidence: { head, failures } });
+const stage = (events, batchId = randomUUID()) => ({
+  phase: 'pending',
+  batch: { version: 1, batchId, ...target, recipientThreadId: id, checkedAt, events },
+  snapshot: { schemaVersion: 1, checkedAt, lastAlertAt: checkedAt, release: releaseVersion('v2'), pulls: {} },
+});
+
+const ingestArgs = ['watch-ingest', '--json'];
+async function ingress(t, fixture = files(t)) {
+  const h = await setup(t, { service: watchService(fixture.directory) });
+  h.a.execution.script = script;
+  const staging = fixture.staging ?? fixture.stagingPath;
+  return {
+    ...h, ...fixture,
+    write: value => writeFileSync(staging, JSON.stringify(value), { mode: 0o600 }),
+    ingest: async () => {
+      const result = await h.runCli(ingestArgs, { cwd: 'ignored', projectId: 'proj_other', threadId: 'thr_other' });
+      return JSON.parse(result.stdout);
+    },
+    receipts: () => h.db.prepare('SELECT * FROM assistant_watch_receipts ORDER BY rowid').all(),
+    items: async () => (await h.call('inboxList', { status: 'open' })).data.items,
+  };
+}
+
+test('CLI registration, three capability levels and rejection of caller file or owner input', async t => {
+  const h = await ingress(t);
+  assert.equal(h.cliName, 'assistants');
+  assert.match((await h.runCli(['watch-ingest', '--help'])).stdout, /bb assistants watch-ingest/);
+  h.write(stage([releaseEvent('v2')]));
+  for (const [source, configWrite, inboxDelivery] of [
+    [legacy, false, false], [configScript, true, false], [script, true, true],
+  ]) {
+    h.a.execution.script = source;
+    const view = (await h.call('watchGet', { id })).data;
+    assert.deepEqual(view.capabilities, { control: true, dryRun: true, configRead: true, configWrite, inboxDelivery });
+    assert.equal(view.inboxDeliveryReason, inboxDelivery ? null : 'Доставка во Входящие доступна после обновления сценария');
+    if (!inboxDelivery) assert.equal((await h.ingest()).error.code, 'UNSUPPORTED');
+  }
+  for (const args of [
+    ['--path', h.staging], ['--assistant-id', id], ['--project', target.projectId], ['{}'],
+  ]) {
+    const refused = await h.runCli([...ingestArgs, ...args]);
+    assert.notEqual(refused.exitCode, 0);
+    assert.match(JSON.parse(refused.stdout).error.code, /^(unknown_option|unexpected_argument)$/);
+  }
+  assert.deepEqual(h.receipts(), []);
+  assert.deepEqual(await h.items(), []);
+});
+
+test('CLI commits all five event kinds, repeats an ACK, rejects a payload conflict and dedupes by facts', async t => {
+  const h = await ingress(t);
+  const firstHead = 'a'.repeat(40);
+  const first = stage([
+    releaseEvent('v2'),
+    { kind: 'merged', object: pullObject(1), evidence: { from: 'OPEN', to: 'MERGED' } },
+    { kind: 'closed', object: pullObject(2), evidence: { from: 'OPEN', to: 'CLOSED' } },
+    { kind: 'changes_requested', object: pullObject(3), evidence: { reviewIds: ['R2', 'R1'] } },
+    ciEvent(firstHead, ['lint']),
+  ]);
+  h.write(first);
+  h.invalidate.mock.resetCalls();
+  const [ack, replay] = await Promise.all([h.ingest(), h.ingest()]);
+  const payloadHash = hash('sha256', JSON.stringify(first.batch));
+  assert.deepEqual(ack, { ok: true, batchId: first.batch.batchId, payloadHash, createdAt: ack.createdAt });
+  assert.deepEqual(replay, ack);
+  assert.deepEqual({ ...h.receipts()[0] }, {
+    batch_id: ack.batchId, payload_hash: payloadHash, assistant_id: id, created_at: ack.createdAt,
+  });
+  for (const { arguments: args } of h.invalidate.mock.calls) assert.deepEqual(args, [['inbox', 'inbox-counts']]);
+  assert.equal(h.invalidate.mock.callCount(), 2);
+  const cards = await h.items();
+  assert.equal(cards.length, 5);
+  assert.ok(cards.every(card => card.assistantId === id && card.source === 'watch' && card.kind === 'event'));
+  assert.deepEqual(cards.map(card => card.evidence).sort(), [
+    `Head ${firstHead}\nУпавшие проверки: lint`, 'Новые ревью: R1, R2', 'Состояние PR: OPEN → CLOSED',
+    'Состояние PR: OPEN → MERGED', 'Тег v2',
+  ].sort());
+
+  h.write({ ...first, phase: 'notified' });
+  assert.deepEqual(await h.ingest(), ack);
+  h.write(stage([releaseEvent('v3')], ack.batchId));
+  assert.equal((await h.ingest()).error.code, 'CONFLICT');
+  assert.deepEqual(await h.items(), cards);
+
+  h.write(stage([releaseEvent('v2'), ciEvent(firstHead, ['test', 'lint'])]));
+  assert.equal((await h.ingest()).ok, true);
+  const previousCI = cards.find(card => card.evidence.startsWith('Head '));
+  const updated = (await h.items()).find(card => card.id === previousCI.id);
+  assert.equal(updated.revision, previousCI.revision + 1);
+  assert.match(updated.evidence, /lint, test/);
+  assert.equal((await h.items()).length, 5);
+
+  h.write(stage([ciEvent('b'.repeat(40), ['lint']), first.batch.events[2]]));
+  assert.equal((await h.ingest()).ok, true);
+  const latest = await h.items();
+  assert.equal(latest.length, 7);
+  assert.equal(latest.filter(card => card.evidence === 'Состояние PR: OPEN → CLOSED').length, 2);
+  assert.ok(latest.some(card => card.id !== previousCI.id && card.evidence.startsWith('Head ' + 'b'.repeat(40))));
+});
+
+test('CLI rejects malformed, oversized, misplaced and symlinked staging without writes', async t => {
+  const h = await ingress(t);
+  const value = stage([releaseEvent('v2')]);
+  const other = join(h.directory, 'other-file.json');
+  writeFileSync(other, JSON.stringify(value), { mode: 0o600 });
+  assert.equal((await h.ingest()).error.code, 'NOT_FOUND');
+  let removeLink = unlinkSync;
+  try {
+    symlinkSync(other, h.staging, 'file');
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+    symlinkSync(h.directory, h.staging, 'junction');
+    removeLink = rmdirSync;
+  }
+  assert.equal((await h.ingest()).error.code, 'FORBIDDEN');
+  removeLink(h.staging);
+  mkdirSync(h.staging);
+  assert.equal((await h.ingest()).error.code, 'FORBIDDEN');
+  rmdirSync(h.staging);
+  writeFileSync(h.staging, ' '.repeat(256 * 1024 + 1), { mode: 0o600 });
+  assert.equal((await h.ingest()).error.code, 'INVALID_SNAPSHOT');
+  h.write(stage(Array.from({ length: 101 }, (_, i) => releaseEvent('v' + i))));
+  assert.equal((await h.ingest()).error.code, 'INVALID_SNAPSHOT');
+  h.write(stage([releaseEvent('x'.repeat(257))]));
+  assert.equal((await h.ingest()).error.code, 'INVALID_SNAPSHOT');
+  h.write({ ...value, batch: { ...value.batch, projectId: 'proj_other' } });
+  assert.equal((await h.ingest()).error.code, 'TARGET_CHANGED');
+  h.write({ ...value, batch: { ...value.batch, recipientThreadId: 'thr_other' } });
+  assert.equal((await h.ingest()).error.code, 'TARGET_CHANGED');
+  h.write(value);
+  h.a.execution.env.BB_WATCH_MEMORY_PATH = other;
+  assert.equal((await h.ingest()).error.code, 'UNSUPPORTED');
+  h.a.execution.env.BB_WATCH_MEMORY_PATH = memoryPath;
+  delete h.a.execution.env.BB_WATCH_THREAD_ID;
+  assert.equal((await h.ingest()).error.code, 'UNSUPPORTED');
+  assert.deepEqual(h.receipts(), []);
+  assert.deepEqual(await h.items(), []);
+});
+
+test('CLI rechecks binding revision in the transaction and rolls back an incomplete write', async t => {
+  const h = await ingress(t);
+  h.write(stage([releaseEvent('v2'), ciEvent('a'.repeat(40), ['lint'])]));
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const get = h.handlers.automations_get;
+  h.handlers.automations_get = async () => {
+    entered.resolve();
+    await release.promise;
+    return get();
+  };
+  const pending = h.ingest();
+  await entered.promise;
+  try {
+    assert.equal((await h.call('watchSetBinding', { ...bound, target: null })).data.revision, 2);
+    h.handlers.automations_get = get;
+    assert.equal((await h.call('watchSetBinding', { id, expectedRevision: 2, target })).data.revision, 3);
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await pending).error.code, 'CONFLICT');
+  assert.deepEqual(h.receipts(), []);
+  assert.deepEqual(await h.items(), []);
+  h.db.exec(`CREATE TRIGGER fail_ci BEFORE INSERT ON assistant_inbox_items
+    WHEN NEW.title LIKE 'Ошибка CI%' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;`);
+  assert.equal((await h.ingest()).error.code, 'INTERNAL');
+  assert.deepEqual(h.receipts(), []);
+  assert.deepEqual(await h.items(), []);
+  h.db.exec('DROP TRIGGER fail_ci');
+  assert.equal((await h.ingest()).ok, true);
+  assert.equal((await h.items()).length, 2);
+});
+
+test('watch subprocess retries a lost ACK and failed tell against the real CLI handler and SQLite', async t => {
+  const fixture = { releases: { [releaseRepo]: releaseVersion('v2') } };
+  const fx = watchProcessFixture(t, {
+    fixture,
+    configFile: { version: 1, releases: [releaseRepo], pulls: [] },
+    memory: { ...stage([releaseEvent('v2')]).snapshot, release: releaseVersion('v1') },
+    ...target, threadId: id, tempRoot: realpathSync.native(process.cwd()),
+  });
+  const h = await ingress(t, fx);
+  const server = createServer(async (request, response) => {
+    try {
+      let body = '';
+      request.setEncoding('utf8');
+      for await (const part of request) body += part;
+      response.end(JSON.stringify(await h.runCli(JSON.parse(body))));
+    } catch {
+      response.statusCode = 500;
+      response.end();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  await once(server, 'listening');
+  const liveFixture = { ...fixture, ingestUrl: `http://127.0.0.1:${server.address().port}` };
+  const changes = () => h.db.prepare('SELECT total_changes() AS count').get().count;
+  const snapshot = path => ({ bytes: readFileSync(path), mtime: statSync(path, { bigint: true }).mtimeNs });
+  const before = snapshot(fx.memoryPath);
+
+  fx.setGithub({ ...liveFixture, ingestFailure: 'before' });
+  const beforeAck = await fx.runAsync([]);
+  assert.equal(beforeAck.status, 1, beforeAck.stderr);
+  assert.match(beforeAck.stderr, /подтверждение/, JSON.stringify(fx.calls('gh')));
+  const saved = snapshot(fx.stagingPath);
+  const pending = fx.staged();
+  assert.equal(pending.phase, 'pending');
+  assert.deepEqual(h.receipts(), []);
+  assert.deepEqual(await h.items(), []);
+
+  const dbBeforeDry = changes();
+  const dry = await fx.runAsync(['--dry-run']);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(JSON.parse(dry.stdout).wouldNotify, true);
+  assert.equal(changes(), dbBeforeDry);
+  assert.deepEqual(snapshot(fx.stagingPath), saved);
+  assert.deepEqual(snapshot(fx.memoryPath), before);
+  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants']);
+
+  fx.setGithub({ ...liveFixture, ingestFailure: 'lost-ack' });
+  assert.equal((await fx.runAsync([])).status, 1);
+  assert.deepEqual(snapshot(fx.stagingPath), saved);
+  const items = await h.items();
+  assert.equal(items.length, 1);
+  const receipts = h.receipts();
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].batch_id, pending.batch.batchId);
+
+  fx.setGithub(liveFixture);
+  const tellFailure = await fx.runAsync([]);
+  assert.equal(tellFailure.status, 1);
+  assert.match(tellFailure.stderr, /Не удалось доставить/);
+  assert.equal(fx.staged().phase, 'acknowledged');
+  assert.deepEqual(snapshot(fx.memoryPath), before);
+  assert.deepEqual(await h.items(), items);
+  assert.deepEqual(h.receipts(), receipts);
+
+  fx.setGithub({ ...liveFixture, allowDelivery: true });
+  const done = await fx.runAsync([]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /1 actionable changes sent/);
+  assert.equal(fx.files().some(name => name.endsWith(watchStagingSuffix)), false);
+  assert.deepEqual(fx.stored(), pending.snapshot);
+  assert.deepEqual(await h.items(), items);
+  assert.deepEqual(h.receipts(), receipts);
+  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants', 'assistants', 'assistants', 'thread', 'thread']);
+  assert.equal((await h.call('inboxCounts')).data.open, 1);
+});
 
 const custom = { version: 1, releases: ['example/test'], pulls: [] };
 const legacyRepos = ['get-bb/bb', 'kalindudc/burn'];
@@ -599,8 +874,9 @@ test('old SHA uses only embedded goals; new SHA reads sidecar; neither writes a 
   writeFileSync(f.config, sidecar);
   const mtime = statSync(f.config).mtimeMs;
   for (const [version, counts] of [
-    ['legacy', { releases: 1, pulls: 3 }],
-    ['current', { releases: 1, pulls: 0 }],
+    [legacyInstallation, { releases: 1, pulls: 3 }],
+    [configInstallation, { releases: 1, pulls: 0 }],
+    [currentInstallation, { releases: 1, pulls: 0 }],
   ]) {
     args.length = 0;
     const job = service.start(id, 1, 'pair', randomUUID(), version);
@@ -611,7 +887,7 @@ test('old SHA uses only embedded goals; new SHA reads sidecar; neither writes a 
     assert.equal(args.length, counts.releases + counts.pulls);
     assert.equal(
       args[0][1],
-      version === 'legacy' ? 'repos/get-bb/bb/releases/latest' : 'repos/example/test/releases/latest',
+      version === legacyInstallation ? 'repos/get-bb/bb/releases/latest' : 'repos/example/test/releases/latest',
     );
     assert.deepEqual(readdirSync(f.directory), ['bb-watch-config.json']);
     assert.equal(statSync(f.config).mtimeMs, mtime);
@@ -622,11 +898,11 @@ test('old SHA uses only embedded goals; new SHA reads sidecar; neither writes a 
 test('ETag hashes actual bytes, concurrent editors conflict and invalid input preserves files', async t => {
   const f = files(t);
   const service = watchService(f.directory, fakeGh);
-  const get = () => service.configGet('current');
+  const get = () => service.configGet(currentInstallation);
   assert.deepEqual([get().source, get().etag, get().editable], ['default', 'default', true]);
   const [a, b] = await Promise.allSettled(
     [custom, { ...custom, releases: ['other/repo'] }].map(config =>
-      Promise.resolve().then(() => service.configSave('current', config, 'default')),
+      Promise.resolve().then(() => service.configSave(currentInstallation, config, 'default')),
     ),
   );
   assert.equal(a.status, 'fulfilled');
@@ -635,10 +911,10 @@ test('ETag hashes actual bytes, concurrent editors conflict and invalid input pr
   const compact = JSON.stringify(custom);
   writeFileSync(f.config, compact);
   assert.notEqual(a.value.etag, get().etag);
-  assert.throws(() => service.configSave('current', custom, a.value.etag), { code: 'CONFLICT' });
-  assert.throws(() => service.configSave('legacy', custom, 'default'), { code: 'UNSUPPORTED' });
+  assert.throws(() => service.configSave(currentInstallation, custom, a.value.etag), { code: 'CONFLICT' });
+  assert.throws(() => service.configSave(legacyInstallation, custom, 'default'), { code: 'UNSUPPORTED' });
   for (const repo of ['https://github.com/a/b', '--repo', 'a/b;ls', 'a/..', 'a/b\nc', 'a/../../b']) {
-    assert.throws(() => service.configSave('current', { ...custom, releases: [repo] }, get().etag), {
+    assert.throws(() => service.configSave(currentInstallation, { ...custom, releases: [repo] }, get().etag), {
       code: 'INVALID_CONFIG',
     });
   }
@@ -649,7 +925,7 @@ test('ETag hashes actual bytes, concurrent editors conflict and invalid input pr
   assert.throws(get, { code: 'INVALID_CONFIG' });
   rmSync(f.config);
   writeFileSync(f.memory, Buffer.alloc(4 * 1024 * 1024 + 1));
-  const job = service.start(id, 1, 'pair', key, 'current');
+  const job = service.start(id, 1, 'pair', key, currentInstallation);
   assert.equal((await completed(service, job.jobId)).code, 'INVALID_SNAPSHOT');
   await service.dispose();
 });
@@ -663,8 +939,8 @@ test('linked sidecar, snapshot and ancestor cannot redirect I/O', async t => {
   writeFileSync(outside, JSON.stringify(custom));
   symlinkSync(realDir, alias, process.platform === 'win32' ? 'junction' : 'dir');
   const throughParent = watchService(alias, fakeGh);
-  assert.throws(() => throughParent.configGet('current'), { code: 'FORBIDDEN' });
-  assert.throws(() => throughParent.configSave('current', custom, 'default'), { code: 'FORBIDDEN' });
+  assert.throws(() => throughParent.configGet(currentInstallation), { code: 'FORBIDDEN' });
+  assert.throws(() => throughParent.configSave(currentInstallation, custom, 'default'), { code: 'FORBIDDEN' });
   assert.deepEqual(readdirSync(realDir), []);
   for (const path of [f.memory, f.config]) {
     try {
@@ -676,9 +952,9 @@ test('linked sidecar, snapshot and ancestor cannot redirect I/O', async t => {
     }
   }
   const service = watchService(f.directory, fakeGh);
-  assert.throws(() => service.configGet('current'), { code: 'FORBIDDEN' });
-  assert.throws(() => service.configSave('current', custom, 'default'), { code: 'FORBIDDEN' });
-  const job = service.start(id, 1, 'pair', key, 'legacy');
+  assert.throws(() => service.configGet(currentInstallation), { code: 'FORBIDDEN' });
+  assert.throws(() => service.configSave(currentInstallation, custom, 'default'), { code: 'FORBIDDEN' });
+  const job = service.start(id, 1, 'pair', key, legacyInstallation);
   assert.equal((await completed(service, job.jobId)).code, 'INVALID_SNAPSHOT');
   assert.equal(readFileSync(outside, 'utf8'), JSON.stringify(custom));
   await service.dispose();
@@ -695,7 +971,7 @@ test('job ownership, replay after disconnect, one per pair, two per server, expi
     await release.promise;
     return fakeGh(args);
   });
-  const start = (profile, rev, pair, request) => service.start(profile, rev, pair, request, 'current');
+  const start = (profile, rev, pair, request) => service.start(profile, rev, pair, request, currentInstallation);
   const job = start(id, 1, 'one', key); // caller disconnects after acceptance
   assert.deepEqual(start(id, 1, 'one', key), job);
   assert.deepEqual(service.result(id, 1, job.jobId), { state: 'running' });
@@ -735,7 +1011,7 @@ test('deadline and unload cancel all in-flight GitHub requests', async t => {
       },
       unload ? 110000 : 15,
     );
-    const job = service.start(id, 1, 'pair', key, 'legacy');
+    const job = service.start(id, 1, 'pair', key, legacyInstallation);
     await started.promise;
     if (unload) await service.dispose();
     else {
@@ -829,7 +1105,7 @@ test('native agent target in another project is discovered and manual unrelated 
   });
   const view = (await h.call('watchGet', { id })).data;
   assert.equal(view.lastCompleted.outcome, 'success');
-  assert.deepEqual(view.capabilities, { control: true, dryRun: false, configRead: false, configWrite: false });
+  assert.deepEqual(view.capabilities, { control: true, dryRun: false, configRead: false, configWrite: false, inboxDelivery: false });
 });
 
 test('SQL CAS reports a competing writer and a deleted row discovered during external lookup', async t => {
