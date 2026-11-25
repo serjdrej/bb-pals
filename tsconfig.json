@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["app.tsx", "rpc.ts", "server.ts"]
+  "include": ["*.ts", "*.tsx", "components/**/*.ts", "components/**/*.tsx"]
 }

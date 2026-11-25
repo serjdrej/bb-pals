@@ -1,230 +1,269 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  definePluginApp,
-  experimental_NewThreadComposer as NewThreadComposer,
-  experimental_ProviderModelPicker as ProviderModelPicker,
-  experimental_useRpcQuery,
-  ThreadChat,
-  useBbNavigate,
-  useRpc,
-  type NewThreadRequest,
+  definePluginApp, experimental_useRpcQuery, experimental_useSidebarThreads, ThreadChat, useBbNavigate,
   type PluginNavPanelProps,
 } from '@get-bb/plugin-sdk/app';
-import { assistantsRpc, type AssistantPreferences, type AssistantProfile } from './rpc.ts';
+import { AssistantAvatar } from './components/AssistantAvatar.tsx';
+import { AssistantSidebar } from './components/AssistantSidebar.tsx';
+import { FirstChat } from './components/FirstChat.tsx';
+import { PanelIcon, PanelTooltip, StatusGlyph } from './components/PanelUi.tsx';
+import { ProfileEditor } from './components/ProfileEditor.tsx';
+import { assistantsRpc, type AssistantProfile } from './rpc.ts';
+import { assistantRoute, groupProfiles, profileStatus } from './ui-logic.ts';
+import './panel.css';
 
-const control = 'rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
-const action = control + ' transition-colors hover:bg-accent';
-const primaryAction = 'rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
+const mobileQuery = '(width < 768px)';
+const getMobile = () => window.matchMedia(mobileQuery).matches;
+function subscribeToMobile(callback: () => void) {
+  const media = window.matchMedia(mobileQuery);
+  media.addEventListener('change', callback);
+  return () => media.removeEventListener('change', callback);
+}
 
-function ProfileEditor({ profile, onSaved, onCancel, onDiscarded }: {
+function PanelHeader({ title, profile, status, onBack, onEdit }: {
+  title: string;
   profile?: AssistantProfile;
-  onSaved(id: string): Promise<void>;
-  onCancel(): void;
-  onDiscarded(): Promise<void>;
+  status?: ReturnType<typeof profileStatus>;
+  onBack?: () => void;
+  onEdit?: () => void;
 }) {
-  const rpc = useRpc<typeof assistantsRpc>();
-  const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {}, enabled: !profile?.threadId });
-  const [id] = useState(() => profile?.id ?? 'asst_' + crypto.randomUUID());
-  const [name, setName] = useState(profile?.name ?? '');
-  const [instructions, setInstructions] = useState(profile?.instructions ?? '');
-  const [preferences, setPreferences] = useState<AssistantPreferences>(profile?.preferences ?? { projectId: null, hostId: null, model: null });
-  const [selectingModel, setSelectingModel] = useState(!!profile?.preferences.model);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const pending = useRef(false);
-
-  async function apply(operation: () => Promise<void>) {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      await operation();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Не удалось сохранить изменение.');
-    } finally {
-      pending.current = false;
-      setBusy(false);
-    }
-  }
-
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!name.trim()) {
-      setError('Введите имя помощника.');
-      return;
-    }
-    void apply(async () => {
-      await rpc.call('save', { id, name, instructions, preferences });
-      await onSaved(id);
-    });
-  }
-
   return (
-    <form onSubmit={save} className="mx-auto w-full max-w-2xl space-y-5 p-4 sm:p-6">
-      <h2 className="text-lg font-semibold">{profile ? 'Настройки помощника' : 'Новый помощник'}</h2>
-      <label className="grid gap-2 text-sm font-medium">
-        Имя помощника
-        <input className={control} required maxLength={80} value={name} disabled={busy} onChange={event => setName(event.target.value)} />
-      </label>
-      <label className="grid gap-2 text-sm font-medium">
-        Инструкции (по желанию)
-        <textarea className={control + ' resize-y'} rows={5} maxLength={3500} value={instructions} disabled={busy} onChange={event => setInstructions(event.target.value)} />
-        {profile?.threadId && <span className="text-xs font-normal text-muted-foreground">Применятся при следующем запуске сессии провайдера.</span>}
-      </label>
-      {!profile?.threadId && (
-        <fieldset className="space-y-3 border-t border-border pt-4" disabled={busy}>
-          <legend className="pr-2 text-sm font-medium">Настройки первого чата</legend>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="grid gap-2 text-sm">
-              Проект
-              <select className={control} value={preferences.projectId ?? ''} onChange={event => setPreferences({ ...preferences, projectId: event.target.value || null })}>
-                <option value="">По умолчанию в bb</option>
-                {catalog.data?.projects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-              </select>
-            </label>
-            <label className="grid gap-2 text-sm">
-              Машина
-              <select className={control} value={preferences.hostId ?? ''} onChange={event => setPreferences({ ...preferences, hostId: event.target.value || null })}>
-                <option value="">По умолчанию в bb</option>
-                {catalog.data?.hosts.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-              </select>
-            </label>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {selectingModel ? (
-              <>
-                <span className="text-sm">Модель</span>
-                <ProviderModelPicker
-                  value={preferences.model ?? { providerId: '', model: '', reasoningLevel: 'low' }}
-                  routing={preferences.hostId ? { kind: 'host', hostId: preferences.hostId } : undefined}
-                  onChange={model => setPreferences(current => ({ ...current, model }))}
-                  disabled={busy}
-                />
-                <button type="button" className={action} onClick={() => {
-                  setSelectingModel(false);
-                  setPreferences(current => ({ ...current, model: null }));
-                }}>По умолчанию в bb</button>
-              </>
-            ) : (
-              <>
-                <span className="text-sm">Модель по умолчанию в bb</span>
-                <button type="button" className={action} onClick={() => setSelectingModel(true)}>Выбрать модель</button>
-              </>
-            )}
-          </div>
-          {catalog.error && <p role="alert" className="text-sm text-destructive">Не удалось загрузить проекты и машины.</p>}
-        </fieldset>
+    <header className="assistants-main-head">
+      {onBack && (
+        <button type="button" className="assistants-button assistants-quiet assistants-back" onClick={onBack}>
+          <PanelIcon name="back" />Назад
+        </button>
       )}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <div className="flex flex-wrap gap-2">
-        <button type="submit" className={primaryAction} disabled={busy}>Сохранить профиль</button>
-        <button type="button" className={action} disabled={busy} onClick={onCancel}>Отмена</button>
-        {profile && !profile.threadId && !confirmDiscard && (
-          <button type="button" className={action + ' ml-auto'} disabled={busy} onClick={() => setConfirmDiscard(true)}>Удалить черновик</button>
-        )}
-      </div>
-      {confirmDiscard && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-3 text-sm" role="group" aria-label="Подтвердить удаление черновика">
-          <span>Удалить этот черновик?</span>
-          <button type="button" className={action + ' text-destructive'} disabled={busy} onClick={() => void apply(async () => {
-            await rpc.call('discardDraft', { id });
-            await onDiscarded();
-          })}>Удалить</button>
-          <button type="button" className={action} disabled={busy} onClick={() => setConfirmDiscard(false)}>Оставить</button>
-        </div>
+      {profile && <AssistantAvatar profileId={profile.id} avatar={profile.avatar} />}
+      <h2 className="truncate" tabIndex={-1} data-assistants-focus="heading">{title}</h2>
+      {status && (
+        <span className="assistants-head-status">
+          <StatusGlyph status={status} />
+          <span className="assistants-head-label truncate" aria-hidden="true">{status.label}</span>
+          <span className="sr-only">{status.accessible}</span>
+        </span>
       )}
-    </form>
+      {onEdit && (
+        <button type="button" className="assistants-icon assistants-head-edit" aria-label="Настройки профиля"
+          data-assistants-tip="Настройки профиля" data-assistants-focus="header-edit" onClick={onEdit}>
+          <PanelIcon name="settings" />
+        </button>
+      )}
+    </header>
   );
 }
 
-function FirstChat({ profile, onStarted }: { profile: AssistantProfile; onStarted(): Promise<void> }) {
-  const rpc = useRpc<typeof assistantsRpc>();
-  const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {} });
-  const [error, setError] = useState('');
-  const { preferences } = profile;
-  const personalProjectId = catalog.data?.personalProjectId;
-  const projectId = preferences.projectId ?? (preferences.hostId ? personalProjectId : undefined) ?? undefined;
-  const environment: NewThreadRequest['environment'] | undefined = preferences.hostId && projectId
-    ? { type: 'host', hostId: preferences.hostId, workspace: projectId === personalProjectId ? { type: 'personal' } : { type: 'unmanaged', path: null } }
-    : undefined;
+const readStates = {
+  loading: { title: 'Загрузка помощников…' },
+  empty: { title: 'Создайте первого помощника', icon: 'aperture', copy: 'Задайте ему имя и инструкции. У помощника будет свой постоянный чат.', action: 'Новый помощник' },
+  error: { title: 'Не удалось загрузить помощников', icon: 'alert', copy: 'Проверьте соединение и повторите запрос.', action: 'Повторить' },
+  missing: { title: 'Помощник не найден', icon: 'chat', copy: 'Вернитесь к списку и выберите другой профиль.', action: 'К списку' },
+} as const;
 
+function ReadScreen({ state, error, fetching, onAction }: {
+  state: keyof typeof readStates;
+  error?: string;
+  fetching: boolean;
+  onAction(): void;
+}) {
+  const content = readStates[state];
   return (
-    <section className="mx-auto w-full max-w-2xl space-y-4 p-4 sm:p-6" aria-label="Первый чат помощника">
-      <h2 className="text-lg font-semibold">{profile.name}</h2>
-      <p className="text-sm text-muted-foreground">Профиль сохранён. Отправьте первое сообщение, чтобы открыть чат.</p>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <NewThreadComposer
-        layout="document"
-        draftKey={'assistant-first-chat-' + profile.id}
-        placeholder="Первое сообщение помощнику"
-        defaultProjectId={projectId}
-        defaultEnvironment={environment}
-        defaultProviderId={preferences.model?.providerId}
-        defaultModel={preferences.model?.model}
-        defaultReasoningLevel={preferences.model?.reasoningLevel}
-        defaultServiceTier={preferences.model?.serviceTier}
-        onSubmit={async request => {
-          setError('');
-          try {
-            await rpc.call('start', { id: profile.id, request });
-            await onStarted();
-          } catch (cause) {
-            setError(cause instanceof Error ? cause.message : 'Не удалось открыть чат.');
-            throw cause;
-          }
-        }}
-      />
-    </section>
+    <div className="assistants-main-scroll" aria-busy={state === 'loading' || undefined}>
+      <section className="assistants-landing assistants-read-state">
+        <div className={'assistants-well ' + ('icon' in content ? 'assistants-optical' : 'assistants-mask')} aria-hidden="true">
+          {'icon' in content && <PanelIcon name={content.icon} size={35} />}
+        </div>
+        <h2 className="assistants-page-title" role={state === 'error' ? 'alert' : state === 'loading' ? 'status' : undefined}>{content.title}</h2>
+        {'copy' in content ? <p>{state === 'error' && error ? error : content.copy}</p> : (
+          <div className="assistants-skeletons" aria-hidden="true"><span /><span /></div>
+        )}
+        {'action' in content && (
+          <button type="button" className={'assistants-button' + (state === 'empty' ? ' assistants-primary' : '')}
+            disabled={state === 'error' && fetching} onClick={onAction}>
+            {state === 'empty' && <PanelIcon name="plus" />}{content.action}
+          </button>
+        )}
+      </section>
+    </div>
   );
 }
 
 function Assistants({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
-  const profiles = list.data ?? [];
-  const [id, mode] = subPath.split('/');
-  const creating = id === 'new';
-  const selected = id ? profiles.find(item => item.id === id || item.threadId === id) : profiles[0];
-  const editing = creating || (mode === 'edit' && !!selected);
-  const open = (path?: string) => navigate.toPluginPanel('assistants', path ? { subPath: path } : undefined);
+  const live = experimental_useSidebarThreads();
+  const mobile = useSyncExternalStore(subscribeToMobile, getMobile, () => false);
+  const [now, setNow] = useState(Date.now);
+  const [rootSelection, setRootSelection] = useState<string>();
+  const [startedThreads, setStartedThreads] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const root = useRef<HTMLDivElement>(null);
+  const previous = useRef({ subPath, selectedId: undefined as string | undefined });
+  const nextFocus = useRef<string[] | undefined>(undefined);
+  const focusFrame = useRef<number | undefined>(undefined);
+  const directoryOpener = useRef<{ id: string; focus: string } | undefined>(undefined);
+  const editorOpener = useRef('header-edit');
+  const newReturn = useRef<string | undefined>(undefined);
+  const retrying = useRef(false);
+
+  const byThread = useMemo(() => new Map(live.threads.map(thread => [thread.id, thread])), [live.threads]);
+  const profiles = useMemo(() => (list.data ?? []).map(profile => {
+    const started = startedThreads.get(profile.id);
+    return started && !profile.threadId ? { ...profile, threadId: started } : profile;
+  }), [list.data, startedThreads]);
+  const groups = useMemo(() => groupProfiles(profiles), [profiles]);
+  const ordered = useMemo(() => [...groups.active, ...groups.draft, ...groups.archive], [groups]);
+  const route = assistantRoute(subPath);
+  const explicit = route.kind === 'profile' ? profiles.find(profile => profile.id === route.id)
+    ?? profiles.find(profile => profile.threadId === route.id) : undefined;
+  const selected = route.kind === 'root'
+    ? profiles.find(profile => profile.id === rootSelection) ?? ordered[0]
+    : explicit;
+  const selectedId = selected?.id;
+  const editing = route.kind === 'new' || (route.kind === 'profile' && route.edit && !!selected);
+  const loading = !list.data && !list.error;
+  const rootRoute = route.kind === 'root';
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    if (rootRoute && !mobile && selectedId) setRootSelection(selectedId);
+  }, [rootRoute, mobile, selectedId]);
+
+  useEffect(() => {
+    if (!list.data || !startedThreads.size) return;
+    const unresolved = new Map(list.data.flatMap(({ id, threadId }) => {
+      const started = startedThreads.get(id);
+      return started && !threadId ? [[id, started] as const] : [];
+    }));
+    if (unresolved.size !== startedThreads.size) setStartedThreads(unresolved);
+  }, [list.data, startedThreads]);
+
+  useLayoutEffect(() => {
+    const last = previous.current;
+    previous.current = { subPath, selectedId };
+    if (last.subPath === subPath) return;
+    const targets = nextFocus.current ?? (rootRoute
+      ? [last.selectedId ? 'row:' + last.selectedId : 'new']
+      : [editing ? 'editor-name' : 'heading']);
+    nextFocus.current = undefined;
+    if (focusFrame.current !== undefined) window.cancelAnimationFrame(focusFrame.current);
+    focusFrame.current = window.requestAnimationFrame(() => {
+      focusFrame.current = undefined;
+      const nodes = Array.from(root.current?.querySelectorAll<HTMLElement>('[data-assistants-focus]') ?? []);
+      for (const target of [...targets, 'heading', 'new']) {
+        const node = nodes.find(item => item.dataset.assistantsFocus === target && item.getClientRects().length > 0);
+        if (node) {
+          node.focus({ preventScroll: target === 'heading' });
+          break;
+        }
+      }
+    });
+  }, [subPath, selectedId, editing, rootRoute]);
+
+  useLayoutEffect(() => () => {
+    if (focusFrame.current !== undefined) window.cancelAnimationFrame(focusFrame.current);
+  }, []);
+
+  function statusOf(profile: AssistantProfile) {
+    return profileStatus(profile, profile.threadId ? byThread.get(profile.threadId) : undefined);
+  }
+
+  function open(path = '', ...focus: string[]) {
+    if (path === subPath) return;
+    nextFocus.current = focus;
+    navigate.toPluginPanel('assistants', path ? { subPath: path } : undefined);
+  }
+
+  function openProfile(id: string) {
+    directoryOpener.current = { id, focus: 'row:' + id };
+    open(id, 'heading');
+  }
+
+  function editProfile(id: string, opener: string) {
+    editorOpener.current = opener;
+    if (opener !== 'header-edit') directoryOpener.current = { id, focus: opener };
+    open(id + '/edit', 'editor-name');
+  }
+
+  function openNew() {
+    newReturn.current = mobile && rootRoute ? undefined : selectedId;
+    open('new', 'editor-name');
+  }
+
+  function backToList(id = selectedId) {
+    if (id) setRootSelection(id);
+    const opener = directoryOpener.current;
+    open('', ...(id ? [opener?.id === id ? opener.focus : 'row:' + id, 'row:' + id] : ['new']));
+  }
+
+  async function retry() {
+    if (retrying.current || list.isFetching) return;
+    retrying.current = true;
+    try { await list.refetch(); } finally { retrying.current = false; }
+  }
+
+  let body;
+  if (editing) {
+    body = <>
+      <PanelHeader title="Профиль" onBack={() => backToList()} />
+      <ProfileEditor key={selectedId ?? 'new'} profile={selected}
+        onCancel={() => {
+          if (selectedId) open(selectedId, editorOpener.current, 'header-edit');
+          else open(newReturn.current, 'new');
+        }}
+        onSaved={async id => {
+          await list.refetch();
+          if (previous.current.subPath === subPath) open(id, 'heading');
+        }}
+        onDiscardFailed={list.refetch}
+        onDiscarded={async id => {
+          const index = ordered.findIndex(profile => profile.id === id);
+          const next = ordered[index + 1] ?? ordered[index - 1];
+          await list.refetch();
+          if (previous.current.subPath !== subPath) return;
+          setRootSelection(next?.id);
+          open('', next ? 'row:' + next.id : 'new');
+        }} />
+    </>;
+  } else if (selected) {
+    body = <>
+      <PanelHeader title={selected.threadId ? selected.name : 'Первый чат'} profile={selected} status={statusOf(selected)}
+        onBack={() => backToList()} onEdit={() => editProfile(selected.id, 'header-edit')} />
+      {selected.threadId ? (
+        <ThreadChat key={selected.threadId} threadId={selected.threadId} variant="full" className="min-h-0 flex-1" />
+      ) : (
+        <FirstChat key={selected.id} profile={selected} onStarted={async threadId => {
+          await list.refetch();
+          // The successful start supplies the link even if the follow-up list read fails.
+          setStartedThreads(current => new Map(current).set(selected.id, threadId));
+        }} />
+      )}
+    </>;
+  } else {
+    const state = loading ? 'loading' : !list.data ? 'error' : rootRoute ? 'empty' : 'missing';
+    body = <>
+      <PanelHeader title="Помощники" onBack={!rootRoute ? () => backToList() : undefined} />
+      <ReadScreen state={state} error={list.error?.message} fetching={list.isFetching}
+        onAction={state === 'error' ? retry : state === 'missing' ? () => backToList() : openNew} />
+    </>;
+  }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border p-3">
-        <select className={control + ' max-w-full'} aria-label="Выбрать помощника" value={selected?.id ?? ''} disabled={!profiles.length || editing} onChange={event => open(event.target.value)}>
-          {!selected && <option value="">Выбрать помощника</option>}
-          {profiles.map(item => <option key={item.id} value={item.id}>{item.name}{item.threadId ? '' : ' · Черновик'}</option>)}
-        </select>
-        {selected && !editing && <button type="button" className={action} onClick={() => open(selected.id + '/edit')}>Настройки</button>}
-        <button type="button" className={action + ' ml-auto'} disabled={editing} onClick={() => open('new')}>＋ Новый помощник</button>
-      </div>
-      {editing ? (
-        <div className="min-h-0 flex-1 overflow-auto">
-          <ProfileEditor
-            key={selected?.id ?? 'new'}
-            profile={selected}
-            onCancel={() => open(selected?.id)}
-            onSaved={async profileId => { await list.refetch(); open(profileId); }}
-            onDiscarded={async () => { await list.refetch(); open(); }}
-          />
-        </div>
-      ) : selected?.threadId ? (
-        <ThreadChat key={selected.threadId} threadId={selected.threadId} variant="full" className="min-h-0 flex-1" />
-      ) : selected ? (
-        <div className="min-h-0 flex-1 overflow-auto">
-          <FirstChat key={selected.id} profile={selected} onStarted={list.refetch} />
-        </div>
-      ) : (
-        <p className="p-4 text-sm" role="status">
-          {list.isLoading ? 'Загрузка помощников…' : list.error ? 'Не удалось загрузить помощников.' : subPath ? 'Помощник не найден.' : 'Создайте профиль помощника.'}
-        </p>
-      )}
+    <div ref={root} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute}>
+      <AssistantSidebar groups={groups} mobile={mobile} selected={mobile && rootRoute && rootSelection !== selectedId ? undefined : selected}
+        selectionRoute={subPath} statusOf={statusOf} now={now} onOpen={openProfile}
+        onEdit={id => editProfile(id, 'edit:' + id)} onNew={openNew} onRetry={retry}
+        loading={loading} fetching={list.isFetching}
+        empty={!!list.data && profiles.length === 0} error={list.error?.message} />
+      <main className="assistants-main" aria-label="Рабочая область">{body}</main>
+      <PanelTooltip root={root} />
     </div>
   );
 }
 
-export default definePluginApp((app) => {
+export default definePluginApp(app => {
   app.slots.navPanel({ id: 'assistants', path: 'assistants', title: 'Помощники', icon: 'Bot', component: Assistants });
 });
