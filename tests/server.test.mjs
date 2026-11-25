@@ -300,10 +300,10 @@ test('agents.configure injects current profile instructions for owned and import
   await call('list');
   const config = { thread, pluginMetadata: { assistantId } };
   assert.deepEqual(configure(config), {
-    tools: [], skills: [], instructions: 'Твоё имя — "Release \\"Watch\\"".\n\n' + profileInput.instructions,
+    tools: ['bb_assistants_inbox_upsert', 'bb_assistants_propose_thread', 'bb_assistants_memory_suggest'], skills: [], instructions: 'Твоё имя — "Release \\"Watch\\"".\n\n' + profileInput.instructions,
   });
   assert.deepEqual(configure({ thread: imported, pluginMetadata: {} }), {
-    tools: [], skills: [], instructions: 'Твоё имя — "Legacy Watch".',
+    tools: ['bb_assistants_inbox_upsert', 'bb_assistants_propose_thread', 'bb_assistants_memory_suggest'], skills: [], instructions: 'Твоё имя — "Legacy Watch".',
   });
   for (const patch of [{ parentThreadId: thread.id }, { sourceThreadId: thread.id }]) {
     assert.deepEqual(configure({ ...config, thread: { ...thread, ...patch } }), { tools: [], skills: [] });

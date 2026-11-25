@@ -5,7 +5,6 @@ import {
   watchAlert, watchConfig, watchErrorCode, watchView,
 } from '../rpc.ts';
 import { assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
-import { harness } from './server-fixture.mjs';
 
 const save = assistantsRpc.save.input;
 const list = assistantsRpc.list.output;
@@ -147,9 +146,10 @@ const v4Methods = [
   ['memoryDelete', { ...owner, blockId: block.id, expectedRevision: 0 }, { deleted: true }],
   ['sopSave', { ...owner, text: '', expectedRevision: 0 }, { instructions: '', revision: 0, updatedAt: null }],
 ];
-test('every v4 method returns its typed UNAVAILABLE failure', async t => {
-  const h = harness(t);
-  for (const [name, input] of v4Methods) assert.equal((await h.call(name, input)).code, 'UNAVAILABLE', name);
+test('v4 reads expose the same tags invalidated by writers', () => {
+  for (const method of ['inboxList', 'inboxGet', 'workGet']) assert.deepEqual(assistantsRpc[method].tags({}), ['inbox']);
+  assert.deepEqual(assistantsRpc.inboxCounts.tags({}), ['inbox-counts']);
+  assert.deepEqual(assistantsRpc.memoryList.tags(owner), ['memory', assistantId]);
 });
 const newMethods = [
   ...v4Methods,
@@ -208,7 +208,7 @@ test('v4 contracts enforce limits, conditional fields, safe source links and str
   reject('workGet', { requestId: uuid, itemId: item.id });
   reject('workGet', {});
   const launch = { ...owner, requestId: uuid, request: composerRequest };
-  for (const patch of [{ originPluginId: 'x' }, { pluginMetadata: {} }, { parentThreadId: id },
+  for (const patch of [{ sessionOptions: { inherited: null } }, { originPluginId: 'x' }, { pluginMetadata: {} }, { parentThreadId: id },
     { environment: { type: 'host' } }, { input: [{ type: 'localImage' }] }])
     reject('workStart', { ...launch, request: { ...composerRequest, ...patch } });
   for (const url of ['https://github.com/another/repo/pull/42', 'https://github.com/get-bb/bb/settings',

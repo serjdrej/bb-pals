@@ -216,13 +216,17 @@ const entityId = z.string().min(1).max(128);
 const owner = { assistantId: profileId.max(128) };
 const cursor = z.string().min(1).max(2048);
 const inboxStatus = z.enum(['open', 'snoozed', 'resolved']);
-const sourceRef = z.discriminatedUnion('kind', [
+export const sourceRef = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('chat') }),
   z.strictObject({ kind: z.literal('github'), repo: githubRepo, url: z.string().max(2048) })
     .refine(({ repo, url }) => {
-      const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull\/[1-9]\d*(?:#(?:discussion_r|issuecomment-|pullrequestreview-)\d+)?|releases\/tag\/[\w./%-]+)$/.exec(url);
-      return match?.[1].toLowerCase() === repo.toLowerCase() && !/[\s\\\p{Cc}]/u.test(url)
-        && !/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(url);
+      const match = /^https:\/\/github\.com(?::443)?\/([^/]+\/[^/]+)\/(?:pull\/[1-9]\d*(?:#(?:discussion_r|issuecomment-|pullrequestreview-)\d+)?|releases\/tag\/([\w./%+-]+))$/.exec(url);
+      if (!match || match[1].toLowerCase() !== repo.toLowerCase() || /[\s\\\p{Cc}]/u.test(url)) return false;
+      if (!match[2]) return true;
+      try {
+        const tag = decodeURIComponent(match[2]);
+        return !/[\\?#%\p{Cc}]/u.test(tag) && tag.split('/').every(part => part && part !== '.' && part !== '..');
+      } catch { return false; }
     }),
 ]);
 const inboxItem = z.strictObject({
@@ -232,6 +236,7 @@ const inboxItem = z.strictObject({
   status: inboxStatus, snoozedUntil: ms.nullable(), workThreadId: entityId.nullable(),
   createdAt: ms, updatedAt: ms, lastSeenAt: ms, revision,
 }).refine(item => (item.status === 'snoozed') === (item.snoozedUntil !== null));
+export type InboxItem = z.infer<typeof inboxItem>;
 const memoryFields = {
   ...owner, key: z.string().trim().min(1).max(64), title: z.string().trim().min(1).max(80),
   body: z.string().min(1).max(1000), pinned: z.boolean(), active: z.boolean(),
@@ -239,6 +244,7 @@ const memoryFields = {
 const memoryBlock = z.strictObject({
   ...memoryFields, id: entityId, source: z.enum(['user', 'assistant']), createdAt: ms, updatedAt: ms, revision,
 });
+export type MemoryBlock = z.infer<typeof memoryBlock>;
 const branch = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('existing'), name: z.string().min(1).max(1024) }),
   z.strictObject({ kind: z.literal('new'), baseBranch: z.string().min(1).max(1024) }),
@@ -255,10 +261,10 @@ const environment = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('project-default') }),
   z.strictObject({ type: z.literal('reuse'), environmentId: entityId }),
   z.strictObject({ type: z.literal('host'), hostId: entityId.optional(), workspace }),
-  z.strictObject({ type: z.literal('provider'), environmentProviderId: entityId, inputs: z.json().optional(),
+  z.strictObject({ type: z.literal('provider'), environmentProviderId: entityId, inputs: z.json().default(null),
     machine: z.discriminatedUnion('type', [
       z.strictObject({ type: z.literal('existing'), hostId: entityId }),
-      z.strictObject({ type: z.literal('new'), machineProviderId: entityId, inputs: z.json().optional() }),
+      z.strictObject({ type: z.literal('new'), machineProviderId: entityId, inputs: z.json().default(null) }),
     ]).optional(),
   }),
 ]);
@@ -280,7 +286,7 @@ const mention = z.strictObject({
   ]),
 });
 const promptInput = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('text'), text: z.string().max(2 ** 20), mentions: z.array(mention).optional(), visibility }),
+  z.strictObject({ type: z.literal('text'), text: z.string().max(2 ** 20), mentions: z.array(mention).default([]), visibility }),
   z.strictObject({ type: z.literal('image'), url: z.string().min(1).max(8 * 2 ** 20), visibility }),
   z.strictObject({ type: z.literal('localImage'), ...attachment }),
   z.strictObject({ type: z.literal('localFile'), ...attachment, mimeType: entityId.optional(),
@@ -290,7 +296,7 @@ const inputSource = z.enum(['explicit', 'client-preference']).optional();
 const workRequest = z.strictObject({
   projectId, providerId: entityId, model: z.string().min(1).max(500), reasoningLevel: z.string().max(128),
   permissionMode: z.enum(['auto', 'accept-edits', 'full']), serviceTier: z.string().max(128).optional(),
-  sessionOptions: z.record(entityId, z.union([z.string().max(8192), z.boolean(), z.null()])).optional(),
+  sessionOptions: z.record(entityId, z.union([z.string().max(8192), z.boolean()])).optional(),
   executionInputSources: z.strictObject({ providerId: inputSource, model: inputSource, reasoningLevel: inputSource,
     serviceTier: inputSource, permissionMode: inputSource }),
   environment, input: z.array(promptInput).min(1), sendAt: ms.optional(),
@@ -323,11 +329,13 @@ export const assistantsRpc = defineRpcContract({
     output: z.object({ threadId: z.string() }),
   },
   inboxList: {
+    tags: () => ['inbox'],
     input: z.strictObject({ assistantId: owner.assistantId.optional(), status: inboxStatus, cursor: cursor.optional(), limit: positiveInt.max(100).default(30) }),
     output: resultSchema(z.strictObject({ items: z.array(inboxItem).max(100), nextCursor: cursor.nullable(), ...wake })),
   },
-  inboxGet: { input: z.strictObject(itemId), output: resultSchema(inboxItem) },
+  inboxGet: { tags: () => ['inbox'], input: z.strictObject(itemId), output: resultSchema(inboxItem) },
   inboxCounts: {
+    tags: () => ['inbox-counts'],
     input: z.strictObject({ assistantIds: z.array(owner.assistantId).max(100).optional() }),
     output: resultSchema(z.strictObject({ ...counts, byAssistant: z.record(owner.assistantId, z.strictObject(counts)), ...wake })),
   },
@@ -352,10 +360,12 @@ export const assistantsRpc = defineRpcContract({
     output: resultSchema(z.strictObject({ threadId: entityId, reused: z.boolean(), canSpawnChild: z.boolean(), visibility: z.enum(['hidden', 'visible']) })),
   },
   workGet: {
+    tags: () => ['inbox'],
     input: z.union([z.strictObject({ requestId: uuid }), z.strictObject(itemId)]),
     output: resultSchema(workState),
   },
   memoryList: {
+    tags: ({ assistantId }) => ['memory', assistantId],
     input: z.strictObject(owner),
     output: resultSchema(z.strictObject({ blocks: z.array(memoryBlock).max(32), maxBlocks: revision, usedPromptChars: revision,
       includedIds: z.array(entityId).max(32), omittedActiveCount: revision })),
@@ -433,3 +443,5 @@ export const assistantsRpc = defineRpcContract({
     output: resultSchema(z.strictObject({ ...idInput, archived: z.boolean(), affectedThreadIds: z.array(z.string()) })),
   },
 });
+
+export type RpcInput<K extends keyof typeof assistantsRpc> = z.output<(typeof assistantsRpc)[K]["input"]>;

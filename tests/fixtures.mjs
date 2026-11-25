@@ -14,7 +14,7 @@ export const composerRequest = {
   reasoningLevel: 'provider-specific:extra-deep',
   permissionMode: 'auto',
   serviceTier: 'fast',
-  sessionOptions: { approval: 'on-demand', summaries: false, inherited: null },
+  sessionOptions: { approval: 'on-demand', summaries: false },
   executionInputSources: { reasoningLevel: 'explicit' },
   environment: { type: 'host', hostId: 'host_test', workspace: { type: 'unmanaged', path: null } },
   input: [

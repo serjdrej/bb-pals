@@ -40,7 +40,7 @@ export function makeThread(id, patch = {}) {
   return {
     id, title: null, titleFallback: null, visibility: 'hidden', originPluginId: pluginId,
     projectId: 'proj_test', createdAt: 100, updatedAt: 200, archivedAt: null, deletedAt: null,
-    parentThreadId: null, sourceThreadId: null, ...patch,
+    parentThreadId: null, sourceThreadId: null, lifecycleOwnerThreadId: null, canSpawnChild: true, ...patch,
   };
 }
 
@@ -73,7 +73,14 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   let contract;
   let configure;
   let onSettingsChange;
+  const tools = new Map();
+  let spawned = 0;
   const threads = {
+    get: t.mock.fn(async ({ threadId }) => {
+      const row = rows.find(t => t.id === threadId);
+      if (!row) throw Object.assign(Error('missing'), { status: 404 });
+      return row;
+    }),
     list: t.mock.fn(async ({ archived = false, originPluginId, threadIds, includeHidden, offset = 0, limit = 200 }) => rows
       .filter(row => row.deletedAt === null && (row.archivedAt !== null) === archived
         && (includeHidden || row.visibility !== 'hidden')
@@ -84,8 +91,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       assert.ok(threadIds.length > 0 && threadIds.length <= 200);
       return { threads: threadIds.filter(id => metadata.has(id)).map(threadId => ({ threadId, metadata: metadata.get(threadId) })) };
     }),
-    spawn: t.mock.fn(async ({ title, visibility, pluginMetadata }) => {
-      const thread = makeThread('thr_spawned', { title, visibility });
+    spawn: t.mock.fn(async ({ title, visibility, pluginMetadata, projectId }) => {
+      const thread = makeThread(++spawned === 1 ? 'thr_spawned' : 'thr_spawned_' + spawned, { title, visibility, projectId });
       rows.push(thread);
       metadata.set(thread.id, pluginMetadata);
       return thread;
@@ -116,16 +123,20 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     },
     sdk: { threads, ...sdk },
     onDispose: hook => t.after(hook),
-    agents: { configure: callback => { configure = callback; } },
+    agents: { registerTool(tool) { assert.ok(!tools.has(tool.name)); tools.set(tool.name, tool); }, configure: callback => { configure = callback; } },
     rpc: {
       register(schema, methods) { contract = schema; handlers = methods; },
       experimental_invalidate: invalidate,
     },
   };
-  const reload = () => service ? registerAssistants(bb, service) : plugin(bb);
+  const reload = () => { tools.clear(); return service ? registerAssistants(bb, service) : plugin(bb); };
   reload();
   return {
-    db, threads, invalidate, warn, kv,
+    db, threads, invalidate, warn, kv, tools,
+    invoke(name, params, ctx) {
+      const tool = tools.get(name);
+      return tool.execute(tool.parameters.parse(params), ctx);
+    },
     reload,
     async call(method, input = {}) {
       const result = await handlers[method](contract[method].input.parse(input));

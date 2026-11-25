@@ -1,0 +1,182 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import { WatchFault } from './automations-adapter.ts';
+import { panelPath, type Database, type StoredProfile, type Transaction } from './assistant-storage.ts';
+import { readInboxItem } from './inbox-service.ts';
+import { preferences, type InboxItem, type RpcInput } from './rpc.ts';
+import { classifyThreadRole } from './thread-roles.ts';
+
+type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>;
+type Launch = {
+  request_id: string; assistant_id: string; inbox_item_id: string | null; kind: 'work-thread' | 'launched-thread';
+  project_id: string; request_hash: string; state: 'reserved' | 'submitting' | 'linked' | 'failed'; thread_id: string | null;
+};
+function requestHash(input: RpcInput<'workStart'>['request']) {
+  const json = JSON.stringify(input, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+  return createHash('sha256').update(json).digest('hex');
+}
+
+export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Transaction,
+  profile: (id: string) => StoredProfile, checkAvailable: (id: string) => Promise<void>) {
+  const running = new Set<string>();
+  const byRequest = (id: string) => db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=?').get(id) as Launch | undefined;
+  const byItem = (id: string) => db.prepare(`SELECT * FROM assistant_work_launches WHERE inbox_item_id=?
+    ORDER BY (state='failed'), created_at DESC LIMIT 1`).get(id) as Launch | undefined;
+  function ownedItem(owner: string, id?: string) {
+    const item = id ? readInboxItem(db, id) : undefined;
+    if (item && item.assistantId !== owner) throw new WatchFault('FORBIDDEN');
+    return item;
+  }
+  function description(row: StoredProfile, item?: InboxItem) {
+    const title = item?.title ?? row.name;
+    const source = item?.sourceRef.kind === 'github' ? item.sourceRef.url : panelPath(bb.pluginId, row.id);
+    const lines = ['Цель: ' + (item?.kind === 'launch_proposal' ? item.evidence : title)];
+    if (item?.kind === 'event') lines.push('Факты: ' + item.evidence);
+    lines.push('Источник: ' + source, 'Ожидаемый результат: ' + (item?.recommendation || 'Уточните при отправке.'));
+    if (item) lines.push('Карточка: ' + panelPath(bb.pluginId, 'inbox/item/' + encodeURIComponent(item.id)));
+    return { initialPrompt: lines.join('\n\n'), title, preferences: preferences.parse(JSON.parse(row.preferences_json)) };
+  }
+  function link(launch: Launch, threadId: string) {
+    transaction(() => {
+      const current = byRequest(launch.request_id);
+      if (current?.thread_id === threadId) return;
+      if (current?.state !== 'submitting') throw new WatchFault('CONFLICT');
+      const now = Date.now();
+      db.prepare(`UPDATE assistant_work_launches SET state='linked', thread_id=?, updated_at=? WHERE request_id=?`)
+        .run(threadId, now, launch.request_id);
+      if (launch.inbox_item_id) {
+        const updated = db.prepare(`UPDATE assistant_inbox_items SET work_thread_id=?, updated_at=?, revision=revision+1,
+          status=CASE WHEN kind='launch_proposal' THEN 'resolved' ELSE status END,
+          snoozed_until=CASE WHEN kind='launch_proposal' THEN NULL ELSE snoozed_until END
+          WHERE id=? AND assistant_id=? AND work_thread_id IS NULL`).run(threadId, now, launch.inbox_item_id, launch.assistant_id);
+        if (!updated.changes) throw new WatchFault('CONFLICT');
+      }
+    });
+    bb.rpc.experimental_invalidate(['inbox','inbox-counts']);
+  }
+  async function reconcile(launch: Launch) {
+    const matches = new Set<string>();
+    for (const archived of [false, true]) {
+      for (let offset = 0; ; offset += 200) {
+        const page = await bb.sdk.threads.list({ archived, includeHidden: true, originPluginId: bb.pluginId, limit: 200, offset });
+        if (!page.length) break;
+        const { threads } = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map(t => t.id) });
+        const metadata = new Map(threads.map(entry => [entry.threadId, entry.metadata]));
+        for (const thread of page) {
+          const meta = metadata.get(thread.id);
+          if (!meta || thread.originPluginId !== bb.pluginId || thread.projectId !== launch.project_id ||
+            thread.parentThreadId || thread.sourceThreadId || thread.lifecycleOwnerThreadId || thread.deletedAt != null ||
+            meta.kind !== launch.kind || meta.requestId !== launch.request_id || meta.sourceAssistantId !== launch.assistant_id ||
+            meta.inboxItemId !== (launch.inbox_item_id ?? undefined)) continue;
+          const role = classifyThreadRole({ thread, pluginMetadata: meta, pluginOrigin: true, knownWork: false });
+          if (role.role === 'work') matches.add(thread.id);
+        }
+        if (page.length < 200) break;
+      }
+    }
+    if (matches.size !== 1) return;
+    const [id] = matches;
+    link(launch, id);
+    return id;
+  }
+  const started = (thread: Thread, reused: boolean) => ({
+    threadId: thread.id, reused, canSpawnChild: thread.canSpawnChild, visibility: thread.visibility,
+  });
+  async function reuse(threadId: string) {
+    try { return started(await bb.sdk.threads.get({ threadId }), true); }
+    catch { throw new WatchFault('UNAVAILABLE', 'Не удалось прочитать связанный тред.'); }
+  }
+  function lookup(input: RpcInput<'workStart'>, hash: string) {
+    const item = ownedItem(input.assistantId, input.itemId);
+    const exact = byRequest(input.requestId);
+    if (exact && (exact.assistant_id !== input.assistantId || exact.inbox_item_id !== (input.itemId ?? null)
+      || exact.request_hash !== hash)) throw new WatchFault('CONFLICT');
+    const previous = (item && byItem(item.id)) ?? exact;
+    return { item, previous, threadId: item?.workThreadId ?? previous?.thread_id };
+  }
+  async function linkedState(threadId: string) {
+    const base = { state: 'linked' as const, threadId };
+    try {
+      const thread = await bb.sdk.threads.get({ threadId });
+      const availability = thread.deletedAt != null ? 'deleted' : thread.archivedAt != null ? 'archived' : 'active';
+      return { ...base, availability, canSpawnChild: thread.canSpawnChild } as const;
+    } catch (error) {
+      const missing = (error as { status?: number })?.status === 404;
+      return { ...base, availability: missing ? 'deleted' as const : 'unavailable' as const };
+    }
+  }
+  return {
+    async prepare({ assistantId, itemId }: RpcInput<'workPrepare'>) {
+      let item = ownedItem(assistantId, itemId);
+      if (!item?.workThreadId) {
+        await checkAvailable(assistantId);
+        item = ownedItem(assistantId, itemId);
+      }
+      return { requestId: randomUUID(), ...description(profile(assistantId), item),
+        ...(item ? { itemRevision: item.revision } : {}), ...(item?.workThreadId ? { existingThreadId: item.workThreadId } : {}) };
+    },
+    async start(input: RpcInput<'workStart'>) {
+      const hash = requestHash(input.request);
+      const first = lookup(input, hash);
+      if (first.threadId) return reuse(first.threadId);
+      await checkAvailable(input.assistantId);
+      const reservation = transaction(() => {
+        const { item, previous, threadId } = lookup(input, hash);
+        if (threadId) return { threadId } as const;
+        if (previous?.state === 'submitting')
+          throw new WatchFault(running.has(previous.request_id) ? 'BUSY' : 'LAUNCH_UNCERTAIN');
+        if (item && item.revision !== input.expectedItemRevision) throw new WatchFault('CONFLICT');
+        if (previous?.state === 'reserved' && previous.request_id !== input.requestId) {
+          // Nothing has left SQLite. A fresh composer can replace a stranded reservation.
+          db.prepare("UPDATE assistant_work_launches SET state='failed', updated_at=? WHERE request_id=?")
+            .run(Date.now(), previous.request_id);
+        }
+        const now = Date.now(), title = item?.title ?? profile(input.assistantId).name;
+        db.prepare(`INSERT INTO assistant_work_launches (request_id,assistant_id,inbox_item_id,kind,project_id,
+          request_hash,state,created_at,updated_at) VALUES (?,?,?,?,?,?,'reserved',?,?)
+          ON CONFLICT(request_id) DO UPDATE SET state='reserved',updated_at=excluded.updated_at
+          WHERE state IN ('reserved','failed')`).run(input.requestId, input.assistantId, item?.id ?? null,
+          item?.kind === 'event' ? 'work-thread' : 'launched-thread', input.request.projectId, hash, now, now);
+        return { launch: byRequest(input.requestId)!, title } as const;
+      });
+      if (reservation.threadId !== undefined) return reuse(reservation.threadId);
+      const { launch, title } = reservation;
+      const submitted = db.prepare(`UPDATE assistant_work_launches SET state='submitting',updated_at=?
+        WHERE request_id=? AND state='reserved'`).run(Date.now(), launch.request_id);
+      if (!submitted.changes) throw new WatchFault('CONFLICT');
+      running.add(launch.request_id);
+      let spawned: Thread | undefined;
+      try {
+        spawned = await bb.sdk.threads.spawn({ ...input.request, title, visibility: 'visible',
+          pluginMetadata: { kind: launch.kind, sourceAssistantId: launch.assistant_id, requestId: launch.request_id,
+            ...(launch.inbox_item_id ? { inboxItemId: launch.inbox_item_id } : {}) } });
+        link(launch, spawned.id);
+        return started(spawned, false);
+      } catch (error) {
+        const rejection = error as { status?: number; code?: string } | null;
+        if (!spawned && rejection?.code === 'invalid_input' && (rejection.status === 400 || rejection.status === 422)) {
+          db.prepare(`UPDATE assistant_work_launches SET state='failed', updated_at=?
+            WHERE request_id=? AND state='submitting'`).run(Date.now(), launch.request_id);
+          throw new WatchFault('INVALID_CONFIG', 'BB отклонил параметры запуска.');
+        }
+        // A committed submitting record survives a lost ACK or process exit. Only reconciliation may link it.
+        throw new WatchFault('LAUNCH_UNCERTAIN');
+      } finally { running.delete(launch.request_id); }
+    },
+    async get(input: RpcInput<'workGet'>) {
+      const item = 'itemId' in input ? readInboxItem(db, input.itemId) : undefined;
+      const launch = 'requestId' in input ? byRequest(input.requestId) : byItem(input.itemId);
+      const id = launch?.thread_id ?? item?.workThreadId;
+      if (id) return linkedState(id);
+      if (!launch || launch.state === 'reserved') return { state: 'ready' as const };
+      if (launch.state === 'failed') return { state: 'failed' as const };
+      if (running.has(launch.request_id)) return { state: 'submitting' as const };
+      let found;
+      try { found = await reconcile(launch); }
+      catch { throw new WatchFault('UNAVAILABLE', 'Не удалось сверить журнал с тредами BB.'); }
+      if (found) return linkedState(found);
+      return { state: 'uncertain' as const };
+    },
+  };
+}

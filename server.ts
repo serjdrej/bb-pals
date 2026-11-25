@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import type { StoredProfile } from './assistant-storage.ts';
+import { registerAssistantTools, toolNames } from './assistant-tools.ts';
+import { inboxService } from './inbox-service.ts';
+import { memoryService } from './memory-service.ts';
+import { workLaunchService } from './work-launch-service.ts';
 import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { assistantAvatar, assistantsRpc, preferences, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
@@ -11,15 +16,7 @@ async function result<T>(action: () => Promise<T> | T): Promise<Result<T>> {
   try { return { ok: true, data: await action() }; } catch (error) { return failure(error); }
 }
 
-interface ProfileRow {
-  id: string;
-  name: string;
-  instructions: string;
-  instructions_revision: number;
-  instructions_updated_at: number | null;
-  root_thread_id: string | null;
-  root_start_nonce: string | null;
-  preferences_json: string;
+interface ProfileRow extends StoredProfile {
   avatar_json: string | null;
   watch_revision: number;
   watch_project_id: string | null;
@@ -426,26 +423,44 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     }
   }
 
+  const invalidate = (tags: string[]) => bb.rpc.experimental_invalidate(tags);
+  const inbox = inboxService(db, transaction, invalidate);
+  const memory = memoryService(db, transaction, profile, invalidate);
+  const work = workLaunchService(bb, db, transaction, profile, async id => {
+    const { threads, conflicts } = await scan();
+    const row = profile(id);
+    if (conflicts.has(id) || row.root_start_nonce) throw new WatchFault('CONFLICT');
+    const thread = threads.get(id);
+    if (row.root_thread_id && !thread) throw new WatchFault('UNAVAILABLE', 'Исходный чат недоступен.');
+    if (thread?.archivedAt != null) throw new WatchFault('FORBIDDEN', 'Помощник в архиве.');
+  });
+  registerAssistantTools(bb, db, transaction, roleOf, memory);
+
   bb.agents.configure(({ thread, pluginMetadata, origin }) => {
     try {
       const role = roleOf(thread, pluginMetadata, origin?.pluginId === bb.pluginId);
       if (role.role !== 'root' && role.role !== 'pending') return { tools: [], skills: [] };
       if (role.role === 'pending' && (disputedRoots.has(role.assistantId) || !bindRoot.run(thread.id, role.assistantId, role.nonce).changes))
         return { tools: [], skills: [] };
-      const row = profile(role.assistantId);
-      const instructions = ['Твоё имя — ' + JSON.stringify(row.name) + '.', row.instructions].filter(Boolean).join('\n\n');
-      return { tools: [], skills: [], instructions };
+      return { tools: [...toolNames], skills: [], instructions: memory.instructions(role.assistantId) };
     } catch (error) {
       bb.log.warn(`Не удалось определить профиль треда ${thread.id}: ${String(error)}`);
       return { tools: [], skills: [] };
     }
   });
 
-  const unavailable = (): Result<never> => ({ ok: false, code: 'UNAVAILABLE', retryable: false, message: 'Метод пока недоступен.' });
   bb.rpc.register(assistantsRpc, {
-    inboxList: unavailable, inboxGet: unavailable, inboxCounts: unavailable, inboxSetState: unavailable,
-    workPrepare: unavailable, workStart: unavailable, workGet: unavailable,
-    memoryList: unavailable, memoryPut: unavailable, memoryDelete: unavailable, sopSave: unavailable,
+    inboxList: input => result(() => inbox.list(input)),
+    inboxGet: input => result(() => inbox.get(input)),
+    inboxCounts: input => result(() => inbox.counts(input)),
+    inboxSetState: input => result(() => inbox.setState(input)),
+    workPrepare: input => result(() => work.prepare(input)),
+    workStart: input => result(() => work.start(input)),
+    workGet: input => result(() => work.get(input)),
+    memoryList: input => result(() => memory.list(input)),
+    memoryPut: input => result(() => memory.put(input)),
+    memoryDelete: input => result(() => memory.remove(input)),
+    sopSave: input => result(() => memory.saveSop(input)),
     async list() {
       const threads = await linkedThreads();
       return (readProfiles.all() as ProfileRow[]).map(row => {
@@ -497,7 +512,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
           operations.delete(id);
         }
       }
-      refresh();
+      invalidate(previous && (previous.name !== name || previous.instructions !== instructions)
+        ? ['assistants', 'memory', id] : ['assistants']);
       return { id };
     },
     async discardDraft({ id }) {
@@ -509,9 +525,11 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
           const row = readProfile.get(id) as ProfileRow | undefined;
           if (conflicts.has(id)) throw new WatchFault('CONFLICT');
           if (id.startsWith('thr_') || row?.root_thread_id || row?.root_start_nonce) throw new Error('У помощника есть чат.');
+          if (db.prepare("SELECT 1 FROM assistant_work_launches WHERE assistant_id=? AND state='submitting' LIMIT 1").get(id))
+            throw new WatchFault('LAUNCH_UNCERTAIN');
           return deleteProfile.run(id).changes > 0;
         });
-        refresh();
+        invalidate(['assistants', 'inbox', 'inbox-counts', 'memory', id]);
         return { discarded };
       } finally {
         operations.delete(id);
