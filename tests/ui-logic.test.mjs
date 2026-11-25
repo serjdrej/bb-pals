@@ -5,7 +5,7 @@ import {
   assistantRoute, automationUrl, awaitingRunHistory, fullTime, groupProfiles, inboxBadge, inboxPath, profilePresets, profileStatus,
   relativeTime, resolveProfile, runDuration, runOutcome, snoozeOptions, watchBadge, watchRuns, watchSchedule, watchTime, workThreadStatus,
 } from '../ui-logic.ts';
-import { profileInput } from './fixtures.mjs';
+import { assistantId, profileInput } from './fixtures.mjs';
 
 test('lens finishes match the linear sRGB reference colors', () => {
   for (const [color, base, hi, shade] of [
@@ -113,15 +113,15 @@ test('the panel parses routes and decodes the ID once', () => {
     ['', { kind: 'root' }],
     ['new', { kind: 'new' }],
     ['thr_%77atch12/edit', { kind: 'profile', id: 'thr_watch12', view: 'edit' }],
-    ['asst_test', { kind: 'profile', id: 'asst_test', view: 'chat' }],
-    ['asst_test/watch', { kind: 'profile', id: 'asst_test', view: 'watch' }],
-    ['asst_test/memory', { kind: 'profile', id: 'asst_test', view: 'memory' }],
-    ['asst_test/work', { kind: 'profile', id: 'asst_test', view: 'work' }],
-    ['thr_%2577atch12/watch', { kind: 'profile', id: 'thr_%77atch12', view: 'watch' }],
+    [assistantId, { kind: 'profile', id: assistantId, view: 'chat' }],
+    [assistantId + '/watch', { kind: 'profile', id: assistantId, view: 'watch' }],
+    [assistantId + '/memory', { kind: 'profile', id: assistantId, view: 'memory' }],
+    [assistantId + '/work', { kind: 'profile', id: assistantId, view: 'work' }],
+    ['thr_%2577atch12/watch', { kind: 'missing' }],
     ['inbox/item/item_1', { kind: 'item', itemId: 'item_1' }],
     ['%69nbox/it%65m/item_%D1%8F/wo%72k', { kind: 'item-work', itemId: 'item_я' }],
     ['inbox/item/%252F', { kind: 'item', itemId: '%2F' }],
-    ...['/watch', 'thr_%E0/watch', 'thr_test/watch/extra', 'thr_test/other', 'thr_test/chat', 'thr_test/',
+    ...['arbitrary', 'asst_bad/memory', 'bad/inbox', '/watch', 'thr_%E0/watch', 'thr_test/watch/extra', 'thr_test/other', 'thr_test/chat', 'thr_test/',
       'new/edit', 'inbox/other', 'inbox/open', 'inbox/item', 'inbox/item/', 'inbox/item/id/work/extra',
       'inbox/item/id/edit', 'thr_test/inbox/resolved/extra', 'thr_test/inbox/%FF', 'thr_test/inbox/open',
       'thr_test/inbox//resolved', 'thr_test/%2F', 'thr_%2ftest/memory', 'inbox/item/a%2Fb/work',
@@ -174,6 +174,7 @@ test('work status distinguishes an unlisted thread from its live and confirmed l
 
 test('the BB navigation badge is absent on first error and zero and flags urgent inbox items', () => {
   assert.equal(inboxBadge(), null);
+  assert.equal(inboxBadge({ open: 12, urgent: 1 }, true), null);
   assert.equal(inboxBadge({ open: 0, urgent: 0 }), null);
   assert.deepEqual(inboxBadge({ open: 12, urgent: 0 }), { count: 12, tone: 'neutral', label: 'Требуют внимания: 12' });
   assert.deepEqual(inboxBadge({ open: 104, urgent: 2 }), { count: 104, tone: 'warning', label: 'Требуют внимания: 104' });

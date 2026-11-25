@@ -1,6 +1,8 @@
 import type { ExperimentalBadge, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import type { AssistantAvatar, AssistantProfile, InboxItem, RunView, WatchTarget, WatchTrigger, WatchView } from './rpc.ts';
 
+import { profileId } from './rpc.ts';
+
 export const profileGroups = [
   ['active', 'Активные'],
   ['draft', 'Черновики'],
@@ -115,6 +117,7 @@ export function assistantRoute(subPath: string) {
     if (segments.length === 3) return { kind: 'item', itemId: suffix } as const;
     return segments.length === 4 && action === 'work' ? { kind: 'item-work', itemId: suffix } as const : missing;
   }
+  if (!profileId.safeParse(id).success) return missing;
   if (view === 'inbox') return segments.length <= 3 ? inboxRoute(suffix, id) : missing;
   if (segments.length === 1) return { kind: 'profile', id, view: 'chat' } as const;
   if (segments.length === 2 && (view === 'watch' || view === 'edit' || view === 'memory' || view === 'work')) {
@@ -142,8 +145,8 @@ export function snoozeOptions(now: number) {
   ].map(option => ({ ...option, localTime: fullTime(option.until) }));
 }
 
-export function inboxBadge(counts?: { open: number; urgent: number }): ExperimentalBadge | null {
-  if (!counts?.open) return null;
+export function inboxBadge(counts?: { open: number; urgent: number }, readFailed = false): ExperimentalBadge | null {
+  if (readFailed || !counts?.open) return null;
   return { count: counts.open, tone: counts.urgent ? 'warning' : 'neutral', label: `Требуют внимания: ${counts.open}` };
 }
 

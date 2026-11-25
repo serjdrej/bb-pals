@@ -4,7 +4,7 @@ import type { StoredProfile } from './assistant-storage.ts';
 import { registerAssistantTools, toolNames } from './assistant-tools.ts';
 import { inboxService } from './inbox-service.ts';
 import { memoryService } from './memory-service.ts';
-import { workLaunchService } from './work-launch-service.ts';
+import { spawnInputRejected, workLaunchService } from './work-launch-service.ts';
 import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { assistantAvatar, assistantsRpc, preferences, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
@@ -123,8 +123,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     VALUES (?, ?, '', ?, ?) ON CONFLICT(id) DO NOTHING
   `);
   const saveProfile = db.prepare(`
-    INSERT INTO assistant_profiles (id, name, instructions, preferences_json, avatar_json, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+    INSERT INTO assistant_profiles (id, name, instructions, preferences_json, avatar_json, created_at, updated_at, instructions_updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
       name = excluded.name, instructions = excluded.instructions, preferences_json = excluded.preferences_json,
       avatar_json = excluded.avatar_json, updated_at = excluded.updated_at,
       instructions_revision = instructions_revision + (instructions <> excluded.instructions),
@@ -538,7 +538,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
           throw new WatchFault('CONFLICT');
         const now = Date.now();
         saveProfile.run(id, name, instructions, JSON.stringify(selected),
-          avatar === undefined ? (row?.avatar_json ?? null) : avatar === null ? null : JSON.stringify(avatar), now, now);
+          avatar === undefined ? (row?.avatar_json ?? null) : avatar === null ? null : JSON.stringify(avatar), now, now, now);
         return row;
       });
       if (previous && previous.name !== name) {
@@ -595,6 +595,11 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
           title: name,
           visibility: 'hidden',
           pluginMetadata,
+        }).catch((error: unknown) => {
+          if (spawnInputRejected(error))
+            db.prepare('UPDATE assistant_profiles SET root_start_nonce=NULL WHERE id=? AND root_thread_id IS NULL AND root_start_nonce=?')
+              .run(id, startNonce);
+          throw error;
         });
         const role = roleOf(thread, pluginMetadata, thread.originPluginId === bb.pluginId);
         if (role.role === 'pending') bindRoot.run(thread.id, id, startNonce);
@@ -736,14 +741,15 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
             }
             const now = Date.now();
             db.prepare(
-              `INSERT INTO assistant_profiles (id, name, instructions, preferences_json, avatar_json, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              `INSERT INTO assistant_profiles (id, name, instructions, preferences_json, avatar_json, created_at, updated_at, instructions_updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             ).run(
               draftId,
               source.name,
               source.instructions,
               source.preferences_json,
               JSON.stringify(copy),
+              now,
               now,
               now,
             );

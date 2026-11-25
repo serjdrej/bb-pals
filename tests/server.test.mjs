@@ -133,7 +133,7 @@ test('save creates a draft, then updates its fields and timestamp', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const { call, db, invalidate } = harness(t);
   assert.deepEqual(await call('save', profileInput), { id: assistantId });
-  assert.deepEqual(await call('list'), [{ ...profileInput, ...initialSop, threadId: null, avatar: null, archived: false, updatedAt: 1000 }]);
+  assert.deepEqual(await call('list'), [{ ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: 1000, threadId: null, avatar: null, archived: false, updatedAt: 1000 }]);
 
   t.mock.timers.setTime(2000);
   const edited = { ...profileInput, name: 'Release Watch', instructions: 'Only stable releases.', avatar };
@@ -248,8 +248,8 @@ test('list imports the configured hidden chat, paginates, and skips children and
   await call('save', { ...profileInput, id: otherId });
   const profiles = new Map((await call('list')).map(row => [row.id, row]));
   assert.equal(profiles.size, 3);
-  assert.deepEqual(profiles.get(assistantId), { ...profileInput, ...initialSop, threadId: active.id, archived: false, avatar: null, updatedAt: 1600 });
-  assert.deepEqual(profiles.get(otherId), { ...profileInput, ...initialSop, id: otherId, threadId: archived.id, archived: true, avatar: null, updatedAt: 1000 });
+  assert.deepEqual(profiles.get(assistantId), { ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: 1000, threadId: active.id, archived: false, avatar: null, updatedAt: 1600 });
+  assert.deepEqual(profiles.get(otherId), { ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: 1000, id: otherId, threadId: archived.id, archived: true, avatar: null, updatedAt: 1000 });
   assert.deepEqual(profiles.get(imported.id), {
     id: imported.id, name: 'Legacy Watch', instructions: '', preferences: profileInput.preferences,
     ...initialSop, threadId: imported.id, archived: true, avatar: null, updatedAt: 200,

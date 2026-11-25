@@ -116,9 +116,9 @@ function useInboxCounts() {
 }
 
 function useAssistantsBadge() {
-  const { data, fresh, refetch } = useInboxCounts();
+  const { data, fresh, error, refetch } = useInboxCounts();
   useInboxWakeup(refetch, fresh);
-  return inboxBadge(data);
+  return inboxBadge(data, error);
 }
 
 function ItemWork({ itemId }: { itemId: string }) {
@@ -215,6 +215,17 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const editing = route.kind === 'new' || (route.kind === 'profile' && route.view === 'edit' && !!selected);
   const view = route.kind === 'profile' ? route.view : 'chat';
   const loading = !list.data && !list.error;
+  // BB opens the panel root from the rail and More. Consume this decision
+  // once so Back and later count changes preserve the user's selected screen.
+  const enteringPanel = useRef(!subPath);
+  useEffect(() => {
+    if (!enteringPanel.current) return;
+    if (subPath || inboxCounts.error || inboxCounts.fresh) {
+      enteringPanel.current = false;
+      if (!subPath && inboxBadge(inboxCounts.fresh, inboxCounts.error))
+        navigate.toPluginPanel('assistants', { subPath: 'inbox' });
+    }
+  }, [subPath, inboxCounts.error, inboxCounts.fresh, navigate]);
   const rootRoute = route.kind === 'root';
   const watchBadgeIds = mobile && !rootRoute ? [] :
     [...groups.active, ...groups.draft, ...(archiveOpen ? groups.archive : [])].map(profile => profile.id).sort();
@@ -320,7 +331,9 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 
   function openInbox(id?: string) {
     if (id) directoryOpener.current = { id, focus: 'inbox:' + id };
-    open(inboxPath('open', id), 'heading');
+    const path = inboxPath('open', id);
+    inboxCursors.current.delete(path);
+    open(path, 'heading');
   }
 
   function openItem(itemId: string) {

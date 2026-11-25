@@ -247,7 +247,7 @@ test('work composer starts independent roots and preserves event decisions and p
   await h.rpc('cloneProfile', { id: assistantId, draftId: copyId });
   const copy = (await h.call('list')).find(p => p.id === copyId);
   assert.deepEqual([copy.instructions, copy.instructionsRevision, copy.instructionsUpdatedAt, copy.threadId],
-    ['PRIVATE SOP',0,null,null]);
+    ['PRIVATE SOP', 0, copy.updatedAt, null]);
   assert.equal((await h.rpc('memoryList', { assistantId: copyId })).blocks.length, 0);
   assert.equal((await h.rpc('inboxList', { assistantId: copyId, status: 'open' })).items.length, 0);
   h.threads.experimental_listCascade = async () => ({ threads: [{ threadId: h.root.id, cascadeThreadIds: [] }] });
@@ -314,6 +314,8 @@ test('lost ACK survives reload, rejects false matches and reconciles an archived
     { lifecycleOwnerThreadId: h.root.id }, { parentThreadId: h.root.id }]) add('thr_' + randomUUID(), patch, meta);
   assert.deepEqual(await h.rpc('workGet', { itemId }), { state: 'uncertain' });
   assert.equal((await h.call('workStart', { ...input, requestId: randomUUID() })).code, 'LAUNCH_UNCERTAIN');
+  h.root.archivedAt = 1;
+  assert.equal((await h.rpc('workPrepare', { ...owner, itemId })).itemRevision, itemRevision);
   for (let i = 0; i < 202; i++) add('thr_filler_' + i, {}, {});
   const real = add('thr_work', {}, meta), duplicate = add('thr_duplicate', {}, meta);
   assert.deepEqual(await h.rpc('workGet', { requestId }), { state: 'uncertain' });

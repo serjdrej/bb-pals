@@ -11,6 +11,11 @@ type Launch = {
   request_id: string; assistant_id: string; inbox_item_id: string | null; kind: 'work-thread' | 'launched-thread';
   project_id: string; request_hash: string; state: 'reserved' | 'submitting' | 'linked' | 'failed'; thread_id: string | null;
 };
+export function spawnInputRejected(error: unknown) {
+  const rejection = error as { status?: number; code?: string } | null;
+  return rejection?.code === 'invalid_input' && (rejection.status === 400 || rejection.status === 422);
+}
+
 function requestHash(input: RpcInput<'workStart'>['request']) {
   const json = JSON.stringify(input, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
@@ -109,7 +114,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
   return {
     async prepare({ assistantId, itemId }: RpcInput<'workPrepare'>) {
       let item = ownedItem(assistantId, itemId);
-      if (!item?.workThreadId) {
+      if (!item?.workThreadId && !(item && byItem(item.id)?.state === 'submitting')) {
         await checkAvailable(assistantId);
         item = ownedItem(assistantId, itemId);
       }
@@ -154,8 +159,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         link(launch, spawned.id);
         return started(spawned, false);
       } catch (error) {
-        const rejection = error as { status?: number; code?: string } | null;
-        if (!spawned && rejection?.code === 'invalid_input' && (rejection.status === 400 || rejection.status === 422)) {
+        if (!spawned && spawnInputRejected(error)) {
           db.prepare(`UPDATE assistant_work_launches SET state='failed', updated_at=?
             WHERE request_id=? AND state='submitting'`).run(Date.now(), launch.request_id);
           throw new WatchFault('INVALID_CONFIG', 'BB отклонил параметры запуска.');

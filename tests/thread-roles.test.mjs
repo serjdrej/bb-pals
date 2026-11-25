@@ -138,6 +138,18 @@ test('first configure consumes the persisted nonce before spawn replies, includi
   assert.equal(h.threads.spawn.mock.callCount(), 1);
 });
 
+test('confirmed rejection releases only the pending first start for a corrected request', async t => {
+  const h = harness(t);
+  await h.call('save', profileInput);
+  const rejected = t.mock.method(h.threads, 'spawn', async () => {
+    throw Object.assign(Error('invalid request'), { status: 422, code: 'invalid_input' });
+  });
+  await assert.rejects(h.call('start', start), { code: 'invalid_input' });
+  rejected.mock.restore();
+  h.reload();
+  assert.ok((await h.call('start', { ...start, request: { ...composerRequest, model: 'corrected' } })).threadId);
+});
+
 test('a pending start recovers its archived root by nonce after reload without a second spawn', async t => {
   const rows = [];
   const metadata = new Map();
