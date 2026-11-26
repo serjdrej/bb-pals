@@ -8,13 +8,14 @@ import type { ThreadRoleInput, ThreadRole } from './thread-roles.ts';
 
 import { rootToolNames } from './work-roles.ts';
 export { toolNames } from './work-roles.ts';
+import type { PushItem } from './push-service.ts';
 type RoleOf = (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['pluginMetadata'], pluginOrigin: boolean) => ThreadRole;
 
 export function registerAssistantTools(bb: BbPluginApi, db: Database, transaction: Transaction, roleOf: RoleOf,
-  memory: ReturnType<typeof memoryService>) {
+  memory: ReturnType<typeof memoryService>, evaluate: (items: PushItem[]) => Promise<void>) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_tool_writes (root TEXT NOT NULL, at INTEGER NOT NULL)');
   const localOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
-  type WriteResult = { data: object; changed: boolean; tags: string[] };
+  type WriteResult = { data: object; changed: boolean; tags: string[]; push?: PushItem };
   async function execute(ctx: PluginAgentToolContext, write: (owner: string, now: number) => WriteResult) {
     try {
       const { threadId, projectId, signal } = ctx;
@@ -42,6 +43,7 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
         return result;
       });
       if (output.changed) bb.rpc.experimental_invalidate(output.tags);
+      if (output.changed && output.push) void evaluate([output.push]);
       return JSON.stringify(output.data);
     } catch (error) {
       const f = ctx.signal.aborted ? new WatchFault('FORBIDDEN', 'Вызов отменён.') : error;
@@ -52,6 +54,7 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     const { item, changed } = writeInboxItem(db, input, now);
     const path = 'inbox/item/' + encodeURIComponent(item.id) + (item.kind === 'launch_proposal' ? '/work' : '');
     return { data: { itemId: item.id, status: item.status, link: panelPath(bb.pluginId, path) },
+      push: item.kind === 'event' && item.importance === 'urgent' ? { itemId: item.id, revision: item.revision } : undefined,
       changed, tags: ['inbox', 'inbox-counts'] };
   }
   bb.agents.registerTool({

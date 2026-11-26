@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { watchStagingSuffix } from '../automation/bb-watch.mjs';
-import plugin, { registerAssistants } from '../server.ts';
-import { profileInput } from './fixtures.mjs';
+import { watchService } from '../watch-service.ts';
+import { registerAssistants } from '../server.ts';
+import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
 const pluginId = 'bb-assistants';
 const v1 = `CREATE TABLE assistant_profiles (
@@ -53,15 +54,16 @@ export function makeThread(id, patch = {}) {
   return {
     id, title: null, titleFallback: null, visibility: 'hidden', originPluginId: pluginId,
     projectId: 'proj_test', createdAt: 100, updatedAt: 200, archivedAt: null, deletedAt: null,
+    status: 'active', environmentId: null, hasPendingInteraction: false, queuedWork: 'none',
+    activity: { activeBackgroundAgentCount: 0, activeBackgroundCommandCount: 0, activeWorkflowCount: 0 },
     parentThreadId: null, sourceThreadId: null, lifecycleOwnerThreadId: null, canSpawnChild: true, ...patch,
   };
 }
 
 export function harness(t, {
-  rows = [], metadata = new Map(), legacy = false, importedId = '', sdk = {}, initV2, initV3, service,
+  rows = [], metadata = new Map(), legacy = false, importedId = '', sdk = {}, initV2, initV3, service, observerOptions, rpcReplies = {},
 } = {}) {
   const db = new DatabaseSync(':memory:', { enableForeignKeyConstraints: false });
-  t.after(() => db.close());
   if (legacy) {
     migrate(db, [v1]);
     db.prepare('INSERT INTO assistant_profiles VALUES (?, ?, ?, ?, ?)')
@@ -92,6 +94,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   const tools = new Map();
   let spawned = 0;
   const threads = {
+    output: t.mock.fn(async () => ({ output: 'Последний ответ' })),
+    interactions: { list: t.mock.fn(async () => []) },
     get: t.mock.fn(async ({ threadId }) => {
       const row = rows.find(t => t.id === threadId);
       if (!row) throw Object.assign(Error('missing'), { status: 404 });
@@ -122,9 +126,30 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   };
   // Minimal BbPluginApi mock. SQLite and RPC validation run against the real implementations.
   const kv = new Map();
+  const events = new Map();
+  const hooks = [];
+  const dispose = () => { for (const hook of hooks.splice(0).reverse()) hook(); events.clear(); };
+  t.after(() => { dispose(); db.close(); });
+  const plugins = {
+    getSettings: t.mock.fn(async () => ({ ok: true, values: { webEnabled: true, mobileEnabled: true, desktopEnabled: true, defaultLevel: 'all' } })),
+    callRpc: t.mock.fn(async args => {
+      const { pluginId, method, input, outputSchema } = args;
+      const reply = rpcReplies[pluginId + '/' + method];
+      if (reply) return outputSchema.parse(await reply(args));
+      if (pluginId === 'push-notifications') {
+        if (method === 'notifications.send') return outputSchema.parse({ ok: true, channels: ['web'] });
+        if (method === 'pushSubscriptions.list') return outputSchema.parse({ subscriptions: [] });
+        if (method === 'threadNotifications.list') return outputSchema.parse({ threads: { [input.threadIds[0]]: { own: 'inherit', ancestorCap: null } } });
+      }
+      if (pluginId === 'provider-retry') return outputSchema.parse(null);
+      if (pluginId === 'bb--github-pr-status') return outputSchema.parse({ [input.keys[0]]: { outcome: 'absent' } });
+      throw Object.assign(Error('missing'), { status: 404 });
+    }),
+  };
   const bb = {
     pluginId,
-    log: { warn },
+    log: { warn, debug: t.mock.fn(), info: t.mock.fn() },
+    events: { on: (name, callback) => events.set(name, callback) },
     settings: { define: () => ({
       get: async () => ({ threadId: importedId }),
       onChange: callback => { onSettingsChange = callback; },
@@ -137,8 +162,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       },
       kv: { get: async key => kv.get(key), set: async (key, value) => { kv.set(key, value); } },
     },
-    sdk: { threads, ...sdk },
-    onDispose: hook => t.after(hook),
+    sdk: { threads, plugins, ...sdk },
+    onDispose: hook => hooks.push(hook),
     agents: { registerTool(tool) { assert.ok(!tools.has(tool.name)); tools.set(tool.name, tool); }, configure: callback => { configure = callback; } },
     cli: { register(registration) { assert.equal(cli, undefined); cli = registration; } },
     rpc: {
@@ -147,13 +172,16 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     },
   };
   const reload = () => {
+    dispose();
     tools.clear();
     cli = undefined;
-    return service ? registerAssistants(bb, service) : plugin(bb);
+    return registerAssistants(bb, service ?? watchService(), observerOptions);
   };
   reload();
   return {
-    db, threads, invalidate, warn, kv, tools,
+    bb, db, threads, plugins, dispose, events,
+    async emit(name, event) { await new Promise(resolve => setImmediate(resolve)); await events.get(name)?.(event); },
+    invalidate, warn, kv, tools,
     cliName: cli.name,
     runCli: (args, ctx = {}) => cli.run(args, ctx),
     invoke(name, params, ctx) {
@@ -168,6 +196,34 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     configure: context => configure({ origin: { pluginId: context.thread.originPluginId }, ...context }),
     importThread(id) { importedId = id; onSettingsChange(); },
   };
+}
+
+export const flush = () => new Promise(resolve => setImmediate(resolve));
+
+export async function workFixture(t, options = {}) {
+  const root = makeThread('thr_assistant');
+  const rows = [root], metadata = new Map([[root.id, { assistantId }]]);
+  const h = harness(t, { legacy: true, rows, metadata, ...options });
+  async function rpc(name, input) {
+    const result = await h.call(name, input);
+    assert.ok(result.ok, JSON.stringify(result));
+    return result.data;
+  }
+  await h.call('list');
+  async function start() {
+    const requestId = randomUUID();
+    const { threadId } = await rpc('workStart', { assistantId, requestId, request: composerRequest });
+    return rows.find(row => row.id === threadId);
+  }
+  const thread = await start();
+  async function invoke(name, params, row = thread, overrides = {}) {
+    const result = await h.invoke(name, params, { threadId: row.id, projectId: row.projectId,
+      signal: new AbortController().signal, ...overrides });
+    return typeof result === 'string' ? JSON.parse(result) : JSON.parse(result.content[0].text);
+  }
+  return { ...h, rpc, thread, root, rows, metadata, start, invokeTool: invoke,
+    report: (params, row = thread) => invoke('bb_assistants_work_report', params, row),
+    launch: () => h.db.prepare('SELECT * FROM assistant_work_launches WHERE thread_id=?').get(thread.id) };
 }
 
 // Node executables named gh/bb run the fixture entries directly on Windows, where execFile

@@ -319,26 +319,31 @@ const workState = z.discriminatedUnion('state', [
     availability: z.enum(['active', 'archived', 'deleted', 'unavailable']), canSpawnChild: z.boolean().optional() }),
 ]);
 const observeState = z.enum(['linked', 'working', 'waiting', 'reported', 'settled_idle', 'failed', 'gone']);
-const prView = z.strictObject({
+export const prView = z.strictObject({
   number: positiveInt, title: z.string().max(300), state: z.enum(['draft', 'open', 'merged', 'closed']),
   url: z.string().max(2048), headRefName: z.string().max(256), checks: z.enum(['passing','failing','pending','no_checks','unknown']),
   review: z.enum(['approved','changes_requested','review_required','review_requested','none']), attention: z.string().max(32),
 });
-const artifactUrl = z.string().max(2048).refine(value => {
+export const unsafeChars = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+export const reportLine = (max: number) => z.string().trim().min(1).max(max)
+  .refine(value => !unsafeChars.test(value) && !/[\r\n]/.test(value));
+export const httpsUrl = z.string().max(2048).refine(value => {
   try {
     const url = new URL(value);
     return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-      url.hostname.includes('.') && !/^[\d.]+$/.test(url.hostname) && !/[\s\\\p{Cc}]/u.test(value);
+      url.hostname.includes('.') && !/^[\d.]+$/.test(url.hostname) && !unsafeChars.test(value) && !/[\s\\\p{Cc}]/u.test(value);
   } catch { return false; }
 });
-const artifactLabel = z.string().min(1).max(120);
+export const ghPull = httpsUrl.refine(value => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(value)
+  && new URL(value).href === value);
+const artifactLabel = reportLine(120);
 export const artifactView = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('url'), label: artifactLabel, url: artifactUrl }),
+  z.strictObject({ kind: z.literal('url'), label: artifactLabel, url: httpsUrl }),
   z.strictObject({ kind: z.literal('pull_request'), label: artifactLabel.optional(),
-    url: artifactUrl.refine(value => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/[1-9]\d*$/.test(value)) }),
+    url: ghPull }),
   z.strictObject({ kind: z.literal('commit'), label: artifactLabel.optional(), sha: z.string().regex(/^[0-9a-f]{7,40}$/) }),
   z.strictObject({ kind: z.literal('file'), label: artifactLabel.optional(),
-    path: z.string().min(1).max(512).refine(value => !value.startsWith('/') && !value.split('/').includes('..')) }),
+    path: reportLine(512).refine(value => !/^(?:[\\/]|[A-Za-z]:)/.test(value) && !value.split(/[\\/]/).includes('..')) }),
 ]);
 const candidateIndex = z.int().min(0).max(4);
 const reportView = z.strictObject({

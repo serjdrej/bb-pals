@@ -270,18 +270,17 @@ test('watch collector only receives changed cards and replay returns the origina
   assert.equal(writes[0].workOutcome, null);
 });
 
-test('all six foundation RPC handlers return a typed UNAVAILABLE failure', async t => {
+test('work and push RPCs return NOT_FOUND for missing cards and profiles', async t => {
   const { call } = harness(t);
   for (const [name, input] of [
     ['workResultGet', { itemId: 'item' }],
     ['workMemoryAccept', { itemId: 'item', reportId: 'report', candidateIndex: 0, expectedItemRevision: 0 }],
-    ['pushStatus', {}], ['pushTest', { assistantId }], ['pushSettingsGet', { assistantId }],
+    ['pushTest', { assistantId }], ['pushSettingsGet', { assistantId }],
     ['pushSettingsSave', { assistantId, expectedRevision: 0, mode: 'off', quietHours: null, timezone: 'UTC', dailyLimit: 10 }],
   ]) {
     const result = await call(name, input);
     assert.equal(result.ok, false, name);
-    assert.equal(result.code, 'UNAVAILABLE', name);
-    assert.equal(result.retryable, true, name);
+    assert.equal(result.code, 'NOT_FOUND', name);
   }
 });
 

@@ -2,7 +2,13 @@ import { storageMigrations } from './storage-migrations.ts';
 import { randomUUID } from 'node:crypto';
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
 import type { StoredProfile } from './assistant-storage.ts';
-import { registerAssistantTools, toolNames } from './assistant-tools.ts';
+import { registerAssistantTools } from './assistant-tools.ts';
+import { workRoles, rootToolNames, workToolNames } from './work-roles.ts';
+import { workObserver, type ObserverOptions } from './work-observer.ts';
+import { registerWorkReport, workProtocol } from './work-report-tool.ts';
+import { workResultGet } from './work-results.ts';
+import { pushService, type PushItem } from './push-service.ts';
+import { prEnrichment } from './pr-enrichment.ts';
 import { inboxService } from './inbox-service.ts';
 import { memoryService } from './memory-service.ts';
 import { spawnInputRejected, workLaunchService } from './work-launch-service.ts';
@@ -41,7 +47,7 @@ export default function plugin(bb: BbPluginApi) {
   registerAssistants(bb, watchService());
 }
 
-export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof watchService>) {
+export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof watchService>, options: ObserverOptions = {}) {
   const settings = bb.settings.define({
     threadId: {
       type: 'string',
@@ -210,7 +216,6 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     return scanning ??= scanThreads().finally(() => { scanning = undefined; });
   }
   async function linkedThreads() { return (await scan()).threads; }
-  void scan().catch(error => bb.log.warn(`Сверка корней отложена: ${String(error)}`));
 
   const adapter = automationsAdapter(bb.sdk);
   bb.onDispose(() => service.dispose());
@@ -367,6 +372,11 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
 
   const invalidate = (tags: string[]) => bb.rpc.experimental_invalidate(tags);
+  const push = pushService(bb, db, options.now);
+  push.recoverInterruptedSending((options.now ?? Date.now)());
+  const prRefresh = prEnrichment(bb, db);
+  const observer = workObserver(bb, db, transaction, prRefresh, push.evaluate, options);
+  void scan().then(observer.reconcile).catch(error => bb.log.warn(`Сверка при старте отложена: ${String(error)}`));
   bb.cli.register(defineCli({
     name: 'assistants',
     summary: 'Помощники BB',
@@ -386,13 +396,15 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
             if (batch.projectId !== watchPilotTarget.projectId || batch.automationId !== watchPilotTarget.automationId
               || batch.recipientThreadId !== recipient(a)) throw new WatchFault('TARGET_CHANGED');
             signal?.throwIfAborted();
+            const writes: PushItem[] = [];
             const ack = transaction(() => {
               const current = watchOwner();
               if (current?.id !== owner.id || current.watch_revision !== owner.watch_revision
                 || current.root_thread_id !== batch.recipientThreadId) throw new WatchFault('CONFLICT');
-              return acceptWatchBatch(db, owner.id, batch);
+              return acceptWatchBatch(db, owner.id, batch, item => writes.push({ itemId: item.id, revision: item.revision }));
             });
             invalidate(['inbox', 'inbox-counts']);
+            void push.evaluate(writes);
             return { exitCode: 0, stdout: JSON.stringify(ack) + '\n' };
           } catch (error) {
             const { code, message } = failure(error);
@@ -411,30 +423,36 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     const thread = threads.get(id);
     if (row.root_thread_id && !thread) throw new WatchFault('UNAVAILABLE', 'Исходный чат недоступен.');
     if (thread?.archivedAt != null) throw new WatchFault('FORBIDDEN', 'Помощник в архиве.');
-  });
-  registerAssistantTools(bb, db, transaction, roleOf, memory);
+  }, observer.observe);
+  const roles = workRoles(db, bb.pluginId, message => bb.log.warn(message));
+  registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate);
+  registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, observer.observe, prRefresh, push.evaluate);
 
   bb.agents.configure(({ thread, pluginMetadata, origin }) => {
     try {
       const role = roleOf(thread, pluginMetadata, origin?.pluginId === bb.pluginId);
-      if (role.role !== 'root' && role.role !== 'pending') return { tools: [], skills: [] };
+      const grant = roles.grantFor(role, thread, pluginMetadata, origin?.pluginId ?? null);
+      if (grant.role === 'none') return { tools: [], skills: [] };
+      if (grant.role === 'work') {
+        if (origin?.kind === 'fork' || (origin?.pluginId != null && origin.pluginId !== bb.pluginId)) return { tools: [], skills: [] };
+        return { tools: [...workToolNames], skills: [], instructions: workProtocol(profile(grant.assistantId).name) };
+      }
       if (role.role === 'pending' && (disputedRoots.has(role.assistantId) || !bindRoot.run(thread.id, role.assistantId, role.nonce).changes))
         return { tools: [], skills: [] };
-      return { tools: [...toolNames], skills: [], instructions: memory.instructions(role.assistantId) };
+      return { tools: [...rootToolNames], skills: [], instructions: memory.instructions(grant.assistantId) };
     } catch (error) {
       bb.log.warn(`Не удалось определить профиль треда ${thread.id}: ${String(error)}`);
       return { tools: [], skills: [] };
     }
   });
 
-  const unavailable = () => failure(new WatchFault('UNAVAILABLE'));
   bb.rpc.register(assistantsRpc, {
-    workResultGet: unavailable,
-    workMemoryAccept: unavailable,
-    pushSettingsGet: unavailable,
-    pushSettingsSave: unavailable,
-    pushStatus: unavailable,
-    pushTest: unavailable,
+    workResultGet: input => result(() => workResultGet(db, input, prRefresh)),
+    workMemoryAccept: input => result(() => memory.accept(input)),
+    pushSettingsGet: input => result(() => push.pushSettingsGet(input)),
+    pushSettingsSave: input => result(() => push.pushSettingsSave(input)),
+    pushStatus: () => result(push.pushStatus),
+    pushTest: input => result(() => push.pushTest(input)),
     inboxList: input => result(() => inbox.list(input)),
     inboxGet: input => result(() => inbox.get(input)),
     inboxCounts: input => result(() => inbox.counts(input)),

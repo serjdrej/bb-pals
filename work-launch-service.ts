@@ -17,14 +17,14 @@ export function spawnInputRejected(error: unknown) {
   return rejection?.code === 'invalid_input' && (rejection.status === 400 || rejection.status === 422);
 }
 
-function requestHash(input: RpcInput<'workStart'>['request']) {
+export function payloadHash(input: object) {
   const json = JSON.stringify(input, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
   return createHash('sha256').update(json).digest('hex');
 }
 
 export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Transaction,
-  profile: (id: string) => StoredProfile, checkAvailable: (id: string) => Promise<void>) {
+  profile: (id: string) => StoredProfile, checkAvailable: (id: string) => Promise<void>, onLinked: (id: string) => void) {
   const running = new Set<string>();
   const byRequest = (id: string) => db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=?').get(id) as Launch | undefined;
   const byItem = (id: string) => db.prepare(`SELECT * FROM assistant_work_launches WHERE inbox_item_id=?
@@ -43,22 +43,25 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
     if (item) lines.push('Карточка: ' + panelPath(bb.pluginId, 'inbox/item/' + encodeURIComponent(item.id)));
     return { initialPrompt: lines.join('\n\n'), title, preferences: preferences.parse(JSON.parse(row.preferences_json)) };
   }
+  function linkInTransaction(requestId: string, threadId: string) {
+    const launch = byRequest(requestId);
+    if (!launch) throw new WatchFault('NOT_FOUND');
+    if (launch.thread_id === threadId) return;
+    if (launch.state !== 'submitting') throw new WatchFault('CONFLICT');
+    const now = Date.now();
+    db.prepare(`UPDATE assistant_work_launches SET state='linked', observe_state='linked', thread_id=?, updated_at=? WHERE request_id=?`)
+      .run(threadId, now, launch.request_id);
+    if (launch.inbox_item_id) {
+      const updated = db.prepare(`UPDATE assistant_inbox_items SET work_thread_id=?, updated_at=?, revision=revision+1,
+        status=CASE WHEN kind='launch_proposal' THEN 'resolved' ELSE status END,
+        snoozed_until=CASE WHEN kind='launch_proposal' THEN NULL ELSE snoozed_until END
+        WHERE id=? AND assistant_id=? AND work_thread_id IS NULL`).run(threadId, now, launch.inbox_item_id, launch.assistant_id);
+      if (!updated.changes) throw new WatchFault('CONFLICT');
+    }
+  }
   function link(launch: Launch, threadId: string) {
-    transaction(() => {
-      const current = byRequest(launch.request_id);
-      if (current?.thread_id === threadId) return;
-      if (current?.state !== 'submitting') throw new WatchFault('CONFLICT');
-      const now = Date.now();
-      db.prepare(`UPDATE assistant_work_launches SET state='linked', observe_state='linked', thread_id=?, updated_at=? WHERE request_id=?`)
-        .run(threadId, now, launch.request_id);
-      if (launch.inbox_item_id) {
-        const updated = db.prepare(`UPDATE assistant_inbox_items SET work_thread_id=?, updated_at=?, revision=revision+1,
-          status=CASE WHEN kind='launch_proposal' THEN 'resolved' ELSE status END,
-          snoozed_until=CASE WHEN kind='launch_proposal' THEN NULL ELSE snoozed_until END
-          WHERE id=? AND assistant_id=? AND work_thread_id IS NULL`).run(threadId, now, launch.inbox_item_id, launch.assistant_id);
-        if (!updated.changes) throw new WatchFault('CONFLICT');
-      }
-    });
+    transaction(() => linkInTransaction(launch.request_id, threadId));
+    onLinked(threadId);
     bb.rpc.experimental_invalidate(['inbox','inbox-counts']);
   }
   async function reconcile(launch: Launch) {
@@ -113,6 +116,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
     }
   }
   return {
+    linkInTransaction,
     async prepare({ assistantId, itemId }: RpcInput<'workPrepare'>) {
       let item = ownedItem(assistantId, itemId);
       if (!item?.workThreadId && !(item && byItem(item.id)?.state === 'submitting')) {
@@ -123,7 +127,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         ...(item ? { itemRevision: item.revision } : {}), ...(item?.workThreadId ? { existingThreadId: item.workThreadId } : {}) };
     },
     async start(input: RpcInput<'workStart'>) {
-      const hash = requestHash(input.request);
+      const hash = payloadHash(input.request);
       const first = lookup(input, hash);
       if (first.threadId) return reuse(first.threadId);
       await checkAvailable(input.assistantId);

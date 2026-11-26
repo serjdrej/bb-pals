@@ -35,7 +35,7 @@ async function setup(t) {
 
 test('native registration, trusted owner and cancellation across the SDK boundary', async t => {
   const h = await setup(t);
-  assert.deepEqual([...h.tools.keys()], names);
+  assert.deepEqual([...h.tools.keys()], [...names, 'bb_assistants_work_report']);
   assert.deepEqual(h.configure({ thread: h.root, pluginMetadata: owner }).tools, names);
   const params = [event, proposal, note];
   for (const [i, name] of names.entries()) {
@@ -232,7 +232,7 @@ test('work composer starts independent roots and preserves event decisions and p
       pluginMetadata: { kind, sourceAssistantId: assistantId, requestId: draft.requestId, ...(itemId ? { inboxItemId: itemId } : {}) } });
     const work = h.rows.find(row => row.id === threadId);
     assert.deepEqual([work.parentThreadId, work.sourceThreadId, work.lifecycleOwnerThreadId], [null,null,null]);
-    assert.deepEqual(h.configure({ thread: work, pluginMetadata: sent.pluginMetadata }), { tools: [], skills: [] });
+    assert.deepEqual(h.configure({ thread: work, pluginMetadata: sent.pluginMetadata }).tools, ['bb_assistants_work_report']);
     assert.equal((await h.tool(2, note, { ...h.ctx, threadId })).code, 'FORBIDDEN');
     assert.equal((await h.rpc('workStart', input)).reused, true);
     assert.equal((await h.call('workStart', { ...input, request: { ...composerRequest, model: 'changed' } })).code, 'CONFLICT');

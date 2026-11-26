@@ -685,6 +685,41 @@ test('CLI commits all five event kinds, repeats an ACK, rejects a payload confli
   assert.ok(latest.some(card => card.id !== previousCI.id && card.evidence.startsWith('Head ' + 'b'.repeat(40))));
 });
 
+test('watch-ingest preserves exact ACK bytes with push enabled and only dispatches committed writes once', async t => {
+  const h = await ingress(t);
+  const batch = stage([ciEvent('a'.repeat(40), ['lint'])]);
+  h.write(batch);
+  await h.call('pushSettingsSave', { assistantId: id, expectedRevision: 0, mode: 'urgent_only',
+    quietHours: null, timezone: 'UTC', dailyLimit: 5 });
+  const rpc = h.sdk.plugins.callRpc.bind(h.sdk.plugins);
+  let delivered = 0;
+  h.sdk.plugins.callRpc = async args => {
+    if (args.pluginId !== 'push-notifications') return rpc(args);
+    assert.equal(args.method, 'notifications.send');
+    assert.equal(h.receipts().length, 2);
+    delivered++;
+    return args.outputSchema.parse({ ok: true, channels: ['web'] });
+  };
+  // The pilot's normal-priority CI record must keep its original ACK.
+  const normal = await h.runCli(ingestArgs, {});
+  const receipt = h.receipts()[0];
+  assert.equal(normal.stdout, JSON.stringify({ ok: true, batchId: batch.batch.batchId, payloadHash: receipt.payload_hash,
+    createdAt: receipt.created_at }) + '\n');
+  assert.equal(delivered, 0);
+  // Simulate an urgent Watch writer in this fixture without changing the pilot's priority mapping.
+  h.db.exec(`CREATE TEMP TRIGGER urgent_watch_fixture AFTER INSERT ON assistant_inbox_items WHEN NEW.source='watch'
+    BEGIN UPDATE assistant_inbox_items SET importance='urgent' WHERE id=NEW.id; END`);
+  const urgent = stage([ciEvent('b'.repeat(40), ['lint'])]);
+  h.write(urgent);
+  const first = await h.runCli(ingestArgs, {});
+  const expected = JSON.stringify({ ok: true, batchId: urgent.batch.batchId, payloadHash: hash('sha256', JSON.stringify(urgent.batch)),
+    createdAt: h.receipts()[1].created_at }) + '\n';
+  assert.equal(first.stdout, expected);
+  assert.equal((await h.runCli(ingestArgs, {})).stdout, expected);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(delivered, 1);
+});
+
 test('CLI rejects malformed, oversized, misplaced and symlinked staging without writes', async t => {
   const h = await ingress(t);
   const value = stage([releaseEvent('v2')]);

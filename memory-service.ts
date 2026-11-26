@@ -3,6 +3,9 @@ import { WatchFault } from './automations-adapter.ts';
 import type { Database, Invalidate, StoredProfile, Transaction } from './assistant-storage.ts';
 import type { MemoryBlock, RpcInput } from './rpc.ts';
 
+import { lastReport, resultLaunch, type Candidate } from './work-results.ts';
+import { readInboxItem } from './inbox-service.ts';
+
 const maxBlocks = 32;
 const fields = `id, assistant_id AS assistantId, key, title, body, source, active, pinned,
   created_at AS createdAt, updated_at AS updatedAt, revision`;
@@ -72,6 +75,29 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
     return { block: decode(byId.get(assistantId, id)), changed: true };
   }
   return {
+    accept({ itemId, expectedItemRevision, reportId, candidateIndex }: RpcInput<'workMemoryAccept'>) {
+      const accepted = transaction(() => {
+        const item = readInboxItem(db, itemId);
+        const launch = resultLaunch(db, itemId);
+        if (item.kind !== 'work_result' || item.revision !== expectedItemRevision || !launch) throw new WatchFault('CONFLICT');
+        const latest = lastReport(db, launch.request_id);
+        if (!latest || latest.id !== reportId) throw new WatchFault('CONFLICT');
+        const assistantId = launch.assistant_id;
+        const previous = db.prepare('SELECT block_id FROM assistant_memory_accepts WHERE report_id=? AND candidate_index=?')
+          .get(reportId, candidateIndex) as { block_id: string } | undefined;
+        if (previous) return { assistantId, blockId: previous.block_id, alreadyAccepted: true };
+        const candidate = (JSON.parse(latest.memory_json) as Candidate[])[candidateIndex];
+        if (!candidate) throw new WatchFault('CONFLICT');
+        if (byKey.get(assistantId, candidate.key)) throw new WatchFault('CONFLICT', 'Заметка с таким ключом уже есть в памяти.');
+        const { block } = put({ assistantId, ...candidate, active: true, pinned: false }, 'user');
+        db.prepare(`INSERT INTO assistant_memory_accepts(report_id,candidate_index,assistant_id,block_id,accepted_at)
+          VALUES (?,?,?,?,?)`).run(reportId, candidateIndex, assistantId, block.id, Date.now());
+        return { assistantId, blockId: block.id, alreadyAccepted: false };
+      });
+      const { assistantId, ...result } = accepted;
+      invalidate(['memory', assistantId, 'work:' + itemId]);
+      return result;
+    },
     instructions: (id: string) => snapshot(id).instructions,
     list({ assistantId }: RpcInput<'memoryList'>) {
       const { instructions, ...view } = snapshot(assistantId);
