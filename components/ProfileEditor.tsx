@@ -8,6 +8,7 @@ import { AssistantAvatar as Avatar } from './AssistantAvatar.tsx';
 import { AvatarPicker } from './AvatarPicker.tsx';
 import { PushSettings } from './PushSettings.tsx';
 import { SaveAsTemplateDialog } from './SaveAsTemplateDialog.tsx';
+import { ProjectModelPicker } from './ProjectModelPicker.tsx';
 
 export const defaultPreferences: AssistantPreferences = { projectId: null, hostId: null, model: null };
 const defaultLabel = 'По умолчанию в BB';
@@ -56,12 +57,14 @@ export function FirstChatPreferences({ value, onChange, disabled, modelRationale
           <div className="assistants-model">
             {selectingModel ? (
               <>
-                <ProviderModelPicker
+                {value.hostId && value.projectId ? <ProjectModelPicker key={JSON.stringify([value.hostId, value.projectId])}
+                  route={{ kind: 'host', hostId: value.hostId, projectId: value.projectId }} value={value.model}
+                  onChange={model => onChange(current => ({ ...current, model }))} disabled={disabled} /> : <ProviderModelPicker
                   value={value.model ?? { providerId: '', model: '', reasoningLevel: 'low' }}
                   routing={value.hostId ? { kind: 'host', hostId: value.hostId } : undefined}
                   onChange={model => onChange(current => ({ ...current, model }))}
                   disabled={disabled}
-                />
+                />}
                 <button type="button" className="assistants-button" onClick={() => {
                   setSelectingModel(false);
                   onChange(current => ({ ...current, model: null }));

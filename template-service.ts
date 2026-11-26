@@ -18,7 +18,7 @@ const maxBytes = 256 * 1024;
 const pageSize = 25;
 const disabledPush = { mode: 'off', timezone: 'UTC', quietHours: null, dailyLimit: 10 } as const;
 const secretPatterns = [
-  /\b(?:ghp_|github_pat_)[A-Za-z0-9_]+/i,
+  /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/i,
   /\bsk-[A-Za-z0-9_-]{6,}/, /\bAIza[A-Za-z0-9_-]{20,}/,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i,
   /\bBearer[ \t]+[A-Za-z0-9_~+/.-]{8,}={0,2}/i,

@@ -517,7 +517,9 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     const actual = await read();
     if (actual.archivedAt != null || actual.deletedAt != null) throw new WatchFault('FORBIDDEN', 'Корневой чат архивирован или удалён.');
     const role = roleOf(actual, pluginMetadata, actual.originPluginId === bb.pluginId);
-    if (actual.id !== threadId || actual.lifecycleOwnerThreadId != null || role.role !== 'root' || role.assistantId !== row.id)
+    if (actual.id !== threadId || actual.originKind === 'fork' || actual.lifecycleOwnerThreadId != null ||
+      (pluginMetadata?.kind === 'assistant-root' && pluginMetadata.assistantId !== row.id) ||
+      role.role !== 'root' || role.assistantId !== row.id)
       throw new WatchFault('TARGET_CHANGED', 'Привязка корневого чата не подтверждена.');
     return actual;
   }

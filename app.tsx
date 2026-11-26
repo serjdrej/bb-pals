@@ -13,6 +13,7 @@ import { PanelIcon, PanelTooltip, StatusGlyph } from './components/PanelUi.tsx';
 import { ProfileEditor } from './components/ProfileEditor.tsx';
 import { RoutinesPanel } from './components/RoutinesPanel.tsx';
 import { TemplateScreen, TemplatesGallery } from './components/TemplatesGallery.tsx';
+import { prepareTemplateInterview } from './panel-session.ts';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
 import { assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
 import { assistantRoute, attentionBadge, groupProfiles, inboxBadge, inboxPath, profileStatus, resolveProfile,
@@ -444,6 +445,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         void list.refetch().then(() => { if (previous.current.subPath === subPath) openProfile(id); });
       }}
       onAdapt={input => {
+        prepareTemplateInterview(input.templateId);
         setTemplateAdaptation(input);
         if (route.view !== 'adapt') open(templatePath(input.templateId, 'adapt'), 'heading');
       }} />;

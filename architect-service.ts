@@ -19,12 +19,16 @@ type DraftRow = { blueprint_json: string; revision: number; apply_request_id: st
   apply_hash: string | null; apply_result_json: string | null };
 type Thread = Pick<Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>,
   'id' | 'projectId' | 'environmentId' | 'originPluginId' | 'visibility' | 'parentThreadId' | 'sourceThreadId' |
-  'lifecycleOwnerThreadId' | 'deletedAt' | 'archivedAt'>;
+  'lifecycleOwnerThreadId' | 'deletedAt' | 'archivedAt'> & { originKind?: 'fork' | null };
 type Metadata = ThreadRoleInput['pluginMetadata'];
 type ArchitectRole = Extract<ThreadRole, { role: 'architect' }>;
 type NewAssistant = Extract<Blueprint, { outcome: 'new_assistant' }>;
 type ApplyInput = RpcInput<'blueprintApply'>;
 type AppliedRoutine = Extract<BlueprintApplyResult, { outcome: 'new_assistant' }>['routines'][number];
+
+function profileHostRoute(hostId: string, projectId: string | null): ModelRoute {
+  return { kind: 'host', hostId, ...(projectId ? { projectId } : {}) };
+}
 
 export function architectService(bb: BbPluginApi, db: Database, tx: Transaction, invalidate: Invalidate, deps: {
   hasRoleConflict: (threadId: string) => boolean;
@@ -76,7 +80,8 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
   const notify = (id: string) => invalidate(['interviews', 'interview:' + id, 'blueprint', id]);
   const conflict = (revision: number) => new WatchFault('CONFLICT', undefined, revision);
   function remember(thread: Thread, row: Interview) {
-    eligible.set(thread.id, thread.visibility === 'hidden' && thread.projectId === row.project_id && thread.originPluginId === bb.pluginId &&
+    eligible.set(thread.id, thread.originKind !== 'fork' &&
+      thread.visibility === 'hidden' && thread.projectId === row.project_id && thread.originPluginId === bb.pluginId &&
       thread.parentThreadId == null && thread.sourceThreadId == null && thread.lifecycleOwnerThreadId == null &&
       thread.deletedAt == null && thread.archivedAt == null);
   }
@@ -386,6 +391,8 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
   }
 
   function assertOutcome(row: Interview, blueprint: Blueprint) {
+    if (row.source_template_id && blueprint.outcome === 'new_assistant' && blueprint.routines.length)
+      throw new WatchFault('FORBIDDEN', 'В шаблонном интервью рутины сохраняются как заготовки.');
     if (row.target_assistant_id ? blueprint.outcome !== 'update_assistant'
       : blueprint.outcome === 'update_assistant' || (row.source_template_id && blueprint.outcome !== 'new_assistant'))
       throw new WatchFault('FORBIDDEN', 'Этот исход недоступен в данном интервью.');
@@ -472,13 +479,16 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
     if (route && (blueprint.outcome === 'new_assistant' || blueprint.outcome === 'update_assistant')) {
       const { projectId, hostId, model } = blueprint.profile.preferences;
       const { placement } = await deps.models.resolvePlacement(route);
-      const future = projectId !== placement.projectId && projectId !== null || hostId !== placement.hostId && hostId !== null
-        ? await hostRoute(projectId ?? placement.projectId!, hostId ?? placement.hostId) : route;
+      // An explicit host with no project launches the first chat in BB's personal workspace.
+      const changed = (hostId && (hostId !== placement.hostId || projectId !== placement.projectId)) ||
+        (projectId && projectId !== placement.projectId);
+      const future = changed ? profileHostRoute(hostId ?? placement.hostId, projectId) : route;
       if (model) {
         const input = { route: future, tier: 'architect' as const, providerId: model.providerId, selectedModel: model.model,
           reasoningLevel: model.reasoningLevel, ...(model.serviceTier ? { serviceTier: model.serviceTier } : {}), refresh: true as const };
         const catalog = await deps.models.page(input);
         if (!catalog.recommendation) throw new WatchFault('INVALID_CONFIG', 'Проверьте модель и режим на выбранном размещении.');
+        return catalog.recommendation;
       } else if (future !== route) await deps.models.resolvePlacement(future);
       return;
     }
@@ -531,9 +541,10 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
       const root = await deps.targetRoot(before);
       if ((input.confirmedRootId ?? null) !== before.root_thread_id)
         throw new WatchFault('TARGET_CHANGED', 'Подтвердите актуальный корневой чат в предпросмотре.');
-      const route = root ? await threadRoute(root) : await hostRoute(blueprint.profile.preferences.projectId ?? projectId,
-        blueprint.profile.preferences.hostId);
-      await checkPlacement(blueprint, route);
+      const placement = blueprint.profile.preferences;
+      const route = root ? await threadRoute(root) : placement.hostId
+        ? profileHostRoute(placement.hostId, placement.projectId) : await hostRoute(placement.projectId ?? projectId);
+      const model = await checkPlacement(blueprint, route);
       // Recheck BB after model discovery, immediately before the local transaction.
       if (root) await deps.targetRoot(before);
       return tx(() => {
@@ -548,6 +559,7 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
           input.expectedProfileRevision !== profileRevision || input.expectedInstructionsRevision !== instructionsRevision ||
           input.expectedPushRevision !== pushRevision)
           throw new WatchFault('CONFLICT', 'Профиль изменился. Сверьте предложение с текущим состоянием.');
+        if (model) current.blueprint.profile.preferences.model = model;
         return freeze(input, hash, target.apply(base, current.blueprint));
       });
     });
@@ -572,13 +584,13 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
       let route: ModelRoute | undefined;
       if (blueprint.outcome === 'new_assistant' && (row.source_template_id || blueprint.profile.preferences.model)) {
         const { projectId, hostId } = blueprint.profile.preferences;
-        if (hostId) route = await hostRoute(projectId ?? row.project_id, hostId);
+        if (hostId) route = profileHostRoute(hostId, projectId);
         else {
           const info = await threadInfo(row.thread_id!);
           route = info ? await threadRoute(info.thread) : await hostRoute(row.project_id);
         }
       }
-      const [active] = await Promise.all([owner ? deps.activeAssistant(owner) : null, checkPlacement(blueprint, route)]);
+      const [active, model] = await Promise.all([owner ? deps.activeAssistant(owner) : null, checkPlacement(blueprint, route)]);
       applied = tx(() => {
         const current = assertApply(input, hash);
         if (current.applied) return current.applied;
@@ -594,6 +606,7 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
         let result: BlueprintApplyResult;
         if (blueprint.outcome === 'new_assistant') {
           const assistantId = 'asst_' + randomUUID();
+          if (model) blueprint.profile.preferences.model = model;
           deps.saveProfile(assistantId, blueprint.profile);
           if (current.row.source_template_id)
             db.prepare("UPDATE assistant_profiles SET template_id=?,onboarding_state='closed' WHERE id=?")

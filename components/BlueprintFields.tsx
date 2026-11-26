@@ -198,9 +198,9 @@ function AssistantChoice({ assistantId, profiles, onChange }: {
   </label>;
 }
 
-export function BlueprintFields({ blueprint, interviewId, profiles, projects, personalProjectId, savedBudget, disabled, onChange }: {
+export function BlueprintFields({ blueprint, interviewId, profiles, projects, personalProjectId, savedBudget, disabled, template, onChange }: {
   blueprint: Blueprint; interviewId: string; profiles: AssistantProfile[]; projects: Projects; personalProjectId: string | null;
-  savedBudget: MemoryBudget | null; disabled: boolean; onChange(blueprint: Blueprint): void;
+  savedBudget: MemoryBudget | null; disabled: boolean; template: boolean; onChange(blueprint: Blueprint): void;
 }) {
   const profileBlueprint = blueprint.outcome === 'new_assistant' || blueprint.outcome === 'update_assistant' ? blueprint : null;
   return <fieldset className="assistants-blueprint-fields" disabled={disabled}>
@@ -227,9 +227,9 @@ export function BlueprintFields({ blueprint, interviewId, profiles, projects, pe
       <MemoryFields blocks={blueprint.memory} budget={savedBudget ?? previewMemory(blueprint)}
         onChange={memory => onChange({ ...blueprint, memory })} />
       <PushFields value={blueprint.push} onChange={push => onChange({ ...blueprint, push })} />
-      <RoutineFieldsList routines={blueprint.routines} projects={projects} disabled={disabled}
+      {!template && <RoutineFieldsList routines={blueprint.routines} projects={projects} disabled={disabled}
         defaultProject={blueprint.profile.preferences.projectId ?? personalProjectId ?? ''}
-        onChange={routines => onChange({ ...blueprint, routines })} />
+        onChange={routines => onChange({ ...blueprint, routines })} />}
       <RoutineSeedListFields seeds={blueprint.routineSeeds ?? []} disabled={disabled}
         onChange={routineSeeds => onChange({ ...blueprint, routineSeeds })} />
     </>}

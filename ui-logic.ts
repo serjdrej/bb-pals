@@ -138,7 +138,7 @@ export function assistantRoute(subPath: string) {
 }
 
 export function templatePath(templateId: string, view: 'template' | 'adapt' | 'edit' = 'template') {
-  return 'new/' + view + '/' + encodeURIComponent(templateId);
+  return 'new/' + view + '/' + templateId;
 }
 
 export function templatePreviewInput(templateId: string, expectedRevision: number, route: ModelRoute,
@@ -198,6 +198,11 @@ export function interviewModelCatalogInput(route: ModelRoute, selection?: ModelS
       reasoningLevel: selection.reasoningLevel, serviceTier: selection.serviceTier } : {}),
     ...(refresh ? { refresh: true as const } : {}),
   });
+}
+
+export function projectModelCatalogInput(route: ModelRoute, provider: string, value: ModelSelection | null, cursor?: string): RpcInput<'modelCatalog'> {
+  return { route, tier: 'balanced', ...(provider ? { providerId: provider } : {}),
+    ...(value && provider === value.providerId ? { selectedModel: value.model } : {}), ...(cursor ? { cursor } : {}) };
 }
 
 export function interviewComposerSeed(

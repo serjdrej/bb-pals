@@ -285,13 +285,11 @@ export function modelAdvisor(sdk: Sdk) {
       const unavailable = (status: ModelProvider['status']): ProviderCatalog => ({ provider: { id, scope, status }, candidates: [] });
       if (!provider.available) return unavailable('provider_unavailable');
       if (scope === 'workspace' && route.kind === 'host' && project?.kind !== 'standard') return unavailable('workspace_required');
-      const routing = route.kind === 'host' && scope === 'workspace' && projectId ? { hostId, projectId } : listRoute;
+      const routing = scope === 'host' ? { hostId } : route.kind === 'environment' ? listRoute : { hostId, projectId: projectId! };
       const options = await discover(routing, id, fresh);
       if (!options || options.modelLoadError) return unavailable(options?.modelLoadError?.code ?? 'failed');
       const candidates = options.models.filter(option => catalogModelId.safeParse(option.model).success)
         .map(option => candidate(id, option));
-      if (!candidates.length) return unavailable('empty');
-
       const selectedModel = selected?.providerId === id ? selected.model : undefined;
       const selectedOnly = (items: Option[], model: string) => matches(items
         .filter(option => catalogModelId.safeParse(option.model).success).map(option => candidate(id, option, true)), model);
@@ -326,6 +324,7 @@ export function modelAdvisor(sdk: Sdk) {
           selection = original ?? { ...known, entry: { ...known.entry, selectedOnly: true } };
         }
       }));
+      if (!candidates.length && !selection) return unavailable('empty');
       return { provider: { id, scope, status: 'ready' }, candidates, ...(selection ? { selected: selection } : {}) };
     }));
     return { placement, providers: catalogs, preferences };
@@ -352,6 +351,7 @@ export function modelAdvisor(sdk: Sdk) {
     }
     return {
       placement: catalog.placement, providers: catalog.providers.map(item => item.provider),
+      selectedEntry: catalog.providers.find(item => item.provider.id === providerId)?.selected?.entry ?? null,
       ...(manual ?? automatic), manualReason: manual?.reason ?? null,
       automaticRecommendation: automatic.recommendation, automaticReason: automatic.reason,
       shortlist: ranked(catalog, tier, catalog.preferences).slice(0, 8).map(item => item.entry),

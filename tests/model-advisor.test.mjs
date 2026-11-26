@@ -94,6 +94,7 @@ test('route-specific RPC skips a missing executable despite available:true, resp
   const onEnvironment = await result(workspace);
   assert.deepEqual(onEnvironment.placement.route, workspace);
   assert.deepEqual(sdk.providers.list.mock.calls.at(-1).arguments[0], { environmentId: 'env_bb' });
+  assert.ok(!sdk.providers.models.mock.calls.some(({ arguments: [args] }) => args.providerId === 'codex' && args.environmentId));
   for (const call of sdk.providers.models.mock.calls.map(call => call.arguments[0]).filter(call => call.environmentId))
     assert.equal(Object.hasOwn(call, 'hostId') || Object.hasOwn(call, 'projectId'), false);
   const placement = (await call('catalog', { withModelPlacement: true })).placement;
@@ -172,6 +173,14 @@ test('selected-only aliases restore a canonical manual model but never enter the
   assert.equal(rejected.reason.code, 'manual_unavailable');
   assert.equal(sdk.providers.models.mock.calls.at(-1).arguments[0].preferCached, false);
   assert.equal((await page({ ...input, providerId: 'not-codex' })).recommendation, null);
+});
+
+test('a selected-only catalog can restore a manual choice without an automatic candidate', async t => {
+  const sdk = sdkFor(t, { providers: [provider('codex')], lookup: () => options([], [model('legacy-opus', ['provider-specific:extra-deep'])]) });
+  const result = await modelAdvisor(sdk).page({ route: mac, tier: 'architect',
+    providerId: 'codex', selectedModel: 'legacy-opus', reasoningLevel: 'provider-specific:extra-deep', refresh: true });
+  assert.deepEqual(result.recommendation, { providerId: 'codex', model: 'legacy-opus', reasoningLevel: 'provider-specific:extra-deep' });
+  assert.equal(result.automaticRecommendation, null);
 });
 
 test('the shortlist is computed before pagination and cursors are bound to the route and snapshot', async t => {

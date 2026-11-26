@@ -12,6 +12,7 @@ import { FirstChatPreferences, ProfileEditor } from './ProfileEditor.tsx';
 import { useRoutineAction } from './RoutinesPanel.tsx';
 import { RoutineSeedListFields } from './RoutineSeedFields.tsx';
 import { tierLabels } from './TemplateTextPreview.tsx';
+import { ProjectModelPicker } from './ProjectModelPicker.tsx';
 
 type Card = RpcData<'templateList'>['items'][number];
 type Draft = RpcData<'templatePreview'>['draft'];
@@ -220,8 +221,9 @@ function TemplateDraft({ template, route, edits, initialModel, onEdit, onBusy, o
       <section className="assistants-blueprint-card">
         <h4>Модель · {tierLabels[template.recommendedTier]} тир</h4>
         <p className="assistants-hint">{base.modelRationale}</p>
-        <ProviderModelPicker value={model ?? { providerId: '', model: '', reasoningLevel: '' }} routing={route}
-          onChange={setManual} disabled={action.busy} />
+        {route.kind === 'host' && route.projectId ? <ProjectModelPicker route={route} value={model} onChange={setManual}
+          disabled={action.busy} /> : <ProviderModelPicker value={model ?? { providerId: '', model: '', reasoningLevel: '' }} routing={route}
+          onChange={setManual} disabled={action.busy} />}
         {data.recommendation && <button type="button" className="assistants-button" onClick={() => setManual(data.recommendation)}>
           Использовать {data.recommendation.model} · {data.recommendation.reasoningLevel || 'режим по умолчанию'}
         </button>}

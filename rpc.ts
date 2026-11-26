@@ -547,7 +547,7 @@ export const architectCatalogInput = z.strictObject({ after: profileId.optional(
   target: z.strictObject({ projectId, repo: githubRepo, number: positiveInt.optional() }).optional(),
   providerId: catalogId.optional(), modelAfter: architectCursor.optional(), targetAfter: architectCursor.optional() });
 export const catalogModelId = z.string().max(500).regex(/^@?[A-Za-z0-9][A-Za-z0-9_.+-]*(?:\/@?[A-Za-z0-9][A-Za-z0-9_.+-]*)*(?::[A-Za-z0-9_.+-]+)?$/);
-export const modelEffort = z.string().max(64).regex(/^[A-Za-z0-9_-]*$/);
+export const modelEffort = z.string().max(64).regex(/^(?:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*)?$/);
 export const modelRoute = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('host'), hostId: catalogId, projectId: catalogId.optional() }),
   z.strictObject({ kind: z.literal('environment'), environmentId: catalogId }),
@@ -575,6 +575,7 @@ const modelCatalogInput = z.strictObject({ route: modelRoute, tier: recommendati
   (input.serviceTier === undefined || input.reasoningLevel !== undefined) &&
   (!input.refresh || (input.reasoningLevel !== undefined && input.cursor === undefined)) && z.json().safeParse(input).success);
 const modelCatalogOutput = z.strictObject({ placement: catalogPlacement, providers: z.array(modelProvider).max(128),
+  selectedEntry: catalogEntry.nullable(),
   models: z.array(catalogEntry).max(25), shortlist: z.array(catalogEntry).max(8),
   recommendation: modelSelection.nullable(), reason: modelReason, manualReason: modelReason.nullable(),
   automaticRecommendation: modelSelection.nullable(), automaticReason: modelReason,

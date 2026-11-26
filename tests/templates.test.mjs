@@ -330,7 +330,8 @@ test('known secret formats are reported without echoing values and blocked on ev
   const h = fixture(t);
   const secrets = ['ghp_' + 'x'.repeat(36), 'github_pat_' + 'y'.repeat(48), 'sk-test_fixture_123',
     'AIza' + 'Z'.repeat(35), '-----BEGIN OPENSSH PRIVATE KEY-----', 'Bearer fake.access.token',
-    'Basic ' + Buffer.from('fixture:password').toString('base64')];
+    'Basic ' + Buffer.from('fixture:password').toString('base64'),
+    ...['gho_', 'ghu_', 'ghs_', 'ghr_'].map(prefix => prefix + 'x'.repeat(36))];
   const withoutInstructions = { ...templateExportSelection(ordinaryId), selection: { instructions: false, avatar: false, push: false } };
   const created = unwrap(await h.call('templateCreate', { requestId: randomUUID(), template: defaultContent }));
   for (const secret of secrets) {

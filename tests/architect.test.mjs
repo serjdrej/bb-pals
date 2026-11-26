@@ -512,7 +512,7 @@ test('live tool checks reject metadata changes, external archive and conflicting
   const { thread } = await h.launch();
   const meta = h.metadata.get(thread.id);
   for (const patch of [{ projectId: 'proj_other' }, { lifecycleOwnerThreadId: 'thr_parent' }, { sourceThreadId: 'thr_parent' },
-    { deletedAt: 0 }, { archivedAt: 0 }, { originPluginId: null }]) {
+    { deletedAt: 0 }, { archivedAt: 0 }, { originPluginId: null }, { originKind: 'fork' }]) {
     const restore = Object.fromEntries(Object.keys(patch).map(key => [key, thread[key]]));
     Object.assign(thread, patch);
     assert.equal((await h.tool(catalogTool, {}, thread, { projectId })).code, 'FORBIDDEN');
@@ -727,6 +727,13 @@ test('target apply requires the live root shown to the user and blocks archived,
   root.lifecycleOwnerThreadId = 'thr_other_root';
   assert.equal((await h.call('blueprintApply', input)).code, 'TARGET_CHANGED');
   root.lifecycleOwnerThreadId = null;
+  root.originKind = 'fork';
+  assert.equal((await h.call('blueprintApply', input)).code, 'TARGET_CHANGED');
+  root.originKind = null;
+  const rootMetadata = h.metadata.get(rootId);
+  h.metadata.set(rootId, { ...rootMetadata, assistantId: otherId });
+  assert.equal((await h.call('blueprintApply', input)).code, 'TARGET_CHANGED');
+  h.metadata.set(rootId, rootMetadata);
   root.deletedAt = 1;
   assert.equal((await h.call('blueprintApply', input)).code, 'FORBIDDEN');
   root.deletedAt = null;
@@ -797,6 +804,27 @@ test('target seed updates use owner and revision CAS and preserve live routine r
   assert.deepEqual(await h.rpc('routineGet', { assistantId, routineId: routine.routineId }), routine);
 });
 
+test('both profile apply paths store the validated canonical model for a provider alias', async t => {
+  const h = adaptationFixture(t, { sdk: { providers: {
+    list: async () => [{ id: 'codex', available: true, capabilities: { modelCatalogScope: 'workspace' } }],
+    models: async () => ({ modelLoadError: null, selectedOnlyModels: [], models: [
+      { id: 'provider-alias', model: confirmedModel.model, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: 'medium' }] },
+    ] }),
+  } } });
+  await h.call('save', profileInput);
+  const profile = { ...updateDraft.profile, preferences: { projectId, hostId, model: { ...confirmedModel, model: 'provider-alias' } } };
+  for (const [launch, blueprint] of [[launchInput(), { ...architectBlueprint, routines: [], profile }],
+    [targetLaunch(), { ...updateDraft, profile }]]) {
+    const { interviewId } = await h.launch(launch);
+    const hostOnly = { ...profile, preferences: { ...profile.preferences, projectId: null } };
+    const invalid = await h.rpc('blueprintEdit', { interviewId, expectedRevision: 0, blueprint: { ...blueprint, profile: hostOnly } });
+    assert.equal((await h.call('blueprintApply', applyDraft(invalid))).code, 'INVALID_CONFIG');
+    const draft = await h.rpc('blueprintEdit', { interviewId, expectedRevision: invalid.revision, blueprint });
+    const applied = await h.rpc('blueprintApply', applyDraft(draft));
+    assert.deepEqual((await h.call('list')).find(row => row.id === applied.assistantId).preferences.model, confirmedModel);
+  }
+});
+
 test('template interview applies the edited seed and retains provenance after source deletion', async t => {
   const h = adaptationFixture(t);
   const { id, source, revision, ...template } = builtinTemplates[0];
@@ -816,6 +844,9 @@ test('template interview applies the edited seed and retains provenance after so
   assert.equal(draft.revision, 1);
   assert.deepEqual(draft.blueprint, initial);
   assert.deepEqual((await h.tool(catalogTool, {}, thread)).templateDraft, initial);
+  const executable = { ...initial, routines: [architectWatcher] };
+  assert.equal((await h.tool(setTool, { expectedRevision: 1, blueprint: executable }, thread)).code, 'FORBIDDEN');
+  assert.equal((await h.call('blueprintEdit', { interviewId, expectedRevision: 1, blueprint: executable })).code, 'FORBIDDEN');
   assert.equal((await h.rpc('interviewActive', { scope: { templateId } })).interviewId, interviewId);
   assert.equal((await h.tool(setTool, { blueprint: oneOff, expectedRevision: 1 }, thread)).code, 'FORBIDDEN');
   await h.rpc('templateDelete', { templateId, expectedRevision: templateInfo.revision, requestId: randomUUID() });

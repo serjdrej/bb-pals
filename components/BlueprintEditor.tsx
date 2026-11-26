@@ -207,7 +207,7 @@ export function BlueprintEditor({ interview, draft, onDraft, allowManual, manual
           </div>
         </div>}
         <BlueprintFields key={draft?.revision ?? revision} blueprint={blueprint} interviewId={interviewId} profiles={profiles}
-          projects={catalog.data?.projects ?? []} personalProjectId={catalog.data?.personalProjectId ?? null}
+          projects={catalog.data?.projects ?? []} personalProjectId={catalog.data?.personalProjectId ?? null} template={interview.mode === 'template'}
           savedBudget={draft ? null : latest?.memoryBudget ?? null} disabled={busy || frozen} onChange={change} />
         {targeted && !frozen && draft && <p className="assistants-hint">Сохраните черновик, чтобы увидеть обновлённый предпросмотр.</p>}
         {diff && !draft && interview.targetAssistantId &&

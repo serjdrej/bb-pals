@@ -3,14 +3,14 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
 import { assistantsRpc } from '../rpc.ts';
-import { rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview } from '../panel-session.ts';
+import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
 import {
   appliedRoutineState, assistantRoute, attentionBadge, automationUrl, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
   builderInputs, editBlueprintProfile, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
   rootStartInput, routineInputs, snoozeOptions, timeToMinutes, watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
-  templateExportSelection, templatePath, templatePreviewInput,
+  projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
@@ -24,7 +24,8 @@ test('gallery, manual, template preview, edit and both adaptation routes are dis
     assert.deepEqual(assistantRoute('new/' + mode), { kind: 'new-builder', mode });
   for (const view of ['template', 'adapt', 'edit'])
     for (const templateId of [builtin, user])
-      assert.deepEqual(assistantRoute(templatePath(templateId, view)), { kind: 'template', view, templateId });
+      assert.deepEqual(assistantRoute(templatePath(templateId, view).split('/').map(encodeURIComponent).join('/')),
+        { kind: 'template', view, templateId });
   assert.deepEqual(assistantRoute(assistantId + '/adapt'), { kind: 'profile', id: assistantId, view: 'adapt' });
   for (const path of ['new/adapt', 'new/template/user%3Ainvalid', 'new/edit/builtin%3Afoo%2Fbar',
     'new/adapt/' + assistantId, 'new/interview/extra', assistantId + '/adapt/extra'])
@@ -46,6 +47,17 @@ test('template preview parameters and default export choices survive JSON transp
   });
 });
 
+test('the project picker pages the selected checkout and probes only its selected provider', () => {
+  const route = { kind: 'host', projectId: 'proj_one', hostId: 'host_one' };
+  const value = { providerId: 'workspace', model: 'vendor/model', reasoningLevel: 'medium' };
+  const cursor = 'a'.repeat(64) + '.25';
+  for (const [provider, page, filter] of [['', undefined, {}], ['workspace', cursor,
+    { providerId: 'workspace', selectedModel: value.model, cursor }], ['other', undefined, { providerId: 'other' }]]) {
+    const input = projectModelCatalogInput(route, provider, value, page);
+    assert.deepEqual(assistantsRpc.modelCatalog.input.parse(z.json().parse(input)), { route, tier: 'balanced', ...filter });
+  }
+});
+
 test('reopening the builder restores the selected interview or a fresh composer in this session', () => {
   const storage = new Map();
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
@@ -60,6 +72,17 @@ test('reopening the builder restores the selected interview or a fresh composer 
     assert.equal(selectedInterview(), null);
     rememberInterview(undefined);
     assert.equal(selectedInterview(), undefined);
+    const suffix = '.template.builtin:review', selected = 'bb-assistants.interview.selected' + suffix;
+    sessionValue(selected, interviewId);
+    prepareTemplateInterview('builtin:review');
+    assert.equal(sessionValue(selected), '');
+    const composer = sessionValue('bb-assistants.interview.composer' + suffix);
+    assert.ok(composer);
+    sessionValue(selected, interviewId);
+    sessionValue('bb-assistants.interview.pending' + suffix, requestId);
+    prepareTemplateInterview('builtin:review');
+    assert.equal(sessionValue(selected), interviewId);
+    assert.equal(sessionValue('bb-assistants.interview.composer' + suffix), composer);
   } finally {
     if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous);
     else delete globalThis.sessionStorage;
@@ -92,6 +115,8 @@ test('the builder restores the manual execution selection before submit, scoped 
   assert.deepEqual(savedInterviewLaunch(draftKey), { selection: later, manual: false });
   assert.deepEqual(savedInterviewLaunch(draftKey, modelRouteKey(route)), { selection: manual, manual: true });
   assert.equal(savedInterviewLaunch(draftKey, modelRouteKey(launchModelRoute(later))), undefined);
+  rememberInterviewLaunch(draftKey, { selection: { ...manual, model: 'provider-default', permissionMode: 'auto' }, manual: false });
+  assert.deepEqual(savedInterviewLaunch(draftKey), { manual: true, selection: { ...manual, permissionMode: 'auto' } });
   const seed = interviewComposerSeed(manual, manual, manual.permissionMode);
   assert.deepEqual(z.json().parse(seed), {
     defaultProjectId: 'proj_test', defaultEnvironment: manual.environment, defaultProviderId: 'opencode2',
