@@ -1,5 +1,6 @@
 import { defineRpcContract } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
+import { fitsCodePoints, handoffLimits } from './handoff-text.ts';
 
 export const profileId = z.string().regex(/^(?:asst_[a-f0-9-]{36}|thr_[a-zA-Z0-9_-]+)$/);
 const model = z.object({
@@ -72,7 +73,7 @@ export const watchErrorCode = z.enum([
   'NOT_FOUND', 'NO_THREAD', 'UNBOUND', 'ALREADY_BOUND', 'CONFLICT', 'BUSY', 'UNAVAILABLE',
   'INCOMPATIBLE', 'FORBIDDEN', 'TARGET_CHANGED', 'UNSUPPORTED', 'INVALID_CONFIG',
   'INVALID_SNAPSHOT', 'GITHUB', 'TIMEOUT', 'EXPIRED', 'INTERNAL', 'LIMIT_REACHED', 'LAUNCH_UNCERTAIN',
-  'INVALID_AUTOMATION', 'ROUTINE_UNCERTAIN',
+  'INVALID_AUTOMATION', 'ROUTINE_UNCERTAIN', 'SELECTION_MISMATCH', 'INVALID_COMMENT',
 ]);
 export type WatchErrorCode = z.infer<typeof watchErrorCode>;
 
@@ -326,6 +327,28 @@ export const interviewLaunchSelection = workRequest.pick({
 export type InterviewLaunchSelection = z.infer<typeof interviewLaunchSelection>;
 const counts = { open: revision, urgent: revision };
 const workPreferences = preferences.strict().extend({ model: model.strict().nullable() });
+const handoffSource = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('thread'), threadId: entityId }),
+  z.strictObject({ kind: z.literal('message'), threadId: entityId, seq: positiveInt, messageId: entityId,
+    selectedText: z.string().min(1).max(handoffLimits.selectedText * 2)
+      .refine(text => fitsCodePoints(text, handoffLimits.selectedText)).optional() }),
+]);
+export type HandoffSource = z.infer<typeof handoffSource>;
+export const handoffExecution = workRequest.omit({ input: true, sendAt: true });
+const handoffDestination = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('existing'), rootThreadId: entityId }),
+  z.strictObject({ kind: z.literal('first'), preferences: workPreferences }),
+]);
+const handoffCard = {
+  threadId: entityId, projectId: entityId, projectName: z.string(), title: z.string(),
+  attachment: z.string(), truncated: z.boolean(),
+};
+const handoffPreview = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('thread'), ...handoffCard, hasOutput: z.boolean() }),
+  z.strictObject({ kind: z.literal('message'), ...handoffCard, role: z.enum(['user', 'assistant']), seq: positiveInt }),
+]);
+const handoffTicket = { ticket: uuid };
+const handoffConfirmation = { ...handoffTicket, requestId: uuid, comment: z.string().max(handoffLimits.bytes) };
 const wake = { serverNow: ms, nextWakeAt: ms.nullable() };
 const itemId = { itemId: entityId };
 const editBlock = { blockId: entityId, expectedRevision: revision };
@@ -694,6 +717,21 @@ export const assistantsRpc = defineRpcContract({
     input: z.strictObject({ threadIds: z.array(entityId).min(1).max(200) }),
     tags: ({ threadIds }) => [...new Set(threadIds)].map(handoffSourceTag),
     output: resultSchema(z.strictObject({ eligible: z.array(z.strictObject({ threadId: entityId, allowed: z.boolean() })).max(200) })),
+  },
+  handoffPrepare: {
+    input: z.strictObject({ ...owner, source: handoffSource }),
+    output: resultSchema(z.strictObject({ ...handoffTicket, expiresAt: ms, destination: handoffDestination, preview: handoffPreview })),
+  },
+  handoffSend: {
+    input: z.discriminatedUnion('kind', [
+      z.strictObject({ ...handoffConfirmation, kind: z.literal('existing') }),
+      z.strictObject({ ...handoffConfirmation, kind: z.literal('first'), execution: handoffExecution }),
+    ]),
+    output: resultSchema(z.discriminatedUnion('delivery', [
+      z.strictObject({ delivery: z.literal('sent'), threadId: entityId, messageSequence: positiveInt.nullable() }),
+      z.strictObject({ delivery: z.literal('queued'), threadId: entityId, queuedMessageId: entityId }),
+      z.strictObject({ delivery: z.literal('started'), threadId: entityId }),
+    ])),
   },
   routineList: { tags: routineTags, input: z.strictObject(owner), output: resultSchema(z.array(routineView)) },
   routineGet: { tags: routineTags, input: z.strictObject(routineKey), output: routineResult },

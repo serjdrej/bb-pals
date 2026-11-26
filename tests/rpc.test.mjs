@@ -7,7 +7,8 @@ import {
   watchAlert, watchConfig, watchErrorCode, watchView,
 } from '../rpc.ts';
 import { z } from 'zod';
-import { handoffEligibilityInput, templateExportSelection, templatePreviewInput, workPrepareInput, workStartInput } from '../ui-logic.ts';
+import { handoffEligibilityInput, handoffPrepareInput, handoffSendInput, templateExportSelection, templatePreviewInput,
+  workPrepareInput, workStartInput } from '../ui-logic.ts';
 import { builtinTemplates } from '../builtin-templates.ts';
 import { architectBlueprint, architectWatcher, assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
 import { harness } from './server-fixture.mjs';
@@ -16,6 +17,46 @@ const save = assistantsRpc.save.input;
 const list = assistantsRpc.list.output;
 const start = assistantsRpc.start.input;
 const initialProfile = { profileRevision: 0, templateId: null, onboardingState: 'none' };
+
+test('handoff RPC inputs are strict and client-built values survive JSON round trips', () => {
+  const thread = { kind: 'thread', threadId: 'thr_source' };
+  const message = { ...thread, kind: 'message', seq: 4, messageId: 'msg_4' };
+  const ticket = '0b98dd57-3700-45ba-9d78-187876022c35';
+  const requestId = 'a931020b-9872-45ac-a8ca-00669fa640a7';
+  const comment = '📌 Проверьте данные';
+  const { input: _input, sendAt: _sendAt, ...execution } = composerRequest;
+  const first = handoffSendInput(ticket, requestId, comment, { ...execution, environment: {
+    ...execution.environment, workspace: { ...execution.environment.workspace, branch: undefined },
+  }, executionInputSources: { ...execution.executionInputSources, permissionMode: undefined } });
+
+  for (const [method, value] of [
+    ['handoffEligibility', handoffEligibilityInput(['thr_source', 'thr_source'])],
+    ['handoffPrepare', handoffPrepareInput(assistantId, thread)],
+    ['handoffPrepare', handoffPrepareInput(assistantId, { ...message, selectedText: undefined })],
+    ['handoffPrepare', handoffPrepareInput(assistantId, { ...message, selectedText: '😀'.repeat(6000) })],
+    ['handoffSend', handoffSendInput(ticket, requestId, comment)],
+    ['handoffSend', first],
+  ]) {
+    const roundTrip = JSON.parse(JSON.stringify(z.json().parse(value)));
+    assert.deepEqual(roundTrip, value);
+    assert.deepEqual(assistantsRpc[method].input.parse(roundTrip), value);
+  }
+  assert.deepEqual(first.execution, execution);
+  const prepare = assistantsRpc.handoffPrepare.input;
+  for (const source of [{ ...thread, seq: 4 }, { ...message, seq: 0 }, { ...message, seq: 3.5 },
+    { ...message, messageId: '' }, { ...message, selectedText: '😀'.repeat(6001) }, { ...message, text: 'untrusted' }])
+    assert.equal(prepare.safeParse({ assistantId, source }).success, false);
+  assert.equal(prepare.safeParse({ assistantId, source: thread, rootThreadId: 'thr_forged' }).success, false);
+
+  const send = assistantsRpc.handoffSend.input;
+  assert.equal(send.safeParse({ ...first, kind: 'existing' }).success, false);
+  assert.equal(send.safeParse({ ...first, ticket: 'not-a-ticket' }).success, false);
+  assert.equal(send.safeParse({ ...first, rootThreadId: 'thr_forged' }).success, false);
+  for (const patch of [{ input: composerRequest.input }, { sendAt: Date.now() }, { attachments: [] },
+    { permissionMode: 'invalid' }, { sessionOptions: { value: [] } }, { executionInputSources: { model: 'invalid' } },
+    { environment: { ...execution.environment, arbitrary: true } }])
+    assert.equal(send.safeParse({ ...first, execution: { ...execution, ...patch } }).success, false);
+});
 
 test('save accepts legacy profiles and trims name and instructions', () => {
   assert.deepEqual(save.parse({ ...profileInput, name: ' bb Watch ', instructions: '\nCheck releases and pull requests. ' }), profileInput);
@@ -355,7 +396,7 @@ test('Result failures have the complete vocabulary and bounded safe message shap
     'NOT_FOUND', 'NO_THREAD', 'UNBOUND', 'ALREADY_BOUND', 'CONFLICT', 'BUSY', 'UNAVAILABLE',
     'INCOMPATIBLE', 'FORBIDDEN', 'TARGET_CHANGED', 'UNSUPPORTED', 'INVALID_CONFIG', 'INVALID_SNAPSHOT',
     'GITHUB', 'TIMEOUT', 'EXPIRED', 'INTERNAL', 'LIMIT_REACHED', 'LAUNCH_UNCERTAIN',
-    'INVALID_AUTOMATION', 'ROUTINE_UNCERTAIN',
+    'INVALID_AUTOMATION', 'ROUTINE_UNCERTAIN', 'SELECTION_MISMATCH', 'INVALID_COMMENT',
   ];
   assert.deepEqual(watchErrorCode.options, codes);
   for (const code of codes) assert.equal(rpcFailure.parse({ ...unavailable, code }).code, code);

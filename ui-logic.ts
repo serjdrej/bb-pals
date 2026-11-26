@@ -1,9 +1,10 @@
 import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
+import { fitsCodePoints, handoffLimits } from './handoff-text.ts';
 import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type InboxItem, type RoutineSpec,
-  type Blueprint, type BlueprintApplyResult, type Result, type RoutineView, type RpcData, type RpcInput, type RunView,
+  type Blueprint, type BlueprintApplyResult, type HandoffSource, type Result, type RoutineView, type RpcData, type RpcInput, type RunView,
   type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
-import { assistantsRpc, ghPull, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
+import { assistantsRpc, ghPull, handoffExecution, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
   type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
 
 export const profileGroups = [
@@ -48,8 +49,47 @@ export function assistantTabFirstChatKey(sourceThreadId: string, assistantId: st
   return 'assistant-tab-first-chat:' + JSON.stringify([sourceThreadId, assistantId]);
 }
 
-export function handoffEligibilityInput(threadIds: string[]): RpcInput<'handoffEligibility'> {
-  return { threadIds };
+export function handoffEligibilityInput(threadIds: readonly string[]): RpcInput<'handoffEligibility'> {
+  return { threadIds: [...new Set(threadIds)] };
+}
+
+export function handoffMessageSource({ threadId, message, selectedText }: {
+  threadId: string;
+  message: { threadId: string; id: string; experimental_messageSeq: number };
+  selectedText?: string;
+}): { source: HandoffSource; selectionTooLong?: true } | null {
+  const seq = message.experimental_messageSeq;
+  if (threadId !== message.threadId || !message.id || !Number.isSafeInteger(seq) || seq <= 0) return null;
+  const source = { kind: 'message' as const, threadId, seq, messageId: message.id };
+  if (!selectedText) return { source };
+  if (!fitsCodePoints(selectedText, handoffLimits.selectedText)) return { source, selectionTooLong: true };
+  return { source: { ...source, selectedText } };
+}
+
+export function handoffFocusedThread(focusedThreadId: string | null,
+  split: { panes: readonly { isFocused: boolean; threadId: string | null }[] } | null) {
+  if (!split) return focusedThreadId;
+  const focused = split.panes.filter(pane => pane.isFocused);
+  return focused.length === 1 ? focused[0].threadId : null;
+}
+
+export function handoffPrepareInput(assistantId: string, source: HandoffSource): RpcInput<'handoffPrepare'> {
+  return { assistantId, source: omitUndefined(source) };
+}
+
+export function handoffSendInput(ticket: string, requestId: string, comment: string,
+  execution?: Extract<RpcInput<'handoffSend'>, { kind: 'first' }>['execution']): RpcInput<'handoffSend'> {
+  const confirmation = { ticket, requestId, comment };
+  return execution ? { ...confirmation, kind: 'first', execution: omitUndefined(execution) } : { ...confirmation, kind: 'existing' };
+}
+
+export function handoffExecutionFrom(request: NewThreadRequest, prompt: string) {
+  const { input, sendAt, ...selection } = request;
+  const [message] = input;
+  if (sendAt !== undefined || input.length !== 1 || message?.type !== 'text' || message.text !== prompt ||
+      message.mentions?.length || message.visibility) return null;
+  const execution = handoffExecution.safeParse(omitUndefined(selection));
+  return execution.success ? execution.data : null;
 }
 
 export function handoffSourceAllowed(threadId: string,

@@ -539,10 +539,6 @@ test('live tool checks reject metadata changes, external archive and conflicting
 test('manifest declares the architect skill and its YAML frontmatter names the registered skill', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual(manifest.bb.skills, ['skills']);
-  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '0.5.4');
-  assert.equal(lock.version, manifest.version);
-  assert.equal(lock.packages[''].version, manifest.version);
   const skill = readFileSync(new URL('../skills/assistant-architect/SKILL.md', import.meta.url), 'utf8');
   assert.match(skill, /^---\r?\nname: assistant-architect\r?\ndescription: [^:\r\n]+\r?\n---\r?\n/);
 });

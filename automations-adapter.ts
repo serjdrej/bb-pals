@@ -34,6 +34,8 @@ const messages: Record<WatchErrorCode, string> = {
   LAUNCH_UNCERTAIN: 'Пока не удалось подтвердить создание треда.',
   INVALID_AUTOMATION: 'Automations отклонил параметры расписания или исполнения.',
   ROUTINE_UNCERTAIN: 'Пока не удалось подтвердить изменение автоматизации.',
+  SELECTION_MISMATCH: 'Выделение не совпало с исходным текстом. Можно отдельно предпросмотреть целое сообщение.',
+  INVALID_COMMENT: 'Введите комментарий от 1 до 2000 символов.',
 };
 
 export class WatchFault extends Error {

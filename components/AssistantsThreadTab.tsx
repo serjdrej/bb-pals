@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  experimental_useRpcQuery, experimental_useSidebarThreads, experimental_useTabVisible, ThreadChat, useBbNavigate,
+  experimental_useFixedTabTarget, experimental_useRpcQuery, experimental_useSidebarThreads, experimental_useTabVisible, ThreadChat, useBbNavigate,
   type ExperimentalThreadTabProps, type PluginSidebarThread,
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type AttentionSummary } from '../rpc.ts';
@@ -9,8 +9,11 @@ import {
   inboxBadge, profileStatus, rootAttention, setAssistantsTabScreen, type AssistantsTabScreen,
 } from '../ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from '../use-assistant-attention.ts';
+import { assistantsThreadTabRef, validateHandoffTabTarget } from '../handoff-target.ts';
+import { createHandoffChannel, newHandoffDraft, overlayHandoff, restoreHandoffFocus, takeHandoffDraft } from '../handoff-store.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { FirstChat } from './FirstChat.tsx';
+import { HandoffComposer } from './HandoffComposer.tsx';
 import { PanelIcon, StatusGlyph } from './PanelUi.tsx';
 
 const listScreen = { kind: 'list' } as const;
@@ -63,9 +66,28 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const screen = screens.get(threadId) ?? listScreen;
   const profile = screen.kind === 'list' ? undefined : list.data?.find(profile =>
     profile.id === screen.assistantId && !profile.archived && !profile.rootUnavailable);
-  const rootId = assistantTabRootId(tabVisible, screen, profile);
-  const showHandoff = screen.kind === 'handoff';
-  const showList = !showHandoff && !profile;
+  const channels = useRef(new Map<string, ReturnType<typeof createHandoffChannel>>());
+  const channel = useMemo(() => {
+    const draftChannel = channels.current.get(threadId) ?? createHandoffChannel();
+    channels.current.set(threadId, draftChannel);
+    return draftChannel;
+  }, [threadId]);
+  const { active } = useSyncExternalStore(channel.subscribe, channel.snapshot);
+  const targetState = experimental_useFixedTabTarget(assistantsThreadTabRef);
+  const applied = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    if (!tabVisible || !targetState || applied.current.get(threadId) === targetState.sequence) return;
+    applied.current.set(threadId, targetState.sequence);
+    const { target } = targetState;
+    if (validateHandoffTabTarget(target)) {
+      const draft = takeHandoffDraft(target);
+      if (target.sourceThreadId === threadId) channel.open(draft ?? { id: target.draftId, source: null, initiator: null });
+      else if (draft) overlayHandoff.open(draft);
+    }
+    targetState.clear();
+  }, [channel, tabVisible, targetState, threadId]);
+  const rootId = assistantTabRootId(tabVisible && !active, screen, profile);
+  const showList = !profile;
 
   const previouslyVisible = useRef<boolean | undefined>(undefined);
   const refresh = useCallback(async () => {
@@ -84,6 +106,7 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
 
   const focusRequestedFor = useRef<string | null>(null);
   const focusTarget = useRef<HTMLButtonElement>(null);
+  const handoffButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!tabVisible || focusRequestedFor.current !== threadId) return;
     focusRequestedFor.current = null;
@@ -102,7 +125,7 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const firstChatKey = profile && assistantTabFirstChatKey(threadId, profile.id);
   return <section key={threadId} className="assistants-panel assistants-thread-tab bg-background text-foreground" aria-label="Помощники">
     <header className="assistants-thread-head">
-      {showList ? (
+      {active ? <h2 className="assistants-page-title">Передать помощнику</h2> : showList ? (
         <button type="button" ref={focusTarget} className="assistants-button assistants-side-inbox"
           onClick={() => navigate.toPluginPanel('assistants', { subPath: 'inbox' })}>
           <PanelIcon name="inbox" /><span className="assistants-inbox-label">Входящие</span>
@@ -112,30 +135,35 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
         </button>
       ) : <div className="assistants-thread-heading">
         <button type="button" ref={focusTarget} className="assistants-button assistants-quiet"
-          onClick={() => open(showHandoff && profile ? { kind: 'profile', assistantId: profile.id } : listScreen)}>
-          <PanelIcon name="back" />{showHandoff && profile ? 'К чату' : 'К списку'}
+          onClick={() => open(listScreen)}>
+          <PanelIcon name="back" />К списку
         </button>
         {profile && <>
           <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={24} />
           <h2 className="truncate" title={profile.name}>{profile.name}</h2>
         </>}
       </div>}
-      {!showHandoff && <div className="assistants-thread-actions">
+      {!active && <div className="assistants-thread-actions">
         {profile && <button type="button" className="assistants-button assistants-quiet"
           onClick={() => navigate.toPluginPanel('assistants', { subPath: profile.id })}>
           <PanelIcon name="external" />Открыть полностью
         </button>}
-        <button type="button" className="assistants-button"
-          onClick={() => open({ kind: 'handoff', assistantId: profile?.id ?? null })}>Передать контекст этого треда</button>
+        <button ref={handoffButton} type="button" className="assistants-button" onClick={event => {
+          channel.open(newHandoffDraft({ kind: 'thread', threadId }, {
+            initiator: event.currentTarget, ...(profile && { assistantId: profile.id }),
+          }));
+        }}>Передать контекст этого треда</button>
       </div>}
     </header>
     {failed && <div className="assistants-thread-feedback assistants-query-error" role="status">
       <p className="assistants-hint">{stale ? 'Данные могут быть устаревшими.' : 'Не удалось обновить данные вкладки.'}</p>
       <button type="button" className="assistants-button" disabled={fetching} onClick={() => void refresh()}>Повторить</button>
     </div>}
-    {showHandoff ? (
+    {active ? (
       <div className="assistants-thread-content assistants-main-scroll">
-        <p className="assistants-hint">Передача контекста пока недоступна.</p>
+        <HandoffComposer channel={channel} profiles={list.data ?? []} loading={list.isLoading}
+          listError={false} onRefresh={() => void list.refetch()} visible={tabVisible}
+          onClose={() => restoreHandoffFocus(channel.close(), () => handoffButton.current)} />
       </div>
     ) : showList ? (
       <div className="assistants-thread-content assistants-main-scroll">

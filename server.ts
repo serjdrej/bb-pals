@@ -22,7 +22,7 @@ import { automationsAdapter, failure, recipient, WatchFault, type Automation } f
 import { acceptWatchBatch, inboxUpgradeReason, inspectInstallation, pilotVersion, watchPilotTarget, watchService } from './watch-service.ts';
 import { routineService } from './routine-service.ts';
 import { attentionService } from './attention-service.ts';
-import { handoffService } from './handoff-service.ts';
+import { handoffDeliveryError, handoffService } from './handoff-service.ts';
 import { modelAdvisor, modelPlacements } from './model-advisor.ts';
 import { templateService } from './template-service.ts';
 
@@ -96,7 +96,6 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const workThread = db.prepare(`SELECT 1 FROM assistant_work_launches WHERE thread_id=?
     UNION ALL SELECT 1 FROM assistant_inbox_items WHERE work_thread_id=? LIMIT 1`);
   const knownWork = (threadId: string) => !!workThread.get(threadId, threadId);
-  const handoff = handoffService(bb, db, knownWork);
   bb.events.on('thread.deleted', ({ thread }) => invalidate([handoffSourceTag(thread.id)]));
   const rootOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
   const bindRoot = db.prepare(`UPDATE assistant_profiles SET root_thread_id=?, root_start_nonce=NULL,
@@ -505,7 +504,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar));
   const templates = templateService(db, transaction, invalidate, { models, memory, push, saveProfile: saveBlueprintProfile });
 
-  async function targetRoot(row: StoredProfile) {
+  async function targetRoot(row: StoredProfile, requireOwnerClaim = false) {
     if (row.root_start_nonce) throw new WatchFault('CONFLICT', 'Запуск корневого чата ещё не завершён.');
     const threadId = row.root_thread_id;
     if (!threadId) return null;
@@ -520,8 +519,12 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     const actual = await read();
     if (actual.archivedAt != null || actual.deletedAt != null) throw new WatchFault('FORBIDDEN', 'Корневой чат архивирован или удалён.');
     const role = roleOf(actual, pluginMetadata, actual.originPluginId === bb.pluginId);
+    // An imported root uses its own thread id as the profile id.
+    const mismatchedClaim = requireOwnerClaim && (actual.id !== row.id
+      ? actual.originPluginId !== bb.pluginId || pluginMetadata.assistantId !== row.id
+      : pluginMetadata.assistantId !== undefined && pluginMetadata.assistantId !== row.id);
     if (actual.id !== threadId || actual.originKind === 'fork' || actual.lifecycleOwnerThreadId != null ||
-      (pluginMetadata?.kind === 'assistant-root' && pluginMetadata.assistantId !== row.id) ||
+      (pluginMetadata.kind === 'assistant-root' && pluginMetadata.assistantId !== row.id) || mismatchedClaim ||
       role.role !== 'root' || role.assistantId !== row.id)
       throw new WatchFault('TARGET_CHANGED', 'Привязка корневого чата не подтверждена.');
     return actual;
@@ -534,10 +537,69 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     finally { operations.delete(id); }
   }
 
+  // Callers hold the profile lock across the last binding check and initial dispatch.
+  async function launchRoot(id: string, request: NewThreadRequest, handoff = false) {
+    const row = profile(id);
+    const startNonce = randomUUID();
+    if (!db.prepare(`UPDATE assistant_profiles SET root_start_nonce=? WHERE id=?
+      AND root_thread_id IS NULL AND root_start_nonce IS NULL`).run(startNonce, id).changes)
+      throw new WatchFault(handoff ? 'TARGET_CHANGED' : 'LAUNCH_UNCERTAIN');
+    const offered = row.onboarding_state === 'offered';
+    if (offered) invalidate(['assistants']);
+    const pluginMetadata = { kind: 'assistant-root', assistantId: id, startNonce };
+    const thread = await bb.sdk.threads.spawn({ ...request, title: row.name, visibility: 'hidden', pluginMetadata })
+      .catch((error: unknown) => {
+        const fault = handoff ? handoffDeliveryError(error) : undefined;
+        if (fault ? fault.code !== 'LAUNCH_UNCERTAIN' : spawnInputRejected(error)) {
+          db.prepare('UPDATE assistant_profiles SET root_start_nonce=NULL WHERE id=? AND root_thread_id IS NULL AND root_start_nonce=?')
+            .run(id, startNonce);
+          if (offered) invalidate(['assistants']);
+        }
+        throw fault ?? error;
+      });
+    try {
+      const role = roleOf(thread, pluginMetadata, thread.originPluginId === bb.pluginId);
+      if (role.role === 'pending') bindRoot.run(thread.id, id, startNonce);
+      if ((role.role !== 'root' && role.role !== 'pending') || profile(id).root_thread_id !== thread.id)
+        throw new WatchFault('TARGET_CHANGED');
+      refresh();
+      return { threadId: thread.id };
+    } catch (error) {
+      throw handoff ? handoffDeliveryError(error) : error;
+    }
+  }
+
   const architect = architectService(bb, db, transaction, invalidate, {
     hasRoleConflict: id => !!rootOwner.get(id) || knownWork(id),
     saveProfile: saveBlueprintProfile, activeAssistant, profile, push, memory, routines, models,
     checkTemplate: templates.current, targetRoot, withProfileOperation,
+  });
+  const handoff = handoffService(bb, db, knownWork, {
+    async withProfileOperation(id, action) {
+      const previous = (readProfile.get(id) as ProfileRow | undefined)?.root_thread_id;
+      try { return await withProfileOperation(id, action); }
+      finally {
+        const current = (readProfile.get(id) as ProfileRow | undefined)?.root_thread_id;
+        if (current && current !== previous) resumeAfterBinding(id);
+      }
+    },
+    async destination(id, sourceThreadId) {
+      let row = profile(id);
+      if (!row.root_thread_id && !row.root_start_nonce) {
+        await scan();
+        row = profile(id);
+      }
+      if (row.root_thread_id === sourceThreadId || id === sourceThreadId)
+        throw new WatchFault('FORBIDDEN', 'Нельзя передать контекст в тот же тред.');
+      if (row.root_start_nonce || disputedRoots.has(id))
+        throw new WatchFault('TARGET_CHANGED', 'Привязка чата помощника ещё не подтверждена.');
+      const root = await targetRoot(row, true);
+      if (root) return { kind: 'existing', rootThreadId: root.id };
+      if (!id.startsWith('asst_'))
+        throw new WatchFault('TARGET_CHANGED', 'Привязка чата помощника недоступна.');
+      return { kind: 'first', preferences: preferences.parse(JSON.parse(row.preferences_json)) };
+    },
+    start: (id, request) => launchRoot(id, request, true),
   });
   registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate);
   registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, observer.observe, prRefresh, push.evaluate);
@@ -608,6 +670,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     blueprintApply: input => result(() => architect.apply(input)),
     attentionSummary: () => result(attention),
     handoffEligibility: input => result(() => handoff.eligibility(input)),
+    handoffPrepare: input => result(() => handoff.prepare(input)),
+    handoffSend: input => result(() => handoff.send(input)),
     routineList: input => result(() => routines.list(input)),
     routineGet: input => result(() => routines.get(input)),
     routineCreate: input => result(() => routines.create(input)),
@@ -724,42 +788,16 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     },
     async start({ id, request }) {
       if (operations.has(id)) throw new Error('Помощник уже открывает чат.');
-      operations.add(id);
       try {
-        if (!readProfile.get(id)) throw new Error('Профиль помощника не найден.');
-        const { threads, conflicts } = await scan();
-        if (conflicts.has(id)) throw new WatchFault('CONFLICT');
-        const attached = threads.get(id);
-        if (attached) return { threadId: attached.id };
-        const { name } = profile(id);
-        const startNonce = randomUUID();
-        if (!db.prepare(`UPDATE assistant_profiles SET root_start_nonce=? WHERE id=?
-          AND root_thread_id IS NULL AND root_start_nonce IS NULL`).run(startNonce, id).changes)
-          throw new WatchFault('LAUNCH_UNCERTAIN');
-        const offered = profile(id).onboarding_state === 'offered';
-        if (offered) invalidate(['assistants']);
-        const pluginMetadata = { kind: 'assistant-root', assistantId: id, startNonce };
-        const thread = await bb.sdk.threads.spawn({
-          ...(request as NewThreadRequest),
-          title: name,
-          visibility: 'hidden',
-          pluginMetadata,
-        }).catch((error: unknown) => {
-          if (spawnInputRejected(error)) {
-            db.prepare('UPDATE assistant_profiles SET root_start_nonce=NULL WHERE id=? AND root_thread_id IS NULL AND root_start_nonce=?')
-              .run(id, startNonce);
-            if (offered) invalidate(['assistants']);
-          }
-          throw error;
+        return await withProfileOperation(id, async () => {
+          if (!readProfile.get(id)) throw new Error('Профиль помощника не найден.');
+          const { threads, conflicts } = await scan();
+          if (conflicts.has(id)) throw new WatchFault('CONFLICT');
+          const attached = threads.get(id);
+          if (attached) return { threadId: attached.id };
+          return launchRoot(id, request as NewThreadRequest);
         });
-        const role = roleOf(thread, pluginMetadata, thread.originPluginId === bb.pluginId);
-        if (role.role === 'pending') bindRoot.run(thread.id, id, startNonce);
-        if ((role.role !== 'root' && role.role !== 'pending') || profile(id).root_thread_id !== thread.id)
-          throw new WatchFault('TARGET_CHANGED');
-        refresh();
-        return { threadId: thread.id };
       } finally {
-        operations.delete(id);
         if ((readProfile.get(id) as ProfileRow | undefined)?.root_thread_id)
           resumeAfterBinding(id);
       }

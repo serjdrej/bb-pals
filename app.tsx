@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
-  definePluginApp, experimental_useRpcQuery, experimental_useSidebarThreads, ThreadChat, useBbNavigate, useRpc,
+  definePluginApp, experimental_THREAD_ACTION_GROUPS, experimental_useRpcQuery, experimental_useSidebarThreads, ThreadChat, useBbNavigate, useRpc,
   type PluginNavPanelProps,
 } from '@get-bb/plugin-sdk/app';
 import { AssistantAvatar } from './components/AssistantAvatar.tsx';
@@ -8,6 +8,7 @@ import { AssistantBuilder } from './components/AssistantBuilder.tsx';
 import { AssistantSidebar } from './components/AssistantSidebar.tsx';
 import { AssistantsThreadTab, useAssistantsTabVisible } from './components/AssistantsThreadTab.tsx';
 import { FirstChat } from './components/FirstChat.tsx';
+import { HandoffOverlay, openHandoff, useThreadHandoffData } from './components/HandoffOverlay.tsx';
 import { InboxFilter, InboxItemScreen, InboxPanel } from './components/InboxPanel.tsx';
 import { MemoryPanel } from './components/MemoryPanel.tsx';
 import { PanelIcon, PanelTooltip, StatusGlyph } from './components/PanelUi.tsx';
@@ -18,7 +19,7 @@ import { prepareTemplateInterview } from './panel-session.ts';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
 import { assistantsThreadTabRef } from './handoff-target.ts';
 import { assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
-import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, inboxBadge, inboxPath, profileStatus, resolveProfile,
+import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, handoffMessageSource, inboxBadge, inboxPath, profileStatus, resolveProfile,
   sidebarViewport, templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from './use-assistant-attention.ts';
 import { useVisiblePolling } from './use-visible-polling.ts';
@@ -541,4 +542,23 @@ export default definePluginApp(app => {
     experimental_useBadge: useAssistantsBadge });
   app.slots.experimental_tab({ ...assistantsThreadTabRef, title: 'Помощники', icon: 'Bot', layout: 'flush',
     component: AssistantsThreadTab, useVisible: useAssistantsTabVisible });
+  app.slots.experimental_appOverlay({ id: 'handoff', component: HandoffOverlay });
+  app.slots.messageAction({
+    id: 'handoff-message', title: 'Передать помощнику', icon: 'Bot',
+    run(ctx) {
+      const draft = handoffMessageSource(ctx);
+      if (draft) openHandoff(draft.source, ctx.experimental_panel, draft.selectionTooLong);
+    },
+  });
+  app.slots.experimental_threadAction({
+    id: 'handoff-thread', title: 'Передать помощнику', icon: 'Bot',
+    group: experimental_THREAD_ACTION_GROUPS.open, placement: 'menu', useData: useThreadHandoffData,
+    item({ thread, data, experimental_panel }) {
+      if (!data?.allowed(thread.id)) return null;
+      return { label: 'Передать помощнику', icon: 'Bot', run() {
+        openHandoff({ kind: 'thread', threadId: thread.id },
+          data.focused.current === thread.id ? experimental_panel : null);
+      } };
+    },
+  });
 });

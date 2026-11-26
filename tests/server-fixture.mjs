@@ -95,6 +95,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   let spawned = 0;
   const threads = {
     output: t.mock.fn(async () => ({ output: 'Последний ответ' })),
+    message: t.mock.fn(async () => { throw Object.assign(Error('missing'), { status: 404 }); }),
+    send: t.mock.fn(async () => ({ ok: true, delivery: 'sent', messageSequence: 42 })),
     interactions: { list: t.mock.fn(async () => []) },
     get: t.mock.fn(async ({ threadId }) => {
       const row = rows.find(t => t.id === threadId);

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
 import { assistantsRpc } from '../rpc.ts';
 import { assistantsThreadTabRef } from '../handoff-target.ts';
+import { createHandoffChannel, newHandoffDraft, stashHandoffDraft, takeHandoffDraft } from '../handoff-store.ts';
 import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
 import {
   appliedRoutineState, assistantRoute, attentionBadge, automaticRailScope, automationUrl, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
@@ -13,12 +14,78 @@ import {
   rootStartInput, routineInputs, sidebarDragWidth, sidebarKeyWidth, sidebarViewport, snoozeOptions, syncSidebarRail, timeToMinutes, toggleSidebarRail,
   watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
-  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, handoffSourceAllowed, rootAttention, setAssistantsTabScreen,
+  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, handoffExecutionFrom, handoffFocusedThread, handoffMessageSource,
+  handoffSourceAllowed, rootAttention, setAssistantsTabScreen,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
 const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+
+test('message actions bind the original thread and steer sequence, and quarantine oversized selections', () => {
+  const threadId = 'thr_source';
+  const ctx = { threadId, message: { threadId, id: 'msg_4', experimental_messageSeq: 4, sourceSeqEnd: 9, text: 'private text' } };
+  const source = { kind: 'message', threadId, messageId: 'msg_4', seq: 4 };
+  assert.deepEqual(handoffMessageSource(ctx), { source });
+  assert.deepEqual(handoffMessageSource({ ...ctx, selectedText: '😀'.repeat(6000) }),
+    { source: { ...source, selectedText: '😀'.repeat(6000) } });
+  assert.deepEqual(handoffMessageSource({ ...ctx, selectedText: '😀'.repeat(6001) }), { source, selectionTooLong: true });
+  assert.equal(handoffMessageSource({ ...ctx, threadId: 'thr_wrong' }), null);
+  assert.equal(handoffMessageSource({ ...ctx, message: { ...ctx.message, experimental_messageSeq: 0 } }), null);
+});
+
+test('the menu can route to a fixed tab only for an unambiguous focused thread', () => {
+  const left = { threadId: 'thr_left', isFocused: false };
+  const right = { threadId: 'thr_right', isFocused: true };
+  assert.equal(handoffFocusedThread('thr_right', null), 'thr_right');
+  assert.equal(handoffFocusedThread('thr_left', { panes: [left, right] }), 'thr_right');
+  assert.equal(handoffFocusedThread('thr_left', { panes: [left, { ...right, isFocused: false }] }), null);
+  assert.equal(handoffFocusedThread('thr_left', { panes: [{ ...left, isFocused: true }, right] }), null);
+  assert.equal(handoffFocusedThread('thr_left', { panes: [left, { ...right, threadId: null }] }), null);
+});
+
+test('handoff draft targets are private to their source and claimable once; split channels keep comments independent', () => {
+  const current = newHandoffDraft({ kind: 'message', threadId: 'thr_a', seq: 4, messageId: 'msg_4', selectedText: 'private' },
+    { initiator: null });
+  const incoming = newHandoffDraft({ kind: 'thread', threadId: 'thr_a' }, { initiator: null });
+  const target = stashHandoffDraft(current);
+  assert.deepEqual(target, { v: 1, draftId: current.id, sourceThreadId: 'thr_a' });
+  assert.equal(takeHandoffDraft({ ...target, sourceThreadId: 'thr_b' }), undefined);
+  assert.equal(takeHandoffDraft(target), current);
+  assert.equal(takeHandoffDraft(target), undefined);
+  const left = createHandoffChannel(), right = createHandoffChannel();
+  const events = [];
+  const unsubscribe = left.subscribe(() => events.push(left.snapshot()));
+  left.open(current);
+  left.update(current.id, { comment: 'Черновик' });
+  left.open(incoming);
+  assert.equal(left.snapshot().incoming, incoming);
+  assert.equal(right.snapshot().active, null);
+  left.keep();
+  assert.equal(left.snapshot().active.comment, 'Черновик');
+  left.open(incoming);
+  left.update(current.id, { sending: true });
+  left.replace();
+  assert.equal(left.close(), undefined);
+  assert.equal(left.snapshot().active.draft, current);
+  left.update(current.id, { sending: false });
+  left.replace();
+  assert.equal(left.snapshot().active.draft, incoming);
+  assert.equal(left.snapshot().active.comment, '');
+  assert.equal(events.length, 8);
+  unsubscribe();
+});
+
+test('first-chat settings preserve SDK execution options and reject scheduling, attachments and rich input', () => {
+  const { input: _input, sendAt: _sendAt, ...execution } = composerRequest;
+  const prompt = 'Подтвердить настройки первого чата';
+  const request = { ...execution, input: [{ type: 'text', text: prompt, mentions: [] }] };
+  assert.deepEqual(handoffExecutionFrom(request, prompt), execution);
+  for (const patch of [{ sendAt: Date.now() }, { input: [...request.input, ...composerRequest.input.slice(1)] },
+    { input: [{ ...request.input[0], text: 'Другое содержимое' }] },
+    { input: [{ ...request.input[0], mentions: [{ resource: { kind: 'thread' } }] }] },
+    { providerId: '' }]) assert.equal(handoffExecutionFrom({ ...request, ...patch }, prompt), null);
+});
 
 test('the Assistants fixed tab accepts only a v1 handoff target with two nonempty identifiers', () => {
   const { id, context, availability, experimental_target: { validate } } = assistantsThreadTabRef;
