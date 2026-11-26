@@ -3,8 +3,8 @@ import {
   experimental_useRpcQuery, ThreadChat, useRpc, type NewThreadRequest,
 } from '@get-bb/plugin-sdk/app';
 import { rememberInterview, selectedInterview, sessionValue } from '../panel-session.ts';
-import { assistantsRpc, type AssistantPreferences, type AssistantProfile, type RpcData } from '../rpc.ts';
-import { builderInputs, type BuilderDraft } from '../ui-logic.ts';
+import { assistantsRpc, type AssistantPreferences, type AssistantProfile, type RpcData, type RpcInput } from '../rpc.ts';
+import { builderInputs, type BuilderDraft, type TemplateAdaptationInput } from '../ui-logic.ts';
 import { BlueprintEditor } from './BlueprintEditor.tsx';
 import { InterviewComposer } from './InterviewComposer.tsx';
 import { defaultPreferences } from './ProfileEditor.tsx';
@@ -25,48 +25,44 @@ function newer(a: Interview | undefined, b: Interview | undefined) {
   return stateOrder[a.state] >= stateOrder[b.state] ? a : b;
 }
 
-export function AdaptationEntry({ name, instructions, onBack, backLabel }: {
-  name?: string; instructions?: string; onBack(): void; backLabel: string;
-}) {
-  return <div className="assistants-main-scroll">
-    <section className="assistants-template-page">
-      {name && <h3 className="assistants-page-title">{name}</h3>}
-      {instructions && <p className="assistants-note-body">{instructions}</p>}
-      <p className="assistants-hint">Запуск интервью с этим контекстом станет доступен на следующем шаге.</p>
-      <div className="assistants-actions">
-        <button type="button" className="assistants-button" onClick={onBack}>{backLabel}</button>
-      </div>
-    </section>
-  </div>;
-}
-
-export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, onOpen }: {
+export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = 'interview', onOpen, target, template }: {
   mobile: boolean;
   profiles: AssistantProfile[];
-  manualForm: ReactNode;
-  initialMode: 'interview' | 'manual';
+  manualForm?: ReactNode;
+  initialMode?: 'interview' | 'manual';
   onOpen(path: string): void;
+  target?: AssistantProfile;
+  template?: { id: string; staged?: TemplateAdaptationInput; prepare: ReactNode };
 }) {
   const rpc = useRpc<typeof assistantsRpc>();
-  const active = experimental_useRpcQuery({ contract: assistantsRpc, method: 'interviewActive', input: builderInputs.interviewActive() });
-  const [selection, setSelection] = useState<string | null | undefined>(() => selectedInterview());
-  const [reservation, setReservation] = useState(() => sessionValue(pendingKey));
-  const [history, setHistory] = useState(() => (sessionValue(historyKey) ?? '').split(',')
+  const scope: RpcInput<'interviewActive'>['scope'] = target ? { targetAssistantId: target.id } : template ? { templateId: template.id } : undefined;
+  const suffix = target ? '.target.' + target.id : template ? '.template.' + template.id : '';
+  const scopedSelection = 'bb-assistants.interview.selected' + suffix;
+  const active = experimental_useRpcQuery({ contract: assistantsRpc, method: 'interviewActive', input: builderInputs.interviewActive(scope) });
+  const [selection, setSelection] = useState<string | null | undefined>(() => {
+    if (!scope) return selectedInterview();
+    const saved = sessionValue(scopedSelection);
+    return saved === '' ? null : saved;
+  });
+  const [reservation, setReservation] = useState(() => sessionValue(pendingKey + suffix));
+  const [history, setHistory] = useState(() => (sessionValue(historyKey + suffix) ?? '').split(',')
     .filter(interviewId => assistantsRpc.interviewGet.input.safeParse(builderInputs.interviewGet(interviewId)).success));
   const [observed, setObserved] = useState<Interview>();
   const [mode, setMode] = useState(initialMode);
   const [scratch, setScratch] = useState(true);
   const [tab, setTab] = useState<Tab>('interview');
   const [drafts, setDrafts] = useState<Record<string, BuilderDraft | undefined>>({});
-  const [composeKey, setComposeKey] = useState(() => sessionValue(composerKey) ?? 'initial');
+  const [composeKey, setComposeKey] = useState(() => sessionValue(composerKey + suffix) ?? 'initial' + suffix);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [unknownStart, setUnknownStart] = useState(false);
   const [requestMissing, setRequestMissing] = useState(false);
   const pending = useRef(false);
   const startId = useRef(reservation);
-  const latestPreferences = useRef(defaultPreferences);
-  const [preferences, setPreferences] = useState<AssistantPreferences>(defaultPreferences);
+  const scopedPreferences = target ? { ...target.preferences, projectId: target.rootProjectId ?? target.preferences.projectId, model: null }
+    : template?.staged?.draft.profile.preferences;
+  const latestPreferences = useRef(scopedPreferences ?? defaultPreferences);
+  const [preferences, setPreferences] = useState<AssistantPreferences>(latestPreferences.current);
   const activeInterview = active.data?.ok ? active.data.data : undefined;
   const interviewId = reservation ?? (selection === undefined ? activeInterview?.interviewId : selection);
   const lookup = experimental_useRpcQuery({
@@ -114,14 +110,19 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, on
       return [...previous, id];
     });
   }
-  useLayoutEffect(() => { sessionValue(historyKey, history.join(',')); }, [history]);
+  useLayoutEffect(() => { sessionValue(historyKey + suffix, history.join(',')); }, [history, suffix]);
+
+  function persistSelection(id: string | null | undefined) {
+    if (suffix) sessionValue(scopedSelection, id === undefined ? null : id ?? '');
+    else rememberInterview(id);
+  }
 
   useLayoutEffect(() => {
     if (!reservation || pending.current || unknownStart || interview?.interviewId !== reservation ||
       interview.state === 'starting' || interview.state === 'uncertain') return;
     setSelection(interview.interviewId);
-    rememberInterview(interview.interviewId);
-    sessionValue(pendingKey, null);
+    persistSelection(interview.interviewId);
+    sessionValue(pendingKey + suffix, null);
     setReservation(undefined);
     if (interview.state === 'failed') startId.current = undefined;
   }, [reservation, interview, unknownStart]);
@@ -131,12 +132,12 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, on
     if (interviewId && (interview || reservation)) remember(interviewId);
     if (next) remember(next);
     if (reservation && next !== reservation) {
-      sessionValue(pendingKey, null);
+      sessionValue(pendingKey + suffix, null);
       setReservation(undefined);
     }
     startId.current = next === reservation ? reservation : undefined;
     setSelection(next);
-    rememberInterview(next);
+    persistSelection(next);
     setError('');
     setUnknownStart(false);
     setRequestMissing(false);
@@ -144,19 +145,19 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, on
     setTab('interview');
     if (next === null) setPreferences(latestPreferences.current);
     const key = crypto.randomUUID();
-    sessionValue(composerKey, key);
+    sessionValue(composerKey + suffix, key);
     setComposeKey(key);
   }
 
   function record(view: Interview) {
     setObserved(view);
     setSelection(view.interviewId);
-    rememberInterview(view.state === 'archived' ? undefined : view.interviewId);
+    persistSelection(view.state === 'archived' ? undefined : view.interviewId);
     remember(view.interviewId);
     setUnknownStart(false);
     setRequestMissing(false);
     if (view.state !== 'starting' && view.state !== 'uncertain') {
-      sessionValue(pendingKey, null);
+      sessionValue(pendingKey + suffix, null);
       setReservation(undefined);
     }
   }
@@ -179,16 +180,27 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, on
 
   function start(request: NewThreadRequest) {
     if (pending.current) return Promise.reject(new Error('Запуск уже выполняется.'));
+    if (target && (target.archived || target.rootStartPending || (target.threadId && request.projectId !== target.rootProjectId)))
+      return Promise.reject(new Error('Для интервью нужен активный помощник и проект его корневого чата.'));
+    if (template && !template.staged) return Promise.reject(new Error('Подготовьте черновик шаблона.'));
     const requestId = startId.current ??= crypto.randomUUID();
-    const input = builderInputs.interviewStart(requestId, request);
+    const input = builderInputs.interviewStart(requestId, request, target ? { targetAssistantId: target.id } : template?.staged);
     if (!assistantsRpc.interviewStart.input.safeParse(input).success)
       return Promise.reject(new Error('Введите первое сообщение и проверьте настройки запуска.'));
     return run(async () => {
-      sessionValue(pendingKey, requestId);
+      sessionValue(pendingKey + suffix, requestId);
       setReservation(requestId);
       setUnknownStart(true);
       const response = await rpc.call('interviewStart', input);
-      if (!response.ok) throw new BuilderActionError(response.message);
+      if (!response.ok) {
+        if (['INVALID_CONFIG', 'NOT_FOUND', 'FORBIDDEN', 'CONFLICT', 'TARGET_CHANGED', 'BUSY'].includes(response.code)) {
+          sessionValue(pendingKey + suffix, null);
+          setReservation(undefined);
+          setUnknownStart(false);
+          startId.current = undefined;
+        }
+        throw new BuilderActionError(response.message);
+      }
       const { projectId, environment } = input.request;
       latestPreferences.current = {
         projectId, hostId: environment.type === 'host' ? environment.hostId ?? null : null,
@@ -230,7 +242,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, on
     if (stored !== undefined) input.expectedRevision = Number(stored);
     void run(async () => {
       setSelection(interview.interviewId);
-      rememberInterview(interview.interviewId);
+      persistSelection(interview.interviewId);
       remember(interview.interviewId);
       sessionValue(archiveKey, String(input.expectedRevision));
       setArchiveRetry(interview.interviewId);
@@ -264,8 +276,10 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, on
   const canStartNew = !!interview || verifyingStart;
   const retryArchive = !!interview && (archiveRetry === interview.interviewId || !!sessionValue(archiveKey));
 
+  if (composing && template && !template.staged && !verifyingStart) return template.prepare;
+
   return <div className="assistants-builder">
-    <nav className="assistants-builder-bar" aria-label="Способ создания помощника">
+    {!scope && <nav className="assistants-builder-bar" aria-label="Способ создания помощника">
       <button type="button" className="assistants-button" aria-pressed={mode === 'interview'} onClick={() => setMode('interview')}>
         Собрать через интервью
       </button>
@@ -274,7 +288,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, on
       }}>
         Вручную / из пресета
       </button>
-    </nav>
+    </nav>}
     {mode === 'interview' && <div className="assistants-builder-bar assistants-builder-tools">
       {canStartNew && <button type="button" className="assistants-button" disabled={busy} onClick={() => choose(null)}>Новое интервью</button>}
       {ids.length > 0 && (ids.length > 1 || !interview) && <label className="assistants-builder-select">
@@ -305,8 +319,12 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, on
           <ThreadChat key={interview.threadId} threadId={interview.threadId} variant="full" className="min-h-0 flex-1" />}
         <div className="assistants-main-scroll assistants-builder-intro"
           hidden={interview?.state === 'open' && !!interview.threadId && !verifyingStart}>
-          {composing && <InterviewComposer key={composeKey} draftKey={'assistant-interview-' + composeKey}
-            preferences={preferences} disabled={verifyingStart || busy} onSubmit={start} />}
+          {composing && target && <p className="assistants-item-inset">
+            SOP и память помощника «{target.name}» будут переданы выбранному провайдеру при запуске интервью.
+          </p>}
+          {composing && target?.archived && <p role="status">Чтобы начать адаптацию, верните помощника из архива.</p>}
+          {composing && !target?.archived && <InterviewComposer key={composeKey} draftKey={'assistant-interview-' + composeKey}
+            preferences={scopedPreferences ?? preferences} disabled={verifyingStart || busy || !!target?.rootStartPending} onSubmit={start} />}
           {verifyingStart && <div className="assistants-item-inset">
             <p role="status">Проверяем, создан ли тред интервью.</p>
             <button type="button" className="assistants-button" disabled={busy} ref={recoveryButton} onClick={reconcile}>Сверить запуск</button>
@@ -328,7 +346,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, on
         role={showTabs ? 'tabpanel' : undefined} aria-labelledby={showTabs ? tabId + '-blueprint' : undefined}>
         {interview ? <BlueprintEditor key={interview.interviewId} interview={interview} draft={drafts[interview.interviewId]}
           onDraft={draft => setDrafts(current => ({ ...current, [interview.interviewId]: draft }))}
-          manual={mode === 'manual'} scratch={scratch} onScratch={setScratch}
+          allowManual={!scope} manual={mode === 'manual'} scratch={scratch} onScratch={setScratch}
           onManual={() => { focusManual.current = true; setScratch(false); setMode('manual'); }}
           profiles={profiles} onOpen={onOpen} /> : null}
         <div className="assistants-blueprint-scratch" hidden={mode !== 'manual' || (!!interview && !scratch)}>{manualForm}</div>

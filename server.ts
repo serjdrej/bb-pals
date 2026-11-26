@@ -305,17 +305,18 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   function remember(row: ProfileRow, a: Automation) {
     observed.set(row.id, { revision: row.watch_revision, mode: a.execution.mode, recipient: recipient(a) });
   }
-  async function actionContext(id: string, revision: number) {
+  type ReadRoot = (id: string) => Promise<{ id: string }>;
+  async function actionContext(id: string, revision: number, readThread: ReadRoot = requireThread) {
     const row = profile(id);
     const k = bound(row, revision);
-    const [thread, a] = await Promise.all([requireThread(id), validAutomation(k)]);
+    const [thread, a] = await Promise.all([readThread(id), validAutomation(k)]);
     checkRevision(profile(id), revision);
     if (!controlMatches(row, a, thread.id)) throw new WatchFault('TARGET_CHANGED');
     remember(row, a);
     return { k, a, thread };
   }
-  async function installation(id: string, revision: number) {
-    const { k, a, thread } = await actionContext(id, revision);
+  async function installation(id: string, revision: number, readThread: ReadRoot = requireThread) {
+    const { k, a, thread } = await actionContext(id, revision, readThread);
     const { version, reason } = inspectInstallation(a, thread.id, (await adapter.host(a)).id);
     checkRevision(profile(id), revision);
     if (!version) throw new WatchFault('UNSUPPORTED', reason ?? undefined);
@@ -495,19 +496,56 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
   const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observer.observe);
   const roles = workRoles(db, bb.pluginId, message => bb.log.warn(message));
+  const models = modelAdvisor(bb.sdk);
+  const saveBlueprintProfile = (id: string, { name, instructions, preferences, avatar }: Parameters<
+    Parameters<typeof architectService>[4]['saveProfile']>[1]) =>
+    writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar));
+  const templates = templateService(db, transaction, invalidate, { models, memory, push, saveProfile: saveBlueprintProfile });
+
+  async function targetRoot(row: StoredProfile) {
+    if (row.root_start_nonce) throw new WatchFault('CONFLICT', 'Запуск корневого чата ещё не завершён.');
+    const threadId = row.root_thread_id;
+    if (!threadId) return null;
+    const read = () => bb.sdk.threads.get({ threadId }).catch(error => {
+      if ((error as { status?: number })?.status === 404) throw new WatchFault('TARGET_CHANGED', 'Корневой чат удалён.');
+      throw new WatchFault('UNAVAILABLE', 'Не удалось проверить корневой чат.');
+    });
+    const [{ pluginMetadata }] = await withMetadata([await read()]).catch(error => {
+      if (error instanceof WatchFault) throw error;
+      throw new WatchFault('UNAVAILABLE', 'Не удалось проверить привязку корневого чата.');
+    });
+    const actual = await read();
+    if (actual.archivedAt != null || actual.deletedAt != null) throw new WatchFault('FORBIDDEN', 'Корневой чат архивирован или удалён.');
+    const role = roleOf(actual, pluginMetadata, actual.originPluginId === bb.pluginId);
+    if (actual.id !== threadId || actual.lifecycleOwnerThreadId != null || role.role !== 'root' || role.assistantId !== row.id)
+      throw new WatchFault('TARGET_CHANGED', 'Привязка корневого чата не подтверждена.');
+    return actual;
+  }
+
+  async function withProfileOperation<T>(id: string, action: () => Promise<T>) {
+    if (operations.has(id)) throw new WatchFault('BUSY');
+    operations.add(id);
+    try { return await action(); }
+    finally { operations.delete(id); }
+  }
+
   const architect = architectService(bb, db, transaction, invalidate, {
     hasRoleConflict: id => !!(rootOwner.get(id) || workThread.get(id, id)),
-    saveProfile: (id, { name, instructions, preferences, avatar }) =>
-      writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar)),
-    activeAssistant, profile, push, memory, routines,
+    saveProfile: saveBlueprintProfile, activeAssistant, profile, push, memory, routines, models,
+    checkTemplate: templates.current, targetRoot, withProfileOperation,
   });
   registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate);
   registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, observer.observe, prRefresh, push.evaluate);
-  registerArchitectTools(bb, db, architect, routines, roleOf, confirmedRoots, async (id, binding) => {
+  registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, async (id, binding, targeted) => {
     const row = profile(id);
     if (row.watch_project_id !== binding.projectId || row.watch_automation_id !== binding.automationId) return;
     try {
-      return service.configGet((await installation(id, row.watch_revision)).version).config;
+      const readRoot = targeted ? async () => {
+        const root = await targetRoot(row);
+        if (!root) throw new WatchFault('NO_THREAD');
+        return root;
+      } : requireThread;
+      return service.configGet((await installation(id, row.watch_revision, readRoot)).version).config;
     } catch { return undefined; }
   });
 
@@ -540,11 +578,6 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     }
   });
 
-  const models = modelAdvisor(bb.sdk);
-  const templates = templateService(db, transaction, invalidate, {
-    models, memory, push, saveProfile: (id, { name, instructions, preferences, avatar }) =>
-      writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar)),
-  });
   bb.rpc.register(assistantsRpc, {
     templateList: input => result(() => templates.list(input)),
     templateGet: input => result(() => templates.get(input)),
@@ -562,10 +595,11 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     modelCatalog: input => result(() => models.page(input)),
     interviewStart: input => result(() => architect.start(input)),
     interviewGet: input => result(() => architect.get(input)),
-    interviewActive: () => result(architect.active),
+    interviewActive: input => result(() => architect.active(input)),
     interviewArchive: input => result(() => architect.archive(input)),
     blueprintGet: ({ interviewId }) => result(() => architect.blueprintView(interviewId)),
     blueprintEdit: input => result(() => architect.edit(input)),
+    blueprintRebase: input => result(() => architect.rebase(input)),
     blueprintApply: input => result(() => architect.apply(input)),
     attentionSummary: () => result(attention),
     routineList: input => result(() => routines.list(input)),

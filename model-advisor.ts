@@ -238,16 +238,14 @@ function discovery(sdk: Sdk) {
 export function modelAdvisor(sdk: Sdk) {
   const discover = discovery(sdk);
 
-  async function readCatalog(route: ModelRoute, selected?: Selected,
-    { tier = 'architect', fresh = false }: { tier?: ModelRecommendationTier; fresh?: boolean } = {}): Promise<Catalog> {
+  async function resolvePlacement(route: ModelRoute) {
     const environment = route.kind === 'environment' ? await sdk.environments.get({ environmentId: route.environmentId })
       .catch(error => { throw placementFault(error); }) : null;
     const hostId = route.kind === 'host' ? route.hostId : environment!.hostId;
     const projectId = route.kind === 'host' ? route.projectId : environment!.projectId;
-    const [host, projects, config] = await Promise.all([
+    const [host, projects] = await Promise.all([
       sdk.hosts.get({ hostId }),
       sdk.projects.list({ includePersonal: true }),
-      sdk.system.config().catch(() => null),
     ]).catch(error => { throw placementFault(error); });
     if (!isActive(host) || (environment && environment.lifecycle.phase !== 'active'))
       throw new WatchFault('UNAVAILABLE', 'Выбранное размещение сейчас недоступно.');
@@ -257,15 +255,23 @@ export function modelAdvisor(sdk: Sdk) {
       throw new WatchFault('UNAVAILABLE', 'На выбранной машине нет рабочей копии проекта.');
     if (!catalogId.safeParse(hostId).success || (projectId && !catalogId.safeParse(projectId).success))
       throw new WatchFault('INVALID_CONFIG', 'Идентификатор размещения недоступен для подбора.');
-    const listRoute = route.kind === 'environment' ? { environmentId: route.environmentId } : { hostId };
-    const [providers, remembered] = await Promise.all([
-      sdk.providers.list(listRoute),
-      projectId ? sdk.projects.defaultExecutionOptions({ projectId }).catch(() => null) : null,
-    ]).catch(error => { throw new WatchFault('UNAVAILABLE', 'Не удалось получить провайдеров для выбранного размещения.'); });
     const placement = {
       route, hostId, hostName: safeCatalogLabel(host.name, 'Машина'), projectId: projectId ?? null,
       projectName: project ? project.kind === 'personal' ? 'Без проекта' : safeCatalogLabel(project.name, 'Проект') : null,
     };
+    return { placement, project };
+  }
+
+  async function readCatalog(route: ModelRoute, selected?: Selected,
+    { tier = 'architect', fresh = false }: { tier?: ModelRecommendationTier; fresh?: boolean } = {}): Promise<Catalog> {
+    const { placement, project } = await resolvePlacement(route);
+    const { hostId, projectId } = placement;
+    const listRoute = route.kind === 'environment' ? { environmentId: route.environmentId } : { hostId };
+    const [providers, remembered, config] = await Promise.all([
+      sdk.providers.list(listRoute),
+      projectId ? sdk.projects.defaultExecutionOptions({ projectId }).catch(() => null) : null,
+      sdk.system.config().catch(() => null),
+    ]).catch(() => { throw new WatchFault('UNAVAILABLE', 'Не удалось получить провайдеров для выбранного размещения.'); });
     const preferences = {
       projectProviderId: remembered?.providerId,
       defaultProviderId: config?.generalSettings.defaultProviderId ?? undefined,
@@ -353,5 +359,5 @@ export function modelAdvisor(sdk: Sdk) {
     };
   }
 
-  return { readCatalog, page };
+  return { resolvePlacement, readCatalog, page };
 }

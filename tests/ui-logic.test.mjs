@@ -135,6 +135,40 @@ test('every builder UI call omits absent optional values before BB and strict RP
   assert.deepEqual(calls.interviewArchive, { interviewId, expectedRevision: 4 });
 });
 
+test('adaptation UI builds JSON-only start, scope, diff confirmation and apply requests', () => {
+  const templateId = 'builtin:releases';
+  const seed = { kind: 'watcher', name: 'Local seed', trigger: null, watchConfig: undefined };
+  const draft = { ...architectBlueprint, routines: [], routineSeeds: [seed], modelRationale: undefined };
+  const blueprint = { version: 1, outcome: 'update_assistant', profile: draft.profile, rationale: draft.rationale,
+    push: draft.push, modelRationale: undefined, memoryOps: [{ block: draft.memory[0], expectedRevision: null }],
+    seedOps: [{ seed, seedId: requestId, expectedRevision: 1 }] };
+  const snapshot = { interviewId, revision: 3, baseDigest: 'a'.repeat(64), currentDigest: 'b'.repeat(64),
+    profileRevision: 4, instructionsRevision: 3, pushRevision: 0, currentRootId: 'thr_root', blueprint,
+    diff: { memory: [{ currentRevision: 2 }], seeds: [{ currentRevision: null }] } };
+  const calls = [
+    ['interviewActive', builderInputs.interviewActive({ targetAssistantId: assistantId })],
+    ['interviewActive', builderInputs.interviewActive({ templateId })],
+    ['interviewStart', builderInputs.interviewStart(requestId, composerRequest, { targetAssistantId: assistantId })],
+    ['interviewStart', builderInputs.interviewStart(requestId, composerRequest, { templateId, expectedRevision: 1,
+      route: { kind: 'host', hostId: 'host_lm' }, draft })],
+    ['blueprintEdit', builderInputs.blueprintEdit(interviewId, 3, blueprint)],
+    ['blueprintRebase', builderInputs.blueprintRebase(snapshot)],
+    ['blueprintApply', builderInputs.blueprintApply(interviewId, 3, requestId, snapshot)],
+    ['blueprintApply', builderInputs.blueprintApply(interviewId, 3, requestId, { ...snapshot, currentRootId: null })],
+  ];
+  for (const [method, input] of calls) {
+    assert.deepEqual(assistantsRpc[method].input.parse(z.json().parse(input)), input, method);
+    assert.deepEqual(JSON.parse(JSON.stringify(input)), input, method);
+  }
+  assert.equal(Object.hasOwn(calls[3][1], 'route'), false);
+  assert.equal(calls[5][1].blueprint.memoryOps[0].expectedRevision, 2);
+  assert.deepEqual(calls[5][1].blueprint.seedOps[0], { seed: { kind: 'watcher', name: 'Local seed', trigger: null },
+    seedId: null, expectedRevision: null });
+  assert.deepEqual(calls[6][1], { interviewId, expectedRevision: 3, requestId, baseDigest: snapshot.baseDigest,
+    expectedProfileRevision: 4, expectedInstructionsRevision: 3, expectedPushRevision: 0, confirmedRootId: 'thr_root' });
+  assert.equal(calls[7][1].confirmedRootId, null);
+});
+
 test('manual profile fields retain the exact interviewed revision, memory, push, and both routines', () => {
   const draft = { blueprint: architectBlueprint, revision: 2 };
   const imported = manualBlueprint(draft);
@@ -159,6 +193,9 @@ test('builder result links and live recovery actions follow the outcome and each
   const waiting = { routineId: 'routine_' + 'b'.repeat(32), name: 'Ritual', kind: 'ritual', status: 'waiting_root' };
   assert.equal(blueprintResultRoute({ outcome: 'new_assistant', assistantId, routines: [failed, waiting] }), assistantId);
   assert.equal(blueprintResultRoute({ outcome: 'add_routine', assistantId, routine: waiting }), assistantId + '/routines');
+  const adapted = { outcome: 'update_assistant', assistantId, profileRevision: 1, changedMemoryKeys: [], seedIds: [] };
+  assert.equal(blueprintResultRoute(adapted), assistantId);
+  assert.equal(blueprintResultRoute({ ...adapted, seedIds: [requestId] }), assistantId + '/routines');
   const oneOff = { outcome: 'one_off', initialPrompt: 'Check once.', preferences: profileInput.preferences };
   const launch = { initialPrompt: oneOff.initialPrompt, preferences: oneOff.preferences, draftKey: 'assistant-one-off-' + interviewId };
   assert.deepEqual(oneOffDestination({ ...oneOff, destination: 'bb' }, interviewId), launch);

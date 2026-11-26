@@ -232,17 +232,40 @@ export function workStartInput(owner: RpcInput<'workPrepare'>,
 }
 
 export const builderInputs = {
-  interviewActive: (): RpcInput<'interviewActive'> => ({}),
-  interviewStart: (requestId: string, request: NewThreadRequest): RpcInput<'interviewStart'> =>
-    ({ requestId, request: omitUndefined(request) }),
+  interviewActive: (scope?: RpcInput<'interviewActive'>['scope']): RpcInput<'interviewActive'> =>
+    scope ? { scope } : {},
+  interviewStart: (requestId: string, request: NewThreadRequest, adaptation?: { targetAssistantId: string } | TemplateAdaptationInput):
+  RpcInput<'interviewStart'> => ({
+    requestId, request: omitUndefined(request),
+    ...(adaptation && ('targetAssistantId' in adaptation ? adaptation : {
+      templateId: adaptation.templateId, expectedRevision: adaptation.expectedRevision, draft: omitUndefined(adaptation.draft),
+    })),
+  }),
   interviewGet: (interviewId: string): RpcInput<'interviewGet'> => ({ interviewId }),
   interviewArchive: ({ interviewId, revision }: RpcData<'interviewGet'>): RpcInput<'interviewArchive'> =>
     ({ interviewId, expectedRevision: revision }),
   blueprintGet: (interviewId: string): RpcInput<'blueprintGet'> => ({ interviewId }),
   blueprintEdit: (interviewId: string, expectedRevision: number, blueprint: Blueprint): RpcInput<'blueprintEdit'> =>
     ({ interviewId, expectedRevision, blueprint: omitUndefined(blueprint) }),
-  blueprintApply: (interviewId: string, expectedRevision: number, requestId: string): RpcInput<'blueprintApply'> =>
-    ({ interviewId, expectedRevision, requestId }),
+  blueprintApply: (interviewId: string, expectedRevision: number, requestId: string,
+    target?: Pick<RpcData<'blueprintGet'>, 'baseDigest' | 'profileRevision' | 'instructionsRevision' | 'pushRevision' | 'currentRootId'>):
+    RpcInput<'blueprintApply'> => ({
+    interviewId, expectedRevision, requestId, ...omitUndefined({
+      baseDigest: target?.baseDigest, expectedProfileRevision: target?.profileRevision,
+      expectedInstructionsRevision: target?.instructionsRevision, expectedPushRevision: target?.pushRevision,
+      confirmedRootId: target?.currentRootId,
+    }),
+  }),
+  blueprintRebase: ({ interviewId, revision, currentDigest, diff, blueprint }: RpcData<'blueprintGet'>): RpcInput<'blueprintRebase'> | undefined => {
+    if (!currentDigest || !diff || blueprint?.outcome !== 'update_assistant') return undefined;
+    return { interviewId, expectedRevision: revision, currentDigest, blueprint: omitUndefined({ ...blueprint,
+      memoryOps: blueprint.memoryOps.map((op, at) => ({ ...op, expectedRevision: diff.memory[at].currentRevision })),
+      seedOps: blueprint.seedOps.map((op, at) => {
+        const expectedRevision = diff.seeds[at].currentRevision;
+        return { ...op, expectedRevision, seedId: expectedRevision === null ? null : op.seedId };
+      }),
+    }) };
+  },
 };
 
 export type BuilderDraft = { blueprint: Blueprint; revision: number };
@@ -263,7 +286,8 @@ export function blueprintConflict(draft: BuilderDraft | undefined, serverRevisio
 }
 
 export function blueprintResultRoute(result: Exclude<BlueprintApplyResult, { outcome: 'one_off' }>) {
-  return result.outcome === 'new_assistant' ? result.assistantId : result.assistantId + '/routines';
+  return result.outcome === 'new_assistant' || (result.outcome === 'update_assistant' && result.seedIds.length === 0)
+    ? result.assistantId : result.assistantId + '/routines';
 }
 
 export function oneOffDestination(result: Extract<BlueprintApplyResult, { outcome: 'one_off' }>, interviewId: string) {

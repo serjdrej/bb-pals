@@ -9,7 +9,8 @@ export interface InterviewClaim {
 
 export interface ThreadRoleInput {
   thread: { id: string; parentThreadId: string | null; sourceThreadId: string | null;
-    lifecycleOwnerThreadId?: string | null; deletedAt?: number | null; archivedAt?: number | null; projectId?: string };
+    lifecycleOwnerThreadId?: string | null; deletedAt?: number | null; archivedAt?: number | null; projectId?: string;
+    visibility?: string };
   pluginMetadata: Readonly<Record<string, unknown>> | null;
   pluginOrigin: boolean;
   knownWork: boolean;
@@ -28,7 +29,8 @@ export type ThreadRole =
 
 export function matchesArchitectThread(thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['pluginMetadata'],
   pluginOrigin: boolean, claim: InterviewClaim) {
-  return pluginOrigin && thread.projectId === claim.project_id && thread.parentThreadId == null &&
+  return pluginOrigin && (thread.visibility === undefined || thread.visibility === 'hidden') &&
+    thread.projectId === claim.project_id && thread.parentThreadId == null &&
     thread.sourceThreadId == null && thread.lifecycleOwnerThreadId == null && thread.deletedAt == null &&
     metadata?.kind === 'assistant-architect' && metadata.interviewId === claim.interview_id && metadata.nonce === claim.nonce;
 }

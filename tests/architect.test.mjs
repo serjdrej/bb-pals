@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { insertRoutineSeed } from '../assistant-storage.ts';
+import { builtinTemplates } from '../builtin-templates.ts';
 import { architectToolNames } from '../work-roles.ts';
-import { oneOffSpawnInput } from '../ui-logic.ts';
+import { builderInputs, oneOffSpawnInput } from '../ui-logic.ts';
 import { architectBlueprint, architectRitual, architectWatcher, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 import { flush, harness, makeThread } from './server-fixture.mjs';
 
@@ -77,7 +79,7 @@ test('first synchronous configure binds a single interview before spawn returns'
     throw Error('spawn response lost after configure');
   });
   const { thread, ...started } = await h.launch(input);
-  assert.deepEqual(started, { interviewId: started.interviewId, threadId: thread.id, state: 'open', revision: 0 });
+  assert.deepEqual(started, { interviewId: started.interviewId, threadId: thread.id, state: 'open', revision: 0, mode: 'create' });
   h.reload();
   assert.deepEqual(await h.rpc('interviewActive'), started);
   assert.deepEqual(h.configureThread(thread).tools, architectToolNames);
@@ -353,12 +355,14 @@ test('a transferred blueprint keeps every field and its waiting ritual activates
   };
   const { interviewId } = await h.launch();
   const blueprint = { ...architectBlueprint, routines: [architectRitual], profile: { ...architectBlueprint.profile, name: 'Edited in manual mode' },
+    routineSeeds: [{ kind: 'watcher', name: 'Seed for later', trigger: null }],
     push: { mode: 'urgent_only', timezone: 'Europe/Moscow', quietHours: { start: 1320, end: 420 }, dailyLimit: 4 } };
   const edited = await h.rpc('blueprintEdit', { interviewId, expectedRevision: 0, blueprint });
   const apply = { interviewId, expectedRevision: edited.revision, requestId: randomUUID() };
   const created = await h.rpc('blueprintApply', apply);
   const { assistantId, routines: [ritual] } = created;
   assert.equal(ritual.status, 'waiting_root');
+  assert.deepEqual((await h.rpc('routineSeedList', { assistantId })).map(row => row.seed), blueprint.routineSeeds);
   assert.equal(external.calls.length, 0);
   const [profile] = await h.call('list');
   assert.deepEqual({ name: profile.name, instructions: profile.instructions, avatar: profile.avatar, preferences: profile.preferences }, blueprint.profile);
@@ -482,7 +486,7 @@ test('archive revokes tools before BB settles, reconciles a lost reply and block
   });
   const archive = { interviewId, expectedRevision: 0 };
   const archived = await h.rpc('interviewArchive', archive);
-  assert.deepEqual(archived, { interviewId, threadId: thread.id, state: 'archived', revision: 1 });
+  assert.deepEqual(archived, { interviewId, threadId: thread.id, state: 'archived', revision: 1, mode: 'create' });
   assert.deepEqual(await h.rpc('interviewArchive', archive), archived);
   assert.equal(h.threads.archive.mock.callCount(), 1);
   assert.equal((await h.rpc('interviewActive')).interviewId, other.interviewId);
@@ -536,9 +540,292 @@ test('manifest declares the architect skill and its YAML frontmatter names the r
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual(manifest.bb.skills, ['skills']);
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.version, '0.5.3');
+  assert.equal(manifest.version, '0.5.4');
   assert.equal(lock.version, manifest.version);
   assert.equal(lock.packages[''].version, manifest.version);
   const skill = readFileSync(new URL('../skills/assistant-architect/SKILL.md', import.meta.url), 'utf8');
   assert.match(skill, /^---\r?\nname: assistant-architect\r?\ndescription: [^:\r\n]+\r?\n---\r?\n/);
+});
+
+const otherId = 'asst_22222222-2222-4222-8222-222222222222';
+const hostId = composerRequest.environment.hostId;
+const drySeed = { kind: 'watcher', name: 'Observe releases', trigger: null };
+const confirmedModel = { providerId: 'codex', model: 'gpt-6-astra', reasoningLevel: 'medium' };
+const updateDraft = {
+  version: 1, outcome: 'update_assistant', rationale: 'Review the scope of release monitoring.',
+  profile: { ...architectBlueprint.profile, name: 'Adapted watch', preferences: { projectId, hostId, model: confirmedModel } },
+  push: architectBlueprint.push, modelRationale: 'Medium covers the recurring analysis.',
+  memoryOps: [], seedOps: [],
+};
+
+function adaptationFixture(t, { beforeModels, ...options } = {}) {
+  const host = { id: hostId, name: 'owner@example.com', status: 'connected', lifecycle: { phase: 'active' } };
+  return fixture(t, { ...options, sdk: {
+    hosts: { list: async () => [host], get: async () => host },
+    projects: { list: async () => [{ id: projectId, kind: 'standard', name: '/secret/path',
+      sources: [{ hostId, path: '/private/workspace' }] }], defaultExecutionOptions: async () => null },
+    environments: { get: async ({ environmentId }) => ({ id: environmentId, hostId, projectId, lifecycle: { phase: 'active' } }) },
+    system: { config: async () => ({ primaryHostId: hostId, generalSettings: {} }) },
+    providers: {
+      list: async () => [{ id: 'codex', available: true, capabilities: { modelCatalogScope: 'workspace' } }],
+      models: async input => {
+        await beforeModels?.(input);
+        return { modelLoadError: null, selectedOnlyModels: [], models: [
+          ...Array.from({ length: 30 }, (_, n) => 'aaa-mini-' + n), confirmedModel.model,
+        ].map(model => ({ id: model, model, reasoningDiscovery: 'known', isDefault: false,
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }], supportedServiceTiers: [] })) };
+      },
+    },
+    ...options.sdk,
+  } });
+}
+
+const targetLaunch = () => ({ ...launchInput(), targetAssistantId: assistantId });
+const startOwner = async h => (await h.call('start', { id: assistantId, request: composerRequest })).threadId;
+const saveBlock = (h, block) => h.rpc('memoryPut', { assistantId, ...block });
+const memoryBlock = architectBlueprint.memory[0];
+const getDraft = (h, interviewId) => h.rpc('blueprintGet', { interviewId });
+const applyDraft = (snapshot, requestId = randomUUID()) =>
+  builderInputs.blueprintApply(snapshot.interviewId, snapshot.revision, requestId, snapshot);
+
+test('targeted tools isolate the bound profile, paginate context and models, and close on freeze', async t => {
+  const h = adaptationFixture(t);
+  await h.call('save', profileInput);
+  await h.call('save', { ...profileInput, id: otherId, name: 'Other private assistant', instructions: 'Other private SOP' });
+  for (let n = 0; n < 9; n++) await saveBlock(h, { ...memoryBlock, key: 'note-' + n });
+  const ordinary = await h.launch();
+  const input = targetLaunch();
+  const [first, second] = await Promise.all([h.launch(input), h.launch(input)]);
+  assert.deepEqual(first, second);
+  const { thread, interviewId } = first;
+  assert.equal(first.mode, 'target');
+  assert.equal(first.targetAssistantId, assistantId);
+  assert.equal((await h.call('interviewStart', { ...input, targetAssistantId: otherId })).code, 'CONFLICT');
+  assert.equal((await h.rpc('interviewActive')).interviewId, ordinary.interviewId);
+  assert.equal((await h.rpc('interviewActive', { scope: { targetAssistantId: assistantId } })).interviewId, interviewId);
+  assert.equal(await h.rpc('interviewActive', { scope: { targetAssistantId: otherId } }), null);
+  const page = await h.tool(catalogTool, {}, thread);
+  assert.deepEqual(Object.keys(page).sort(), ['applied', 'mode', 'modelCatalog', 'revision', 'targetContext']);
+  assert.equal(page.targetContext.profile.instructions, profileInput.instructions);
+  assert.equal(page.targetContext.entries.length, 8);
+  assert.equal(page.modelCatalog.models.length, 25);
+  assert.deepEqual(page.modelCatalog.recommendation, confirmedModel);
+  assert.ok(!page.modelCatalog.models.some(row => row.model === confirmedModel.model));
+  assert.doesNotMatch(JSON.stringify(page), /Other private|owner@example|\/secret\/path|\/private\/workspace|automation_id|external_fingerprint|snapshot/);
+  const next = await h.tool(catalogTool, { targetAfter: page.targetContext.nextAfter, modelAfter: page.modelCatalog.nextCursor }, thread);
+  assert.equal(next.targetContext.entries.length, 1);
+  assert.equal(next.targetContext.nextAfter, null);
+  assert.ok(next.modelCatalog.models.some(row => row.model === confirmedModel.model));
+  assert.equal((await h.tool(catalogTool, { modelAfter: page.modelCatalog.nextCursor }, ordinary.thread)).code, 'INVALID_CONFIG');
+  assert.equal((await h.tool(catalogTool, { targetAfter: page.modelCatalog.nextCursor }, thread)).code, 'INVALID_CONFIG');
+  for (const params of [{ after: otherId }, { target: { projectId, repo: 'get-bb/bb' } }])
+    assert.equal((await h.tool(catalogTool, params, thread)).code, 'FORBIDDEN');
+  const fork = makeThread('thr_target_fork', { sourceThreadId: thread.id });
+  h.rows.push(fork);
+  h.metadata.set(fork.id, h.metadata.get(thread.id));
+  assert.equal((await h.tool(catalogTool, {}, fork)).code, 'FORBIDDEN');
+  const invalid = { ...updateDraft, assistantId: otherId };
+  await assert.rejects(h.tool(setTool, { blueprint: invalid, expectedRevision: 0 }, thread), /Unrecognized key/);
+  assert.equal((await h.tool(setTool, { blueprint: updateDraft, expectedRevision: 0 }, ordinary.thread)).code, 'FORBIDDEN');
+  assert.equal((await h.call('blueprintEdit', { interviewId: ordinary.interviewId, blueprint: updateDraft, expectedRevision: 0 })).code, 'FORBIDDEN');
+  for (const blueprint of [architectBlueprint, oneOff, { version: 1, outcome: 'add_routine', rationale: 'Routine.',
+    assistantId: otherId, routine: architectRitual }]) {
+    assert.equal((await h.tool(setTool, { blueprint, expectedRevision: 0 }, thread)).code, 'FORBIDDEN');
+    assert.equal((await h.call('blueprintEdit', { interviewId, blueprint, expectedRevision: 0 })).code, 'FORBIDDEN');
+  }
+  assert.deepEqual(await h.tool(setTool, { blueprint: updateDraft, expectedRevision: 0 }, thread), { interviewId, revision: 1 });
+  assert.equal((await h.tool(catalogTool, { targetAfter: page.targetContext.nextAfter }, thread)).code, 'INVALID_CONFIG');
+  const applied = await h.rpc('blueprintApply', applyDraft(await getDraft(h, interviewId)));
+  assert.equal(applied.assistantId, assistantId);
+  assert.equal((await h.tool(catalogTool, {}, thread)).code, 'FORBIDDEN');
+  assert.equal((await h.tool(setTool, { blueprint: updateDraft, expectedRevision: 1 }, thread)).code, 'FORBIDDEN');
+  assert.equal((await h.call('list')).find(profile => profile.id === otherId).instructions, 'Other private SOP');
+});
+
+test('a target interview loses access if BB changes its role during model discovery', async t => {
+  let entered, resume;
+  const gate = new Promise(resolve => { resume = resolve; });
+  const discovery = new Promise(resolve => { entered = resolve; });
+  const h = adaptationFixture(t, { beforeModels: () => { entered(); return gate; } });
+  await h.call('save', profileInput);
+  const { thread } = await h.launch(targetLaunch());
+  const read = h.threads.get.mock.calls.length;
+  h.threads.get.mock.mockImplementation(async ({ threadId }) => ({ ...h.rows.find(row => row.id === threadId) }));
+  const pending = h.tool(catalogTool, {}, thread);
+  await discovery;
+  thread.lifecycleOwnerThreadId = 'thr_new_owner';
+  resume();
+  assert.equal((await pending).code, 'FORBIDDEN');
+  assert.ok(h.threads.get.mock.calls.length >= read + 2);
+});
+
+test('target rebase detects memory identity changes and apply is atomic, replayable and safe against an old profile editor', async t => {
+  const h = adaptationFixture(t);
+  await h.call('save', profileInput);
+  const original = await saveBlock(h, memoryBlock);
+  const kept = await saveBlock(h, { ...memoryBlock, key: 'keep' });
+  const { interviewId } = await h.launch(targetLaunch());
+  const { profileRevision: oldProfileRevision, instructionsRevision: oldSopRevision } = await getDraft(h, interviewId);
+  const blueprint = { ...updateDraft, memoryOps: [{ block: { ...memoryBlock, body: 'Review every Friday' }, expectedRevision: original.revision }],
+    seedOps: [{ seed: drySeed, seedId: null, expectedRevision: null }] };
+  const draft = await h.rpc('blueprintEdit', { interviewId, blueprint, expectedRevision: 0 });
+  await h.rpc('memoryDelete', { assistantId, blockId: original.id, expectedRevision: original.revision });
+  const recreated = await saveBlock(h, memoryBlock);
+  assert.notEqual(original.id, recreated.id);
+  assert.equal(original.revision, recreated.revision);
+  const stale = await getDraft(h, interviewId);
+  assert.equal(stale.stale, true);
+  assert.notEqual(stale.currentDigest, draft.baseDigest);
+  assert.equal(stale.diff.memory[0].before.body, memoryBlock.body);
+  assert.equal((await h.call('blueprintApply', applyDraft(draft))).code, 'CONFLICT');
+  const rebased = await h.rpc('blueprintRebase', builderInputs.blueprintRebase(stale));
+  assert.equal(rebased.revision, 2);
+  assert.equal(rebased.stale, false);
+  assert.equal(rebased.applied, false);
+  assert.deepEqual(rebased.diff.preservedMemory, ['keep']);
+  assert.deepEqual(rebased.memoryBudget.includedKeys.sort(), ['cadence', 'keep']);
+  h.db.exec(`CREATE TRIGGER fail_target_freeze BEFORE UPDATE OF apply_request_id ON assistant_blueprints
+    BEGIN SELECT RAISE(ABORT,'simulated freeze failure'); END`);
+  const input = applyDraft(rebased);
+  assert.equal((await h.call('blueprintApply', input)).code, 'INTERNAL');
+  assert.equal((await getDraft(h, interviewId)).applied, false);
+  assert.deepEqual(await h.rpc('routineSeedList', { assistantId }), []);
+  assert.deepEqual((await h.rpc('memoryList', { assistantId })).blocks.find(row => row.id === recreated.id), recreated);
+  assert.equal((await h.call('list'))[0].name, profileInput.name);
+  h.db.exec('DROP TRIGGER fail_target_freeze');
+  const [applied, replay] = await Promise.all([h.rpc('blueprintApply', input), h.rpc('blueprintApply', input)]);
+  assert.deepEqual(applied, replay);
+  assert.equal(applied.outcome, 'update_assistant');
+  assert.deepEqual(applied.changedMemoryKeys, [memoryBlock.key]);
+  assert.equal(applied.seedIds.length, 1);
+  assert.equal((await h.rpc('routineSeedList', { assistantId }))[0].seedId, applied.seedIds[0]);
+  assert.deepEqual((await h.rpc('memoryList', { assistantId })).blocks.find(row => row.id === kept.id), kept);
+  await assert.rejects(h.call('save', { ...profileInput, expectedProfileRevision: oldProfileRevision,
+    expectedInstructionsRevision: oldSopRevision }));
+  h.reload();
+  assert.deepEqual(await h.rpc('blueprintApply', input), applied);
+  assert.equal((await h.call('blueprintApply', { ...input, expectedPushRevision: input.expectedPushRevision + 1 })).code, 'CONFLICT');
+});
+
+test('target apply requires the live root shown to the user and blocks archived, pending and deleted roots', async t => {
+  const h = adaptationFixture(t);
+  await h.call('save', profileInput);
+  const { interviewId } = await h.launch(targetLaunch());
+  const before = await h.rpc('blueprintEdit', { interviewId, expectedRevision: 0, blueprint: updateDraft });
+  assert.equal(before.currentRootId, null);
+  const rootId = await startOwner(h);
+  const root = h.rows.find(row => row.id === rootId);
+  assert.equal((await h.call('blueprintApply', applyDraft(before))).code, 'TARGET_CHANGED');
+  const fresh = await getDraft(h, interviewId);
+  assert.equal(fresh.stale, false);
+  assert.equal(fresh.currentRootId, root.id);
+  const input = applyDraft(fresh);
+  root.archivedAt = 1;
+  assert.equal((await h.call('interviewStart', targetLaunch())).code, 'FORBIDDEN');
+  assert.equal((await h.call('blueprintApply', input)).code, 'FORBIDDEN');
+  root.archivedAt = null;
+  root.lifecycleOwnerThreadId = 'thr_other_root';
+  assert.equal((await h.call('blueprintApply', input)).code, 'TARGET_CHANGED');
+  root.lifecycleOwnerThreadId = null;
+  root.deletedAt = 1;
+  assert.equal((await h.call('blueprintApply', input)).code, 'FORBIDDEN');
+  root.deletedAt = null;
+  root.projectId = 'proj_other';
+  assert.equal((await h.call('interviewStart', targetLaunch())).code, 'INVALID_CONFIG');
+  root.projectId = projectId;
+  const setNonce = h.db.prepare('UPDATE assistant_profiles SET root_start_nonce=? WHERE id=?');
+  setNonce.run(randomUUID(), assistantId);
+  assert.equal((await h.call('blueprintApply', input)).code, 'CONFLICT');
+  setNonce.run(null, assistantId);
+  assert.equal((await h.rpc('blueprintApply', input)).outcome, 'update_assistant');
+});
+
+test('apply owns the profile operation during discovery and rechecks mutable records inside the transaction', async t => {
+  let entered, resume;
+  const started = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { resume = resolve; });
+  const h = adaptationFixture(t, { beforeModels: () => { entered(); return gate; } });
+  await h.call('save', profileInput);
+  const rootId = await startOwner(h);
+  const { interviewId } = await h.launch(targetLaunch());
+  const before = await h.rpc('blueprintEdit', { interviewId, expectedRevision: 0, blueprint: updateDraft });
+  const input = applyDraft(before);
+  const pending = h.call('blueprintApply', input);
+  await started;
+  assert.equal((await h.call('blueprintApply', { ...input, requestId: randomUUID() })).code, 'CONFLICT');
+  assert.equal((await h.call('setArchived', { id: assistantId, expectedThreadId: rootId, archived: true, confirmCascade: true })).code, 'BUSY');
+  await assert.rejects(h.call('start', { id: assistantId, request: composerRequest }), /уже открывает чат/);
+  await h.rpc('pushSettingsSave', { assistantId, expectedRevision: before.pushRevision, ...updateDraft.push, dailyLimit: 12 });
+  resume();
+  assert.equal((await pending).code, 'CONFLICT');
+  const stale = await getDraft(h, interviewId);
+  assert.equal(stale.applied, false);
+  assert.equal(stale.diff.push.before.dailyLimit, 12);
+  assert.equal((await h.call('blueprintRebase', builderInputs.blueprintRebase(before))).code, 'CONFLICT');
+  const rebased = await h.rpc('blueprintRebase', builderInputs.blueprintRebase(stale));
+  assert.equal((await h.rpc('blueprintApply', applyDraft(rebased))).outcome, 'update_assistant');
+  assert.equal((await h.rpc('pushSettingsGet', { assistantId })).dailyLimit, updateDraft.push.dailyLimit);
+});
+
+test('target seed updates use owner and revision CAS and preserve live routine records', async t => {
+  const h = adaptationFixture(t);
+  await h.call('save', profileInput);
+  await h.call('save', { ...profileInput, id: otherId });
+  const seedId = insertRoutineSeed(h.db, assistantId, drySeed, 100);
+  const preservedId = insertRoutineSeed(h.db, assistantId, { ...drySeed, name: 'Preserved' }, 101);
+  const foreignId = insertRoutineSeed(h.db, otherId, { ...drySeed, name: 'Foreign' }, 101);
+  const routine = await h.rpc('routineCreate', { assistantId, requestId: randomUUID(), spec: architectRitual });
+  const { interviewId, thread } = await h.launch(targetLaunch());
+  const context = (await h.tool(catalogTool, {}, thread)).targetContext;
+  const shownRoutine = context.entries.find(entry => entry.kind === 'routine').routine;
+  assert.deepEqual(shownRoutine.spec, architectRitual);
+  assert.doesNotMatch(JSON.stringify(shownRoutine), /automationId|automation_id|external_fingerprint|snapshot/);
+  const seed = { ...drySeed, name: 'Revised watcher' };
+  const wrong = { ...updateDraft, seedOps: [{ seed, seedId: foreignId, expectedRevision: 1 }] };
+  const denied = await h.rpc('blueprintEdit', { interviewId, expectedRevision: 0, blueprint: wrong });
+  assert.equal(denied.diff.operationConflict, true);
+  assert.equal((await h.call('blueprintApply', applyDraft(denied))).code, 'CONFLICT');
+  const corrected = { ...wrong, seedOps: [{ seed, seedId, expectedRevision: 1 }] };
+  const before = await h.rpc('blueprintEdit', { interviewId, expectedRevision: 1, blueprint: corrected });
+  assert.deepEqual(before.diff.preservedSeeds.map(row => row.seedId), [preservedId]);
+  assert.deepEqual(before.diff.preservedRoutines.map(row => row.routineId), [routine.routineId]);
+  const applied = await h.rpc('blueprintApply', applyDraft(before));
+  assert.deepEqual(applied.seedIds, [seedId]);
+  const localSeeds = await h.rpc('routineSeedList', { assistantId });
+  assert.deepEqual(localSeeds.find(row => row.seedId === seedId), { assistantId, seedId, revision: 2, seed });
+  assert.equal((await h.rpc('routineSeedList', { assistantId: otherId }))[0].seed.name, 'Foreign');
+  assert.deepEqual(await h.rpc('routineGet', { assistantId, routineId: routine.routineId }), routine);
+});
+
+test('template interview applies the edited seed and retains provenance after source deletion', async t => {
+  const h = adaptationFixture(t);
+  const { id, source, revision, ...template } = builtinTemplates[0];
+  const templateInfo = await h.rpc('templateCreate', { requestId: randomUUID(), template });
+  const { templateId } = templateInfo;
+  const initial = { ...architectBlueprint, profile: { ...architectBlueprint.profile, name: 'Edited template',
+    preferences: { projectId, hostId, model: confirmedModel } }, modelRationale: 'Medium for summaries.',
+    routines: [], routineSeeds: [drySeed] };
+  const input = { ...launchInput(), templateId, expectedRevision: templateInfo.revision, draft: initial };
+  assert.equal((await h.call('interviewStart', { ...input, expectedRevision: templateInfo.revision + 1 })).code, 'CONFLICT');
+  const { interviewId, thread, ...interview } = await h.launch(input);
+  assert.equal(interview.mode, 'template');
+  assert.equal(interview.sourceTemplateId, templateId);
+  assert.equal(interview.sourceTemplateRevision, templateInfo.revision);
+  assert.equal(h.counts().profiles, 0);
+  const draft = await getDraft(h, interviewId);
+  assert.equal(draft.revision, 1);
+  assert.deepEqual(draft.blueprint, initial);
+  assert.deepEqual((await h.tool(catalogTool, {}, thread)).templateDraft, initial);
+  assert.equal((await h.rpc('interviewActive', { scope: { templateId } })).interviewId, interviewId);
+  assert.equal((await h.tool(setTool, { blueprint: oneOff, expectedRevision: 1 }, thread)).code, 'FORBIDDEN');
+  await h.rpc('templateDelete', { templateId, expectedRevision: templateInfo.revision, requestId: randomUUID() });
+  assert.equal((await h.rpc('interviewStart', input)).interviewId, interviewId);
+  const result = await h.rpc('blueprintApply', applyDraft(draft));
+  const profile = (await h.call('list')).find(row => row.id === result.assistantId);
+  assert.equal(profile.templateId, templateId);
+  assert.equal(profile.onboardingState, 'closed');
+  assert.equal(profile.name, initial.profile.name);
+  assert.deepEqual((await h.rpc('routineSeedList', { assistantId: profile.id })).map(row => row.seed), [drySeed]);
+  assert.equal(h.counts().routines, 0);
+  assert.equal(h.db.prepare('SELECT source_template_id FROM assistant_interviews WHERE interview_id=?').get(interviewId).source_template_id, templateId);
 });

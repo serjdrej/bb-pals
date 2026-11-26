@@ -994,3 +994,21 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
   display: grid;
   gap: 0.375rem;
 }
+
+.assistants-diff-row h5 {
+  margin: 0 0 0.35rem;
+}
+
+.assistants-diff-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.assistants-diff-pair > div {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.5rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

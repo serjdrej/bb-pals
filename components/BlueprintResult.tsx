@@ -36,7 +36,7 @@ function AppliedAssistant({ result, profiles, onOpen }: {
   profiles: AssistantProfile[]; onOpen(path: string): void;
 }) {
   const { assistantId } = result;
-  const routines = result.outcome === 'new_assistant' ? result.routines : [result.routine];
+  const routines = result.outcome === 'new_assistant' ? result.routines : result.outcome === 'add_routine' ? [result.routine] : [];
   const query = experimental_useRpcQuery({
     contract: assistantsRpc, method: 'routineList', input: routineInputs.list(assistantId), enabled: routines.length > 0,
   });
@@ -46,7 +46,8 @@ function AppliedAssistant({ result, profiles, onOpen }: {
   return <>
     <div className="assistants-actions">
       <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen(blueprintResultRoute(result))}>
-        {result.outcome === 'new_assistant' ? 'Открыть профиль' : 'Открыть рутины'}
+        {result.outcome === 'new_assistant' || (result.outcome === 'update_assistant' && !result.seedIds.length)
+          ? 'Открыть профиль' : 'Открыть рутины'}
       </button>
     </div>
     {error && <div className="assistants-query-error">
@@ -104,7 +105,8 @@ export function BlueprintResult({ result, interviewId, profiles, onOpen }: {
     if (document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
   }, []);
   const title = result.outcome === 'new_assistant' ? 'Помощник создан'
-    : result.outcome === 'add_routine' ? 'Рутина добавлена' : 'Разовое действие';
+    : result.outcome === 'add_routine' ? 'Рутина добавлена'
+      : result.outcome === 'update_assistant' ? 'Профиль обновлён' : 'Разовое действие';
   return <section className="assistants-blueprint-result">
     <h3 tabIndex={-1} ref={heading}>{title}</h3>
     {result.outcome !== 'one_off' ? <AppliedAssistant result={result} profiles={profiles} onOpen={onOpen} />

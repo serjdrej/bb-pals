@@ -1,20 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
-import { readRoutine, type Database, type Invalidate, type StoredProfile, type Transaction } from './assistant-storage.ts';
+import { hashDto, insertRoutineSeed, readRoutine, type Database, type Invalidate, type StoredProfile, type Transaction } from './assistant-storage.ts';
+import { architectTarget } from './architect-target.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
 import { previewMemory } from './memory-context.ts';
 import type { memoryService } from './memory-service.ts';
+import { modelPlacements, type modelAdvisor } from './model-advisor.ts';
 import type { pushService } from './push-service.ts';
-import { blueprintApplyResult, blueprintSchema, type Blueprint, type BlueprintApplyResult, type RpcData, type RpcInput } from './rpc.ts';
+import { blueprintApplyResult, blueprintSchema, modelRoute, type Blueprint, type BlueprintApplyResult,
+  type ModelRoute, type RpcData, type RpcInput } from './rpc.ts';
 import type { routineService } from './routine-service.ts';
 import { matchesArchitectThread, type InterviewClaim, type ThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import { payloadHash, spawnInputRejected } from './work-launch-service.ts';
 
-type Interview = InterviewClaim & { request_hash: string; revision: number };
+type Interview = InterviewClaim & { request_hash: string; revision: number; target_assistant_id: string | null; base_digest: string | null;
+  source_template_id: string | null; source_template_revision: number | null };
 type DraftRow = { blueprint_json: string; revision: number; apply_request_id: string | null;
   apply_hash: string | null; apply_result_json: string | null };
 type Thread = Pick<Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>,
-  'id' | 'projectId' | 'originPluginId' | 'visibility' | 'parentThreadId' | 'sourceThreadId' | 'lifecycleOwnerThreadId' | 'deletedAt' | 'archivedAt'>;
+  'id' | 'projectId' | 'environmentId' | 'originPluginId' | 'visibility' | 'parentThreadId' | 'sourceThreadId' |
+  'lifecycleOwnerThreadId' | 'deletedAt' | 'archivedAt'>;
 type Metadata = ThreadRoleInput['pluginMetadata'];
 type ArchitectRole = Extract<ThreadRole, { role: 'architect' }>;
 type NewAssistant = Extract<Blueprint, { outcome: 'new_assistant' }>;
@@ -29,16 +34,26 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
   memory: ReturnType<typeof memoryService>;
   push: ReturnType<typeof pushService>;
   routines: ReturnType<typeof routineService>;
+  models: ReturnType<typeof modelAdvisor>;
+  checkTemplate(input: Pick<RpcInput<'templatePreview'>, 'templateId' | 'expectedRevision'>): void;
+  targetRoot(profile: StoredProfile): Promise<Thread | null>;
+  withProfileOperation<T>(assistantId: string, action: () => Promise<T>): Promise<T>;
 }) {
   const byId = db.prepare('SELECT * FROM assistant_interviews WHERE interview_id=?');
   const byThread = db.prepare('SELECT * FROM assistant_interviews WHERE thread_id=?');
   const byRequest = db.prepare('SELECT * FROM assistant_interviews WHERE request_id=?');
-  const byLatest = db.prepare("SELECT * FROM assistant_interviews WHERE state<>'archived' ORDER BY created_at DESC,rowid DESC LIMIT 1");
+  const latest = (where: string) => db.prepare(`SELECT * FROM assistant_interviews WHERE state<>'archived' AND ${where}
+    ORDER BY created_at DESC,rowid DESC LIMIT 1`);
+  const byLatest = latest('target_assistant_id IS NULL');
+  const byTargetLatest = latest('target_assistant_id=?');
+  const byTemplateLatest = latest('source_template_id=?');
   const draft = db.prepare('SELECT * FROM assistant_blueprints WHERE interview_id=?');
   const byApplyRequest = db.prepare('SELECT interview_id,apply_hash FROM assistant_blueprints WHERE apply_request_id=?');
   const launching = new Set<string>();
+  const starting = new Map<string, { hash: string; promise: Promise<RpcData<'interviewStart'>> }>();
   const archiving = new Map<string, Promise<RpcData<'interviewArchive'>>>();
   const applying = new Map<string, { requestId: string; hash: string; promise: Promise<BlueprintApplyResult> }>();
+  const target = architectTarget(db, deps);
   // Configure lacks archive, deletion and lifecycle-owner fields. Use BB
   // snapshots and events for bound interviews, with live checks on tool calls.
   const eligible = new Map<string, boolean>();
@@ -53,12 +68,15 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
   }
   const view = (row: Interview): RpcData<'interviewGet'> => ({
     interviewId: row.interview_id, state: row.state, revision: row.revision,
+    mode: row.target_assistant_id ? 'target' : row.source_template_id ? 'template' : 'create',
+    ...(row.target_assistant_id ? { targetAssistantId: row.target_assistant_id } : {}),
+    ...(row.source_template_id ? { sourceTemplateId: row.source_template_id, sourceTemplateRevision: row.source_template_revision! } : {}),
     ...(row.thread_id ? { threadId: row.thread_id } : {}),
   });
   const notify = (id: string) => invalidate(['interviews', 'interview:' + id, 'blueprint', id]);
   const conflict = (revision: number) => new WatchFault('CONFLICT', undefined, revision);
   function remember(thread: Thread, row: Interview) {
-    eligible.set(thread.id, thread.projectId === row.project_id && thread.originPluginId === bb.pluginId &&
+    eligible.set(thread.id, thread.visibility === 'hidden' && thread.projectId === row.project_id && thread.originPluginId === bb.pluginId &&
       thread.parentThreadId == null && thread.sourceThreadId == null && thread.lifecycleOwnerThreadId == null &&
       thread.deletedAt == null && thread.archivedAt == null);
   }
@@ -106,21 +124,27 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
   }
 
   function matches(thread: Thread, metadata: Metadata, row: Interview) {
-    return !deps.hasRoleConflict(thread.id) &&
+    return thread.visibility === 'hidden' && !deps.hasRoleConflict(thread.id) &&
       matchesArchitectThread(thread, metadata, thread.originPluginId === bb.pluginId, row);
   }
   async function threadInfo(threadId: string, signal?: AbortSignal) {
-    let thread: Thread;
-    try { thread = await bb.sdk.threads.get({ threadId, signal }); }
-    catch (error) {
-      if ((error as { status?: number })?.status === 404) return null;
-      throw new WatchFault('UNAVAILABLE', 'Не удалось проверить тред интервью.');
+    async function read() {
+      try {
+        const thread = await bb.sdk.threads.get({ threadId, signal });
+        if (thread.id !== threadId) throw new WatchFault('TARGET_CHANGED');
+        return thread;
+      } catch (error) {
+        if (error instanceof WatchFault) throw error;
+        if ((error as { status?: number })?.status === 404) return null;
+        throw new WatchFault('UNAVAILABLE', 'Не удалось проверить тред интервью.');
+      }
     }
-    if (thread.id !== threadId) throw new WatchFault('TARGET_CHANGED');
+    if (!await read()) return null;
     const namespace = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: [threadId], signal }).catch(() => {
       throw new WatchFault('UNAVAILABLE', 'Не удалось проверить метаданные треда интервью.');
     });
-    return { thread, metadata: namespace.threads.find(entry => entry.threadId === threadId)?.metadata ?? null };
+    const thread = await read();
+    return thread ? { thread, metadata: namespace.threads.find(entry => entry.threadId === threadId)?.metadata ?? null } : null;
   }
   async function reconcile(row: Interview) {
     if (row.thread_id || launching.has(row.interview_id) || !['starting', 'uncertain'].includes(row.state)) return row;
@@ -155,22 +179,104 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
     return interview(row.interview_id);
   }
 
-  async function start({ requestId, request }: RpcInput<'interviewStart'>) {
-    const hash = payloadHash(request);
-    const reservation = tx(() => {
+  async function placements() {
+    const [hosts, projects, config] = await Promise.all([
+      bb.sdk.hosts.list(), bb.sdk.projects.list({ includePersonal: true }), bb.sdk.system.config().catch(() => null),
+    ]).catch(() => { throw new WatchFault('UNAVAILABLE', 'Не удалось проверить машины и проекты.'); });
+    return modelPlacements(hosts, projects, config?.primaryHostId);
+  }
+
+  async function hostRoute(projectId: string, hostId?: string | null): Promise<ModelRoute> {
+    if (!hostId) {
+      const placement = await placements();
+      const hosts = placement.projects.find(project => project.id === projectId)?.hostIds ?? [];
+      hostId = hosts.length === 1 ? hosts[0] : hosts.find(id => id === placement.primaryHostId);
+    }
+    const route = modelRoute.safeParse({ kind: 'host', projectId, hostId });
+    if (!route.success) throw new WatchFault('UNAVAILABLE', 'Выберите доступную машину для этого проекта.');
+    return route.data;
+  }
+
+  async function threadRoute(thread: Pick<Thread, 'id' | 'projectId' | 'environmentId'>) {
+    if (thread.environmentId) return modelRoute.parse({ kind: 'environment', environmentId: thread.environmentId });
+    const rows = await bb.sdk.threads.list({ threadIds: [thread.id], includeHidden: true, archived: false, limit: 1 });
+    const hostId = rows.find(item => item.id === thread.id && item.projectId === thread.projectId)?.environmentHostId;
+    return hostRoute(thread.projectId, hostId);
+  }
+
+  async function checkLaunchPlacement(request: RpcInput<'interviewStart'>['request']) {
+    const { environment, projectId } = request;
+    if (environment.type === 'provider' && environment.machine?.type !== 'existing')
+      throw new WatchFault('INVALID_CONFIG', 'Выберите существующее размещение для интервью.');
+    const route = environment.type === 'reuse' ? modelRoute.parse({ kind: 'environment', environmentId: environment.environmentId })
+      : await hostRoute(projectId, environment.type === 'host' ? environment.hostId : environment.type === 'provider' &&
+        environment.machine?.type === 'existing' ? environment.machine.hostId : undefined);
+    const { placement } = await deps.models.resolvePlacement(route);
+    if (placement.projectId !== projectId) throw new WatchFault('INVALID_CONFIG', 'Размещение интервью относится к другому проекту.');
+  }
+
+  function sameRoot(before: StoredProfile, after: StoredProfile) {
+    if (before.root_thread_id !== after.root_thread_id || before.root_start_nonce !== after.root_start_nonce || after.root_start_nonce)
+      throw new WatchFault('TARGET_CHANGED', 'Корневой чат изменился. Сверьте предпросмотр.');
+  }
+
+  async function start(input: RpcInput<'interviewStart'>) {
+    const { requestId, request } = input;
+    const assistantId = input.targetAssistantId ?? null;
+    const template = input.templateId && input.expectedRevision !== undefined && input.draft
+      ? { templateId: input.templateId, expectedRevision: input.expectedRevision, draft: input.draft } : null;
+    const hash = payloadHash(assistantId || template ? input : request);
+    const pending = starting.get(requestId);
+    if (pending) {
+      if (pending.hash !== hash) throw new WatchFault('CONFLICT');
+      return pending.promise;
+    }
+    function replay() {
       const previous = byRequest.get(requestId) as Interview | undefined;
       if (previous && previous.request_hash !== hash) throw conflict(previous.revision);
-      if (previous && previous.state !== 'failed') return { row: previous, spawn: false };
-      // The client can reconcile its exact interview even if the start reply was lost.
-      const id = previous?.interview_id ?? requestId, nonce = randomUUID(), now = Date.now();
-      db.prepare("INSERT INTO assistant_interviews (interview_id,request_id,request_hash,project_id,nonce,state,created_at,updated_at) " +
-        "VALUES (?,?,?,?,?,'starting',?,?) ON CONFLICT(request_id) DO UPDATE SET nonce=excluded.nonce,state='starting',updated_at=excluded.updated_at")
-        .run(id, requestId, hash, request.projectId, nonce, now, now);
-      return { row: interview(id), spawn: true };
-    });
-    const { row } = reservation;
-    if (!reservation.spawn) return view(await reconcile(row));
-    launching.add(row.interview_id);
+      return previous;
+    }
+    const prior = replay();
+    if (prior && prior.state !== 'failed') return view(await reconcile(prior));
+    const promise = (assistantId ? deps.withProfileOperation(assistantId, reserve) : reserve())
+      .then(({ row, spawn }) => spawn ? spawnInterview(row, request) : reconcile(row).then(view))
+      .finally(() => starting.delete(requestId));
+    starting.set(requestId, { hash, promise });
+    return promise;
+
+    async function reserve() {
+      if (assistantId || template) await checkLaunchPlacement(request);
+      const before = assistantId ? deps.profile(assistantId) : null;
+      if (before) {
+        const root = await deps.targetRoot(before);
+        if (root && root.projectId !== request.projectId)
+          throw new WatchFault('INVALID_CONFIG', 'Интервью должно проходить в проекте корневого чата.');
+      }
+      const reservation = tx(() => {
+        const previous = replay();
+        if (previous && previous.state !== 'failed') return { row: previous, spawn: false };
+        const base = assistantId ? target.snapshot(assistantId) : null;
+        if (base && before) sameRoot(before, base.row);
+        if (template && !previous) deps.checkTemplate(template);
+        // The client can reconcile its exact interview even if the start reply was lost.
+        const id = previous?.interview_id ?? requestId, nonce = randomUUID(), now = Date.now();
+        db.prepare(`INSERT INTO assistant_interviews (interview_id,request_id,request_hash,project_id,nonce,state,created_at,updated_at,
+          target_assistant_id,base_digest,source_template_id,source_template_revision)
+          VALUES (?,?,?,?,?,'starting',?,?,?,?,?,?) ON CONFLICT(request_id) DO UPDATE SET
+            nonce=excluded.nonce,state='starting',updated_at=excluded.updated_at,base_digest=excluded.base_digest`)
+          .run(id, requestId, hash, request.projectId, nonce, now, now, assistantId, base?.digest ?? null,
+            template?.templateId ?? null, template?.expectedRevision ?? null);
+        if (template && !previous)
+          db.prepare('INSERT INTO assistant_blueprints (interview_id,blueprint_json,revision) VALUES (?,?,1)')
+            .run(id, JSON.stringify(template.draft));
+        return { row: interview(id), spawn: true };
+      });
+      if (reservation.spawn) launching.add(reservation.row.interview_id);
+      return reservation;
+    }
+  }
+
+  async function spawnInterview(row: Interview, request: RpcInput<'interviewStart'>['request']) {
     notify(row.interview_id);
     const metadata = { kind: 'assistant-architect', interviewId: row.interview_id, nonce: row.nonce };
     let spawned: Thread;
@@ -266,24 +372,46 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
   }
 
   function blueprintView(id: string): RpcData<'blueprintGet'> {
-    interview(id);
+    const current = interview(id);
     const row = draft.get(id) as DraftRow | undefined;
     const blueprint = row ? blueprintSchema.parse(JSON.parse(row.blueprint_json)) : null;
+    const base = current.target_assistant_id && !row?.apply_request_id ? target.snapshot(current.target_assistant_id) : null;
     return { interviewId: id, revision: row?.revision ?? 0, blueprint,
       applied: row?.apply_request_id != null,
       applyResult: row?.apply_result_json ? blueprintApplyResult.parse(JSON.parse(row.apply_result_json)) : null,
-      memoryBudget: blueprint?.outcome === 'new_assistant' ? previewMemory(blueprint) : null };
+      memoryBudget: blueprint?.outcome === 'new_assistant' ? previewMemory(blueprint) : null,
+      ...(base ? { stale: base.digest !== current.base_digest, baseDigest: current.base_digest!, currentDigest: base.digest,
+        ...base.revisions, currentRootId: base.row.root_thread_id,
+        ...(blueprint?.outcome === 'update_assistant' ? target.preview(base, blueprint) : {}) } : {}) };
   }
 
-  function edit(input: RpcInput<'blueprintEdit'>, authorize?: () => string) {
+  function assertOutcome(row: Interview, blueprint: Blueprint) {
+    if (row.target_assistant_id ? blueprint.outcome !== 'update_assistant'
+      : blueprint.outcome === 'update_assistant' || (row.source_template_id && blueprint.outcome !== 'new_assistant'))
+      throw new WatchFault('FORBIDDEN', 'Этот исход недоступен в данном интервью.');
+  }
+
+  function writeDraft(input: RpcInput<'blueprintEdit'>, authorize?: () => string, currentDigest?: string, checkedRoot?: StoredProfile) {
     const { interviewId, expectedRevision, blueprint } = input;
     const saved = tx(() => {
       if (authorize && authorize() !== interviewId) throw new WatchFault('FORBIDDEN');
       const row = interview(interviewId);
       const previous = draft.get(interviewId) as DraftRow | undefined;
       const revision = previous?.revision ?? 0;
+      if (previous?.apply_request_id && authorize && row.target_assistant_id) throw new WatchFault('FORBIDDEN');
       if (previous?.apply_request_id || expectedRevision !== revision) throw conflict(revision);
       if (row.state !== 'open') throw new WatchFault('FORBIDDEN');
+      assertOutcome(row, blueprint);
+      if (currentDigest !== undefined) {
+        if (!row.target_assistant_id || !checkedRoot || blueprint.outcome !== 'update_assistant') throw new WatchFault('FORBIDDEN');
+        const base = target.snapshot(row.target_assistant_id);
+        sameRoot(checkedRoot, base.row);
+        if (currentDigest !== base.digest) throw new WatchFault('CONFLICT', 'Профиль изменился. Загрузите актуальный предпросмотр.');
+        if (target.preview(base, blueprint).diff.operationConflict)
+          throw new WatchFault('CONFLICT', 'Проверьте ревизии и лимиты памяти и заготовок.');
+        db.prepare('UPDATE assistant_interviews SET base_digest=?,updated_at=? WHERE interview_id=?')
+          .run(currentDigest, Date.now(), interviewId);
+      }
       db.prepare('INSERT INTO assistant_blueprints (interview_id,blueprint_json,revision) VALUES (?,?,?) ' +
         'ON CONFLICT(interview_id) DO UPDATE SET blueprint_json=excluded.blueprint_json,revision=excluded.revision')
         .run(interviewId, JSON.stringify(blueprint), revision + 1);
@@ -293,7 +421,44 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
     return saved;
   }
 
-  async function checkPlacement(blueprint: Blueprint) {
+  async function rebase(input: RpcInput<'blueprintRebase'>) {
+    const { target_assistant_id: id } = interview(input.interviewId);
+    if (!id) throw new WatchFault('FORBIDDEN');
+    return deps.withProfileOperation(id, async () => {
+      const before = deps.profile(id);
+      await deps.targetRoot(before);
+      return writeDraft(input, undefined, input.currentDigest, before);
+    });
+  }
+
+  function catalogScope(id: string) {
+    const row = interview(id);
+    const saved = draft.get(id) as DraftRow | undefined;
+    const applied = saved?.apply_request_id != null;
+    if (row.target_assistant_id && applied) throw new WatchFault('FORBIDDEN');
+    return { targetAssistantId: row.target_assistant_id, mode: view(row).mode, revision: saved?.revision ?? 0, applied };
+  }
+
+  function templateDraftForCatalog(id: string) {
+    const saved = draft.get(id) as DraftRow | undefined;
+    return saved && !saved.apply_request_id ? blueprintSchema.parse(JSON.parse(saved.blueprint_json)) : null;
+  }
+
+  async function checkTargetContext(assistantId: string) {
+    const before = deps.profile(assistantId);
+    await deps.targetRoot(before);
+    return before;
+  }
+
+  function targetCatalog(before: StoredProfile, route: ModelRoute | null, id: string, cursor?: string) {
+    const scope = catalogScope(id);
+    if (scope.targetAssistantId !== before.id) throw new WatchFault('FORBIDDEN');
+    const base = target.snapshot(before.id);
+    sameRoot(before, base.row);
+    return target.catalog(base, route, id, scope.revision, cursor);
+  }
+
+  async function checkPlacement(blueprint: Blueprint, route?: ModelRoute) {
     const selected = blueprint.outcome === 'new_assistant' ? blueprint.profile.preferences
       : blueprint.outcome === 'one_off' ? blueprint.preferences : null;
     const specs = blueprint.outcome === 'new_assistant' ? blueprint.routines : blueprint.outcome === 'add_routine' ? [blueprint.routine] : [];
@@ -303,6 +468,19 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
       const projects = await bb.sdk.projects.list({ includePersonal: true }).catch(() => { throw new WatchFault('UNAVAILABLE'); });
       if ([...projectIds].some(id => !projects.some(project => project.id === id)))
         throw new WatchFault('NOT_FOUND', 'Выбранный проект недоступен.');
+    }
+    if (route && (blueprint.outcome === 'new_assistant' || blueprint.outcome === 'update_assistant')) {
+      const { projectId, hostId, model } = blueprint.profile.preferences;
+      const { placement } = await deps.models.resolvePlacement(route);
+      const future = projectId !== placement.projectId && projectId !== null || hostId !== placement.hostId && hostId !== null
+        ? await hostRoute(projectId ?? placement.projectId!, hostId ?? placement.hostId) : route;
+      if (model) {
+        const input = { route: future, tier: 'architect' as const, providerId: model.providerId, selectedModel: model.model,
+          reasoningLevel: model.reasoningLevel, ...(model.serviceTier ? { serviceTier: model.serviceTier } : {}), refresh: true as const };
+        const catalog = await deps.models.page(input);
+        if (!catalog.recommendation) throw new WatchFault('INVALID_CONFIG', 'Проверьте модель и режим на выбранном размещении.');
+      } else if (future !== route) await deps.models.resolvePlacement(future);
+      return;
     }
     if (!selected) return;
     const { projectId, hostId, model } = selected;
@@ -335,7 +513,44 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
     if (current?.apply_request_id || revision !== expectedRevision) throw conflict(revision);
     if (row.state !== 'open') throw new WatchFault('FORBIDDEN');
     if (!current) throw new WatchFault('NOT_FOUND', 'Черновик ещё не сохранён.');
-    return { blueprint: blueprintSchema.parse(JSON.parse(current.blueprint_json)) } as const;
+    const blueprint = blueprintSchema.parse(JSON.parse(current.blueprint_json));
+    assertOutcome(row, blueprint);
+    return { blueprint, row } as const;
+  }
+
+  function freeze(input: ApplyInput, hash: string, result: BlueprintApplyResult) {
+    db.prepare('UPDATE assistant_blueprints SET apply_request_id=?,apply_hash=?,apply_result_json=?,applied_at=? WHERE interview_id=?')
+      .run(input.requestId, hash, JSON.stringify(result), Date.now(), input.interviewId);
+    return result;
+  }
+
+  async function applyTarget(input: ApplyInput, hash: string, assistantId: string, blueprint: Extract<Blueprint, { outcome: 'update_assistant' }>,
+    projectId: string) {
+    return deps.withProfileOperation(assistantId, async () => {
+      const before = deps.profile(assistantId);
+      const root = await deps.targetRoot(before);
+      if ((input.confirmedRootId ?? null) !== before.root_thread_id)
+        throw new WatchFault('TARGET_CHANGED', 'Подтвердите актуальный корневой чат в предпросмотре.');
+      const route = root ? await threadRoute(root) : await hostRoute(blueprint.profile.preferences.projectId ?? projectId,
+        blueprint.profile.preferences.hostId);
+      await checkPlacement(blueprint, route);
+      // Recheck BB after model discovery, immediately before the local transaction.
+      if (root) await deps.targetRoot(before);
+      return tx(() => {
+        const current = assertApply(input, hash);
+        if (current.applied) return current.applied;
+        if (current.row.target_assistant_id !== assistantId || current.blueprint.outcome !== 'update_assistant')
+          throw new WatchFault('FORBIDDEN');
+        const base = target.snapshot(assistantId);
+        sameRoot(before, base.row);
+        const { profileRevision, instructionsRevision, pushRevision } = base.revisions;
+        if (input.baseDigest !== current.row.base_digest || input.baseDigest !== base.digest ||
+          input.expectedProfileRevision !== profileRevision || input.expectedInstructionsRevision !== instructionsRevision ||
+          input.expectedPushRevision !== pushRevision)
+          throw new WatchFault('CONFLICT', 'Профиль изменился. Сверьте предложение с текущим состоянием.');
+        return freeze(input, hash, target.apply(base, current.blueprint));
+      });
+    });
   }
 
   async function applyOnce(input: ApplyInput, hash: string) {
@@ -344,10 +559,26 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
     if (initial.applied) {
       applied = initial.applied;
     } else {
-      const { blueprint } = initial;
+      const { blueprint, row } = initial;
+      if (blueprint.outcome === 'update_assistant') {
+        const updated = await applyTarget(input, hash, row.target_assistant_id!, blueprint, row.project_id);
+        notify(input.interviewId);
+        invalidate(['assistants', 'attention']);
+        for (const tag of ['memory', 'push', 'routines']) invalidate([tag, row.target_assistant_id!]);
+        return updated;
+      }
       const owner = blueprint.outcome === 'add_routine' || (blueprint.outcome === 'one_off' && blueprint.destination === 'work')
         ? blueprint.assistantId : null;
-      const [active] = await Promise.all([owner ? deps.activeAssistant(owner) : null, checkPlacement(blueprint)]);
+      let route: ModelRoute | undefined;
+      if (blueprint.outcome === 'new_assistant' && (row.source_template_id || blueprint.profile.preferences.model)) {
+        const { projectId, hostId } = blueprint.profile.preferences;
+        if (hostId) route = await hostRoute(projectId ?? row.project_id, hostId);
+        else {
+          const info = await threadInfo(row.thread_id!);
+          route = info ? await threadRoute(info.thread) : await hostRoute(row.project_id);
+        }
+      }
+      const [active] = await Promise.all([owner ? deps.activeAssistant(owner) : null, checkPlacement(blueprint, route)]);
       applied = tx(() => {
         const current = assertApply(input, hash);
         if (current.applied) return current.applied;
@@ -364,8 +595,12 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
         if (blueprint.outcome === 'new_assistant') {
           const assistantId = 'asst_' + randomUUID();
           deps.saveProfile(assistantId, blueprint.profile);
+          if (current.row.source_template_id)
+            db.prepare("UPDATE assistant_profiles SET template_id=?,onboarding_state='closed' WHERE id=?")
+              .run(current.row.source_template_id, assistantId);
           deps.memory.seedInTransaction(assistantId, blueprint.memory);
           deps.push.saveInTransaction({ assistantId, expectedRevision: 0, ...blueprint.push });
+          for (const seed of blueprint.routineSeeds ?? []) insertRoutineSeed(db, assistantId, seed, Date.now());
           result = { outcome: blueprint.outcome, assistantId, routines: blueprint.routines.map(spec => reserve(assistantId, spec)) };
         } else if (blueprint.outcome === 'add_routine') {
           const { assistantId, routine } = blueprint;
@@ -374,9 +609,7 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
           const { version: _version, rationale: _rationale, ...transition } = blueprint;
           result = transition;
         }
-        db.prepare('UPDATE assistant_blueprints SET apply_request_id=?,apply_hash=?,apply_result_json=?,applied_at=? WHERE interview_id=?')
-          .run(input.requestId, hash, JSON.stringify(result), Date.now(), input.interviewId);
-        return result;
+        return freeze(input, hash, result);
       });
       notify(input.interviewId);
       invalidate(['assistants', 'attention']);
@@ -388,7 +621,7 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
         }
       }
     }
-    if (applied.outcome === 'one_off') return applied;
+    if (applied.outcome === 'one_off' || applied.outcome === 'update_assistant') return applied;
 
     const { assistantId } = applied;
     async function finish(routine: AppliedRoutine): Promise<AppliedRoutine> {
@@ -415,22 +648,28 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
   }
 
   function apply(input: ApplyInput) {
-    const hash = payloadHash({ interviewId: input.interviewId, expectedRevision: input.expectedRevision });
+    const { requestId, ...payload } = input;
+    const targeted = interview(input.interviewId).target_assistant_id;
+    if (!targeted && Object.keys(payload).length !== 2) throw new WatchFault('INVALID_CONFIG');
+    const hash = payloadHash(payload);
     const pending = applying.get(input.interviewId);
     if (pending) {
-      if (pending.requestId !== input.requestId || pending.hash !== hash) throw conflict(blueprintView(input.interviewId).revision);
+      if (pending.requestId !== requestId || pending.hash !== hash)
+        throw conflict((draft.get(input.interviewId) as DraftRow | undefined)?.revision ?? 0);
       return pending.promise;
     }
     const promise = applyOnce(input, hash).finally(() => applying.delete(input.interviewId));
-    applying.set(input.interviewId, { requestId: input.requestId, hash, promise });
+    applying.set(input.interviewId, { requestId, hash, promise });
     return promise;
   }
 
   return {
-    claimFor, configure, threadInfo, start, get, archive, edit, apply, blueprintView,
+    claimFor, configure, threadInfo, start, get, archive, edit: writeDraft, rebase, apply, blueprintView,
+    catalogScope, checkTargetContext, targetCatalog, templateDraftForCatalog, threadRoute, placements,
     revoked: (threadId: string) => eligible.get(threadId) === false,
-    active() {
-      const row = byLatest.get() as Interview | undefined;
+    active({ scope }: RpcInput<'interviewActive'>) {
+      const row = (scope ? 'targetAssistantId' in scope ? byTargetLatest.get(scope.targetAssistantId)
+        : byTemplateLatest.get(scope.templateId) : byLatest.get()) as Interview | undefined;
       return row ? get({ interviewId: row.interview_id }) : null;
     },
   };

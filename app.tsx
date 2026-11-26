@@ -4,7 +4,7 @@ import {
   type PluginNavPanelProps,
 } from '@get-bb/plugin-sdk/app';
 import { AssistantAvatar } from './components/AssistantAvatar.tsx';
-import { AdaptationEntry, AssistantBuilder } from './components/AssistantBuilder.tsx';
+import { AssistantBuilder } from './components/AssistantBuilder.tsx';
 import { AssistantSidebar } from './components/AssistantSidebar.tsx';
 import { FirstChat } from './components/FirstChat.tsx';
 import { InboxFilter, InboxItemScreen, InboxPanel } from './components/InboxPanel.tsx';
@@ -407,6 +407,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         onRoutines={() => {
           if (selectedId) open(selectedId + '/routines', 'heading');
         }}
+        onAdapt={selectedId ? () => open(selectedId + '/adapt', 'heading') : undefined}
         onDiscarded={async id => {
           const index = ordered.findIndex(profile => profile.id === id);
           const next = ordered[index + 1] ?? ordered[index - 1];
@@ -436,20 +437,24 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     const previewPath = templatePath(route.templateId);
     const back = () => open(route.view === 'adapt' ? previewPath : 'new', 'heading');
     const staged = templateAdaptation?.templateId === route.templateId ? templateAdaptation : undefined;
+    const templateScreen = <TemplateScreen key={subPath} templateId={route.templateId} editing={route.view === 'edit'}
+      staged={staged}
+      onOpen={path => open(path, 'heading')} onCreated={id => {
+        setTemplateAdaptation(undefined);
+        void list.refetch().then(() => { if (previous.current.subPath === subPath) openProfile(id); });
+      }}
+      onAdapt={input => {
+        setTemplateAdaptation(input);
+        if (route.view !== 'adapt') open(templatePath(input.templateId, 'adapt'), 'heading');
+      }} />;
     body = <>
       <PanelHeader title={route.view === 'adapt' ? 'Адаптация шаблона' : 'Шаблон помощника'} onBack={back} />
-      {route.view === 'adapt' ? <AdaptationEntry name={staged?.draft.profile.name}
-        instructions={staged?.draft.profile.instructions} onBack={back} backLabel="К предпросмотру шаблона" /> :
-        <TemplateScreen key={subPath} templateId={route.templateId} editing={route.view === 'edit'}
-          staged={staged}
-          onOpen={path => open(path, 'heading')} onCreated={id => {
-            setTemplateAdaptation(undefined);
-            void list.refetch().then(() => { if (previous.current.subPath === subPath) openProfile(id); });
-          }}
-          onAdapt={input => {
-            setTemplateAdaptation(input);
-            open(templatePath(input.templateId, 'adapt'), 'heading');
-          }} />}
+      {route.view === 'adapt' ? <AssistantBuilder key={subPath} mobile={mobile} profiles={profiles}
+        template={{ id: route.templateId, staged, prepare: templateScreen }} onOpen={path => {
+          void list.refetch().then(() => {
+            if (previous.current.subPath === subPath) { setTemplateAdaptation(undefined); open(path, 'heading'); }
+          });
+        }} /> : templateScreen}
     </>;
   } else if (route.kind === 'inbox' && (!route.id || selected)) {
     const path = inboxPath(route.status, selectedId);
@@ -481,8 +486,8 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     const section = view === 'routines' || view === 'memory' ? view : 'chat';
     body = view === 'adapt' ? <>
       <PanelHeader title="Адаптация помощника" profile={profile} alwaysBack onBack={() => openProfile(profile.id)} />
-      <AdaptationEntry name={profile.name} instructions={profile.instructions}
-        onBack={() => openProfile(profile.id)} backLabel="Вернуться к помощнику" />
+      <AssistantBuilder key={subPath} mobile={mobile} profiles={profiles} target={profile}
+        onOpen={path => void list.refetch().then(() => { if (previous.current.subPath === subPath) open(path, 'heading'); })} />
     </> : view === 'work' ? <>
       <PanelHeader title="Рабочий тред" profile={selected} alwaysBack
         onBack={() => backFromWork(profile.id, profile.id, 'header-actions')} />

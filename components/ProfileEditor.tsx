@@ -15,10 +15,11 @@ const instructionLimit = 3500;
 
 class ProfileActionError extends Error {}
 
-export function FirstChatPreferences({ value, onChange, disabled }: {
+export function FirstChatPreferences({ value, onChange, disabled, modelRationale }: {
   value: AssistantPreferences;
   onChange: Dispatch<SetStateAction<AssistantPreferences>>;
   disabled: boolean;
+  modelRationale?: { value: string; onChange(value: string): void };
 }) {
   const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {} });
   const [selectingModel, setSelectingModel] = useState(!!value.model);
@@ -73,6 +74,10 @@ export function FirstChatPreferences({ value, onChange, disabled }: {
               </>
             )}
           </div>
+          {modelRationale && <label className="assistants-field">Почему выбрана эта модель
+            <textarea className="assistants-control" rows={2} maxLength={240} value={modelRationale.value}
+              onChange={event => modelRationale.onChange(event.target.value)} />
+          </label>}
         </div>
         {catalog.error && (
           <div className="assistants-query-error">
@@ -149,6 +154,7 @@ type ProfileEditorProps = {
   onCloned(id: string): Promise<void>;
   onArchived(id: string, notice?: string): Promise<void>;
   onRoutines(): void;
+  onAdapt?(): void;
 };
 
 export function ProfileEditor(props: ProfileEditorProps | { imported: Parameters<typeof ProfileFields>[0] }) {
@@ -156,7 +162,8 @@ export function ProfileEditor(props: ProfileEditorProps | { imported: Parameters
   return <StandaloneProfileEditor {...props} />;
 }
 
-function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onRoutines }: ProfileEditorProps) {
+function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onRoutines,
+  onAdapt }: ProfileEditorProps) {
   const rpc = useRpc<typeof assistantsRpc>();
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [id] = useState(() => profile?.id ?? 'asst_' + crypto.randomUUID());
@@ -165,6 +172,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   const [instructionsBase, setInstructionsBase] = useState(() => ({
     revision: profile?.instructionsRevision ?? 0,
     updatedAt: profile?.instructionsUpdatedAt ?? null,
+    profileRevision: profile?.profileRevision ?? 0,
   }));
   const [instructionsConflict, setInstructionsConflict] = useState<AssistantProfile>();
   const [preferences, setPreferences] = useState(profile?.preferences ?? defaultPreferences);
@@ -241,18 +249,32 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
     void apply(async () => {
       try {
         await rpc.call('save', omitUndefined({
-          id, name, instructions, preferences: isDraft ? preferences : profile?.preferences ?? preferences, avatar,
+          id, name, instructions, preferences, avatar,
           expectedInstructionsRevision: instructionsBase.revision,
+          expectedProfileRevision: instructionsBase.profileRevision,
         }));
       } catch (cause) {
         // The legacy save RPC returns its success shape directly. Confirm conflicts by reading the saved revision.
         const latest = profile && (await rpc.call('list', {}).catch(() => undefined))?.find(item => item.id === id);
-        if (!latest || latest.instructionsRevision === instructionsBase.revision) throw cause;
+        if (!latest || (latest.instructionsRevision === instructionsBase.revision &&
+          latest.profileRevision === instructionsBase.profileRevision)) throw cause;
         setInstructionsConflict(latest);
         return;
       }
       await onSaved(id);
     }, 'Не удалось сохранить профиль.');
+  }
+
+  function resolveProfileConflict(latest: AssistantProfile, useLatest: boolean) {
+    if (useLatest) {
+      setName(latest.name);
+      setAvatar(latest.avatar);
+      setInstructions(latest.instructions);
+    }
+    if (useLatest || !isDraft) setPreferences(latest.preferences);
+    setInstructionsBase({ revision: latest.instructionsRevision, updatedAt: latest.instructionsUpdatedAt,
+      profileRevision: latest.profileRevision });
+    setInstructionsConflict(undefined);
   }
 
   function keep() {
@@ -404,21 +426,16 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
             Ревизия {instructionsBase.revision} · {instructionsBase.updatedAt === null ? 'До обновления на 0.5.1' : fullTime(instructionsBase.updatedAt)}
           </p>}
           {instructionsConflict && <div className="assistants-item-inset">
-            <p role="alert">Инструкции изменились в другой вкладке. Ваш ввод сохранён.</p>
-            <p className="assistants-hint">Текущая ревизия {instructionsConflict.instructionsRevision} · {
+            <p role="alert">Профиль изменился после открытия редактора. Ваш ввод сохранён.</p>
+            <p className="assistants-hint">«{instructionsConflict.name}» · Ревизия {instructionsConflict.profileRevision} · {
               instructionsConflict.instructionsUpdatedAt === null ? 'До обновления на 0.5.1' : fullTime(instructionsConflict.instructionsUpdatedAt)
             }</p>
             <p className="assistants-note-body">{instructionsConflict.instructions || 'Инструкции пусты'}</p>
             <div className="assistants-actions">
-              <button type="button" className="assistants-button" disabled={busy} onClick={() => {
-                setInstructionsBase({ revision: instructionsConflict.instructionsRevision, updatedAt: instructionsConflict.instructionsUpdatedAt });
-                setInstructionsConflict(undefined);
-              }}>Оставить мой ввод</button>
-              <button type="button" className="assistants-button" disabled={busy} onClick={() => {
-                setInstructions(instructionsConflict.instructions);
-                setInstructionsBase({ revision: instructionsConflict.instructionsRevision, updatedAt: instructionsConflict.instructionsUpdatedAt });
-                setInstructionsConflict(undefined);
-              }}>Взять текущие инструкции</button>
+              <button type="button" className="assistants-button" disabled={busy}
+                onClick={() => resolveProfileConflict(instructionsConflict, false)}>Оставить мой ввод</button>
+              <button type="button" className="assistants-button" disabled={busy}
+                onClick={() => resolveProfileConflict(instructionsConflict, true)}>Взять текущий профиль</button>
             </div>
           </div>}
           {profile?.threadId && (
@@ -445,6 +462,8 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           )}
         </div>
         {profile && <div className="assistants-profile-lifecycle">
+          {onAdapt && !profile.archived && <button type="button" className="assistants-button"
+            disabled={busy || dirty || confirming || !!preview || !!profile.rootStartPending} onClick={onAdapt}>Адаптировать через интервью</button>}
           <button type="button" className="assistants-button" disabled={busy || confirming || !!preview}
             onClick={() => setSavingTemplate(true)}>Сохранить как шаблон</button>
           <button type="button" className="assistants-button" disabled={busy || confirming || !!preview} onClick={clone}>

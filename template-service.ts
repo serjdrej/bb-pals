@@ -269,7 +269,7 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
   }
 
   return {
-    list, get, preview, createProfile, create,
+    list, get, current, preview, createProfile, create,
     savePreview: (input: RpcInput<'templateSavePreview'>) => tx(() => projected(input)),
     update(input: RpcInput<'templateUpdate'>) {
       return mutate('templateUpdate', input, now => {

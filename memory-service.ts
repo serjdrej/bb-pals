@@ -57,6 +57,11 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
     return { block: decode(byId.get(assistantId, id)), changed: true };
   }
   return {
+    putForAdaptation(assistantId: string, block: Seed, previous: MemoryBlock | undefined, now: number) {
+      return put(previous
+        ? { assistantId, ...block, blockId: previous.id, expectedRevision: previous.revision }
+        : { assistantId, ...block }, 'user', undefined, now).changed;
+    },
     seedInTransaction(assistantId: string, blocks: Seed[]) {
       // SQLite breaks ties by ID. Assign sorted IDs so each pinned group keeps draft order.
       const ids = blocks.map(() => randomUUID()).sort(), now = Date.now();

@@ -57,8 +57,8 @@ export function RoutineSeedFields({ seed, disabled, onChange }: {
   </>;
 }
 
-export function RoutineSeedListFields({ seeds, disabled, onChange }: {
-  seeds: RoutineSeed[]; disabled: boolean; onChange(seeds: RoutineSeed[]): void;
+export function RoutineSeedListFields({ seeds, disabled, onChange, onRemoveOperation }: {
+  seeds: RoutineSeed[]; disabled: boolean; onChange(seeds: RoutineSeed[]): void; onRemoveOperation?(index: number): void;
 }) {
   return <section className="assistants-blueprint-card">
     <h4>Заготовки рутин</h4>
@@ -67,7 +67,9 @@ export function RoutineSeedListFields({ seeds, disabled, onChange }: {
       <RoutineSeedFields seed={seed} disabled={disabled}
         onChange={next => onChange(seeds.map((value, at) => at === index ? next : value))} />
       <button type="button" className="assistants-button assistants-quiet assistants-danger"
-        onClick={() => onChange(seeds.filter((_, at) => at !== index))}>Убрать заготовку</button>
+        onClick={() => onRemoveOperation ? onRemoveOperation(index) : onChange(seeds.filter((_, at) => at !== index))}>
+        {onRemoveOperation ? 'Убрать изменение' : 'Убрать заготовку'}
+      </button>
     </details>)}
     <div className="assistants-actions">
       <button type="button" className="assistants-button" disabled={seeds.length >= 8}

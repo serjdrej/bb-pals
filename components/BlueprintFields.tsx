@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { previewMemory } from '../memory-context.ts';
 import { maxMemoryBlocks, type AssistantBlueprint, type AssistantProfile, type Blueprint, type RoutineSpec, type RpcData } from '../rpc.ts';
-import { editBlueprintProfile, localDateTime, minutesToTime, timeToMinutes, watchSchedule } from '../ui-logic.ts';
+import { localDateTime, minutesToTime, timeToMinutes, watchSchedule } from '../ui-logic.ts';
 import { FirstChatPreferences, ProfileEditor } from './ProfileEditor.tsx';
 import { WatchTargetEditor } from './WatchTargets.tsx';
+import { RoutineSeedListFields } from './RoutineSeedFields.tsx';
 
 type Projects = { id: string; name: string }[];
 type Push = AssistantBlueprint['push'];
@@ -15,17 +16,17 @@ const pushModes = {
   off: 'Выключены', urgent_only: 'Только срочные', blocked_and_urgent: 'Срочные, блокеры и решения',
 } satisfies Record<Push['mode'], string>;
 
-export function MemoryFields({ blocks, budget, onChange }: {
-  blocks: Memory; budget: MemoryBudget; onChange(blocks: Memory): void;
+export function MemoryFields({ blocks, budget, onChange, onRemoveOperation }: {
+  blocks: Memory; budget?: MemoryBudget; onChange(blocks: Memory): void; onRemoveOperation?(index: number): void;
 }) {
   function edit(index: number, patch: Partial<Memory[number]>) {
     onChange(blocks.map((block, at) => at === index ? { ...block, ...patch } : block));
   }
   return <section className="assistants-blueprint-card">
-    <h4>Стартовая память</h4>
-    <p className="assistants-hint">В контексте · {budget.usedPromptChars} / 3000 символов.
+    <h4>{onRemoveOperation ? 'Предложенные изменения памяти' : 'Стартовая память'}</h4>
+    {budget && <><p className="assistants-hint">В контексте · {budget.usedPromptChars} / 3000 символов.
       Активных блоков за лимитом · {budget.omittedActiveCount}.</p>
-    <p className="assistants-hint">Включённые ключи · {budget.includedKeys.join(', ') || 'нет'}</p>
+    <p className="assistants-hint">Включённые ключи · {budget.includedKeys.join(', ') || 'нет'}</p></>}
     {blocks.map((block, index) => <fieldset className="assistants-blueprint-item" key={index}>
       <legend>Блок {index + 1}</legend>
       <div className="assistants-columns">
@@ -48,7 +49,9 @@ export function MemoryFields({ blocks, budget, onChange }: {
         <label className="assistants-routine-check"><input type="checkbox" checked={block.active}
           onChange={event => edit(index, { active: event.target.checked })} /> Активен</label>
         <button type="button" className="assistants-button assistants-quiet assistants-danger"
-          onClick={() => onChange(blocks.filter((_, at) => at !== index))}>Удалить блок {index + 1}</button>
+          onClick={() => onRemoveOperation ? onRemoveOperation(index) : onChange(blocks.filter((_, at) => at !== index))}>
+          {onRemoveOperation ? 'Убрать изменение' : 'Удалить блок ' + (index + 1)}
+        </button>
       </div>
     </fieldset>)}
     <button type="button" className="assistants-button" disabled={blocks.length >= maxMemoryBlocks}
@@ -199,26 +202,48 @@ export function BlueprintFields({ blueprint, interviewId, profiles, projects, pe
   blueprint: Blueprint; interviewId: string; profiles: AssistantProfile[]; projects: Projects; personalProjectId: string | null;
   savedBudget: MemoryBudget | null; disabled: boolean; onChange(blueprint: Blueprint): void;
 }) {
-  const profileFields = blueprint.outcome === 'new_assistant' ? {
-    id: 'blueprint-' + interviewId, value: blueprint.profile, disabled,
-    onChange: (patch: Partial<AssistantBlueprint['profile']>) => onChange(editBlueprintProfile(blueprint, { ...blueprint.profile, ...patch })),
-  } : null;
+  const profileBlueprint = blueprint.outcome === 'new_assistant' || blueprint.outcome === 'update_assistant' ? blueprint : null;
   return <fieldset className="assistants-blueprint-fields" disabled={disabled}>
     <label className="assistants-field">Обоснование
       <textarea className="assistants-control" value={blueprint.rationale} required maxLength={800} rows={3}
         onChange={event => onChange({ ...blueprint, rationale: event.target.value })} />
     </label>
-    {blueprint.outcome === 'new_assistant' && profileFields && <>
-      <section className="assistants-blueprint-card">
-        <h4>Профиль помощника</h4>
-        <ProfileEditor imported={profileFields} />
-      </section>
+    {profileBlueprint && <section className="assistants-blueprint-card">
+      <h4>Профиль помощника</h4>
+      <ProfileEditor imported={{ id: 'blueprint-' + interviewId, value: profileBlueprint.profile, disabled, preferences: false,
+        onChange: patch => onChange({ ...profileBlueprint, profile: { ...profileBlueprint.profile, ...patch } }) }} />
+      <FirstChatPreferences value={profileBlueprint.profile.preferences} disabled={disabled}
+        onChange={update => {
+          const { profile } = profileBlueprint;
+          onChange({ ...profileBlueprint, profile: { ...profile,
+            preferences: typeof update === 'function' ? update(profile.preferences) : update } });
+        }}
+        modelRationale={{ value: profileBlueprint.modelRationale ?? '', onChange: value => {
+          const { modelRationale: _old, ...draft } = profileBlueprint;
+          onChange(value.trim() ? { ...draft, modelRationale: value } : draft);
+        } }} />
+    </section>}
+    {blueprint.outcome === 'new_assistant' && <>
       <MemoryFields blocks={blueprint.memory} budget={savedBudget ?? previewMemory(blueprint)}
         onChange={memory => onChange({ ...blueprint, memory })} />
       <PushFields value={blueprint.push} onChange={push => onChange({ ...blueprint, push })} />
       <RoutineFieldsList routines={blueprint.routines} projects={projects} disabled={disabled}
         defaultProject={blueprint.profile.preferences.projectId ?? personalProjectId ?? ''}
         onChange={routines => onChange({ ...blueprint, routines })} />
+      <RoutineSeedListFields seeds={blueprint.routineSeeds ?? []} disabled={disabled}
+        onChange={routineSeeds => onChange({ ...blueprint, routineSeeds })} />
+    </>}
+    {blueprint.outcome === 'update_assistant' && <>
+      <MemoryFields blocks={blueprint.memoryOps.map(op => op.block)} budget={savedBudget ?? undefined}
+        onChange={blocks => onChange({ ...blueprint, memoryOps: blocks.map((block, at) => ({
+          block, expectedRevision: blueprint.memoryOps[at]?.block.key === block.key ? blueprint.memoryOps[at].expectedRevision : null,
+        })) })}
+        onRemoveOperation={index => onChange({ ...blueprint, memoryOps: blueprint.memoryOps.filter((_, at) => at !== index) })} />
+      <PushFields value={blueprint.push} onChange={push => onChange({ ...blueprint, push })} />
+      <RoutineSeedListFields seeds={blueprint.seedOps.map(op => op.seed)} disabled={disabled}
+        onChange={seeds => onChange({ ...blueprint, seedOps: seeds.map((seed, at) =>
+          ({ ...(blueprint.seedOps[at] ?? { seedId: null, expectedRevision: null }), seed })) })}
+        onRemoveOperation={index => onChange({ ...blueprint, seedOps: blueprint.seedOps.filter((_, at) => at !== index) })} />
     </>}
     {blueprint.outcome === 'add_routine' && <>
       <AssistantChoice assistantId={blueprint.assistantId} profiles={profiles}

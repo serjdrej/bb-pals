@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RE2 } from 're2-wasm';
+import Ajv2020 from 'ajv/dist/2020.js';
 import {
   assistantAvatar, assistantTemplate, assistantsRpc, blueprintSchema, blueprintSet, dryReport, dryRunState, rpcFailure, runView,
   watchAlert, watchConfig, watchErrorCode, watchView,
@@ -537,14 +538,24 @@ test('native tool JSON Schema patterns avoid unsupported RE2 syntax and accept m
   }
 
   const schemas = new Map();
+  const ajv = new Ajv2020({ strict: false });
   for (const [name, { parameters }] of tools) {
     const schema = z.toJSONSchema(parameters, { io: 'input', target: 'draft-2020-12', unrepresentable: 'any' });
     assert.equal(schema.type, 'object', name);
     checkPatterns(schema, name);
+    assert.equal(ajv.validateSchema(schema), true, name);
+    const validate = ajv.compile(schema);
+    assert.equal(validate({ unknown: true }), false, name);
     schemas.set(name, schema);
   }
 
   const catalog = 'bb_assistants_catalog_summary';
+  const setBlueprint = ajv.compile(schemas.get('bb_assistants_blueprint_set'));
+  const { profile, push, memory, rationale } = architectBlueprint;
+  const update = { version: 1, outcome: 'update_assistant', profile, push, rationale, modelRationale: 'Recurring analysis.',
+    memoryOps: memory.map(block => ({ block, expectedRevision: null })), seedOps: [] };
+  assert.equal(setBlueprint({ expectedRevision: 0, blueprint: update }), true, JSON.stringify(setBlueprint.errors));
+  assert.equal(setBlueprint({ expectedRevision: 0, blueprint: { ...update, assistantId } }), false);
   const repo = tools.get(catalog).parameters.shape.target.unwrap().shape.repo;
   assert.equal(repo.parse('Get-BB/bb'), 'Get-BB/bb');
   for (const invalid of ['get-bb/bb\n', 'get-bb/bb\r', 'get-bb/.', 'get-bb/..']) {
@@ -553,6 +564,38 @@ test('native tool JSON Schema patterns avoid unsupported RE2 syntax and accept m
   const { pattern } = schemas.get(catalog).properties.target.properties.repo;
   assert.equal(typeof pattern, 'string');
   assert.ok(new RegExp(pattern).test('Get-BB/bb'));
+});
+
+test('adaptation contracts require complete starts, scope-bound updates and JSON-safe values', () => {
+  const requestId = '67ea924a-a310-434f-9e90-5fe2171368ad', interviewId = 'f6926eb7-6848-4694-abc7-a6b9c94b25a6';
+  const old = { ...architectBlueprint, routines: [] };
+  const seed = { kind: 'watcher', name: 'Release monitor', trigger: null };
+  const draft = { ...old, routineSeeds: [seed], modelRationale: 'A short recurring check.' };
+  const update = { version: 1, outcome: 'update_assistant', rationale: old.rationale, profile: old.profile, push: old.push,
+    modelRationale: 'Medium effort handles release context.', memoryOps: [{ block: old.memory[0], expectedRevision: 0 }],
+    seedOps: [{ seed, seedId: null, expectedRevision: null }] };
+  const start = { requestId, request: composerRequest };
+  const template = { templateId: builtinTemplates[0].id, expectedRevision: 1, draft };
+  assert.deepEqual(blueprintSchema.parse(old), old);
+  assert.deepEqual(blueprintSchema.parse(draft), draft);
+  assert.deepEqual(blueprintSchema.parse(update), update);
+  const { modelRationale: _explanation, ...updateWithoutExplanation } = update;
+  assert.deepEqual(blueprintSchema.parse(updateWithoutExplanation), updateWithoutExplanation);
+  assert.equal(blueprintSchema.safeParse({ ...update, assistantId }).success, false);
+  for (const modelRationale of ['', 'x'.repeat(241)])
+    for (const blueprint of [old, update]) assert.equal(blueprintSchema.safeParse({ ...blueprint, modelRationale }).success, false);
+  for (const patch of [{ seedId: requestId }, { expectedRevision: 1 }]) {
+    const seedOps = [{ ...update.seedOps[0], ...patch }];
+    assert.equal(blueprintSchema.safeParse({ ...update, seedOps }).success, false);
+  }
+  const valid = { ...start, ...template };
+  assert.deepEqual(assistantsRpc.interviewStart.input.parse(z.json().parse(valid)), valid);
+  for (const patch of [{ templateId: template.templateId }, { draft }, { ...template, targetAssistantId: assistantId },
+    { ...template, draft: { ...draft, modelRationale: undefined } }])
+    assert.equal(assistantsRpc.interviewStart.input.safeParse({ ...start, ...patch }).success, false);
+  const rebase = { interviewId, expectedRevision: 1, blueprint: update, currentDigest: 'a'.repeat(64) };
+  assert.deepEqual(assistantsRpc.blueprintRebase.input.parse(z.json().parse(rebase)), rebase);
+  assert.equal(assistantsRpc.blueprintRebase.input.safeParse({ ...rebase, blueprint: old }).success, false);
 });
 
 test('template, onboarding and seed RPC inputs are strict JSON and serialize to schemas', () => {
