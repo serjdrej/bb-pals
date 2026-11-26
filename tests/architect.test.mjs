@@ -84,6 +84,34 @@ test('first synchronous configure binds a single interview before spawn returns'
   assert.equal(h.threads.spawn.mock.callCount(), 1);
 });
 
+test('a lost interviewStart response is recoverable by the original request ID after reload', async t => {
+  const h = fixture(t);
+  const input = launchInput();
+  const replies = await Promise.all([h.rpc('interviewStart', input), h.rpc('interviewStart', input)]);
+  assert.equal(replies[0].interviewId, input.requestId);
+  assert.equal(replies[1].interviewId, input.requestId);
+  assert.equal(h.threads.spawn.mock.callCount(), 1);
+  h.reload();
+  const first = await h.rpc('interviewGet', { interviewId: input.requestId });
+  assert.equal(first.state, 'open');
+  assert.equal(first.threadId, replies[0].threadId);
+  assert.deepEqual(await h.rpc('interviewActive'), first);
+  assert.equal(h.threads.spawn.mock.callCount(), 1);
+
+  const second = await h.launch();
+  assert.notEqual(second.interviewId, first.interviewId);
+  assert.notEqual(second.threadId, first.threadId);
+  assert.equal((await h.rpc('interviewGet', { interviewId: first.interviewId })).state, 'open');
+  h.threads.experimental_listCascade = async () => ({ threads: [{ threadId: first.threadId, cascadeThreadIds: [first.threadId] }] });
+  h.threads.archive = async ({ threadId }) => {
+    assert.equal(threadId, first.threadId);
+    h.rows.find(row => row.id === threadId).archivedAt = Date.now();
+    return { archivedThreadIds: [threadId] };
+  };
+  assert.equal((await h.rpc('interviewArchive', { interviewId: first.interviewId, expectedRevision: first.revision })).state, 'archived');
+  assert.equal((await h.rpc('interviewActive')).interviewId, second.interviewId);
+});
+
 test('lost start reconciles a unique owned hidden thread and retries only a definite rejection', async t => {
   const h = fixture(t);
   const input = launchInput();
@@ -226,8 +254,9 @@ function automationMock(check) {
         throw Object.assign(Error('private error detail'), { code: 'invalid_input', status: 422 });
       }
       const id = 'auto_' + calls.length;
-      const row = { ...input, id, execution: { ...input.execution, scriptFile: 'generated.sh',
-        storedScriptPath: '/private/generated.sh', resolvedWorkingDirectory: '/private/' },
+      const execution = input.execution.mode === 'script' ? { ...input.execution, scriptFile: 'generated.sh',
+        storedScriptPath: '/private/generated.sh', resolvedWorkingDirectory: '/private/' } : input.execution;
+      const row = { ...input, id, execution,
         createdByThreadId: null, nextRunAt: null, lastRunAt: null, runCount: 0,
         lastRunStatus: null, lastRunThreadId: null, lastError: null, createdAt: 1, updatedAt: 1 };
       records.set(id, row);
@@ -301,6 +330,56 @@ test('one transaction rolls profile, memory, settings and routine intent back on
   assert.deepEqual(h.counts(), { profiles: 0, memory_blocks: 0, routines: 0, routine_ops: 0 });
   assert.equal((await h.rpc('blueprintGet', { interviewId })).applied, false);
   assert.equal(h.plugins.callRpc.mock.calls.filter(call => call.arguments[0].pluginId === 'automations').length, 0);
+});
+
+test('a transferred blueprint keeps every field and its waiting ritual activates in the actual root project', async t => {
+  const actualProject = 'proj_actual';
+  const external = automationMock(() => {});
+  const h = fixture(t, { rpcReplies: external.rpcReplies, sdk: {
+    projects: { list: async () => [{ id: projectId }, { id: actualProject }] },
+    providers: { list: async () => [{ id: 'codex', available: true, capabilities: { permissionModes: ['accept-edits'] } }] },
+  } });
+  h.threads.defaultExecutionOptions = async () => ({ model: 'root-model', reasoningLevel: 'high', permissionMode: 'accept-edits' });
+  const originalSpawn = h.threads.spawn;
+  h.threads.spawn = async input => {
+    const thread = await originalSpawn(input);
+    if (input.pluginMetadata.kind === 'assistant-root') {
+      thread.environmentId = 'env_actual';
+      thread.providerId = 'codex';
+    }
+    return thread;
+  };
+  const { interviewId } = await h.launch();
+  const blueprint = { ...architectBlueprint, routines: [architectRitual], profile: { ...architectBlueprint.profile, name: 'Edited in manual mode' },
+    push: { mode: 'urgent_only', timezone: 'Europe/Moscow', quietHours: { start: 1320, end: 420 }, dailyLimit: 4 } };
+  const edited = await h.rpc('blueprintEdit', { interviewId, expectedRevision: 0, blueprint });
+  const apply = { interviewId, expectedRevision: edited.revision, requestId: randomUUID() };
+  const created = await h.rpc('blueprintApply', apply);
+  const { assistantId, routines: [ritual] } = created;
+  assert.equal(ritual.status, 'waiting_root');
+  assert.equal(external.calls.length, 0);
+  const [profile] = await h.call('list');
+  assert.deepEqual({ name: profile.name, instructions: profile.instructions, avatar: profile.avatar, preferences: profile.preferences }, blueprint.profile);
+  const { blocks } = await h.rpc('memoryList', { assistantId });
+  assert.deepEqual(blocks.map(({ key, body, title, active, pinned }) => ({ key, body, title, active, pinned })), blueprint.memory);
+  const { mode, timezone, quietHours, dailyLimit } = await h.rpc('pushSettingsGet', { assistantId });
+  assert.deepEqual({ mode, timezone, quietHours, dailyLimit }, blueprint.push);
+
+  const request = { ...composerRequest, projectId: actualProject };
+  const { threadId } = await h.call('start', { id: assistantId, request });
+  await flush();
+  const current = await h.rpc('routineGet', { assistantId, routineId: ritual.routineId });
+  assert.equal(current.state, 'ready');
+  assert.deepEqual(current.spec, { ...architectRitual, projectId: actualProject });
+  assert.equal(external.calls.length, 1);
+  assert.equal(external.calls[0].projectId, actualProject);
+  assert.deepEqual(external.calls[0].execution, { mode: 'agent', prompt: architectRitual.prompt, providerId: 'codex',
+    model: 'root-model', reasoningLevel: 'high', permissionMode: 'accept-edits', targetThreadId: threadId,
+    environment: { type: 'reuse', environmentId: 'env_actual' } });
+  await h.call('start', { id: assistantId, request });
+  await flush();
+  assert.equal(external.calls.length, 1);
+  assert.deepEqual(await h.rpc('blueprintApply', apply), created);
 });
 
 test('after losing the final apply result a replay recovers the committed routine without recreating it', async t => {
@@ -432,7 +511,10 @@ test('live tool checks reject metadata changes, external archive and conflicting
 test('manifest declares the architect skill and its YAML frontmatter names the registered skill', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual(manifest.bb.skills, ['skills']);
-  assert.equal(manifest.version, '0.5.2');
+  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.version, '0.5.3');
+  assert.equal(lock.version, manifest.version);
+  assert.equal(lock.packages[''].version, manifest.version);
   const skill = readFileSync(new URL('../skills/assistant-architect/SKILL.md', import.meta.url), 'utf8');
   assert.match(skill, /^---\r?\nname: assistant-architect\r?\ndescription: [^:\r\n]+\r?\n---\r?\n/);
 });

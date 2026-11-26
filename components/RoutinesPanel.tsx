@@ -4,16 +4,12 @@ import {
   assistantsRpc, routineSpec, routineTrigger, type AssistantProfile, type Result, type RoutineSpec,
   type RoutineView, type RpcData, type WatchConfig, type WatchTrigger,
 } from '../rpc.ts';
-import { routineInputs, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
+import { localDateTime, routineInputs, routineStatusLabels, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
 import { useVisiblePolling } from '../use-visible-polling.ts';
 import { AutomationLink, DryRunReport, RunTable, WatchPanel } from './WatchPanel.tsx';
 import { WatchTargetEditor } from './WatchTargets.tsx';
 
 const kinds = { watcher: 'Наблюдатель', ritual: 'Ритуал', legacy: 'Унаследовано' };
-const statuses = {
-  draft: 'Черновик', pending: 'Настраивается', waiting_root: 'Ожидает первый чат', ready: 'Готова',
-  uncertain: 'Требует сверки', failed: 'Ошибка', detached: 'Отвязана', deleted: 'Удалена',
-};
 const runStatuses = { running: 'Выполняется', succeeded: 'Завершён', failed: 'Ошибка', skipped: 'Пропущен' };
 const presets = [
   ['0 9 * * *', 'Ежедневно в 09:00'], ['0 9 * * MON-FRI', 'По будням в 09:00'],
@@ -21,7 +17,7 @@ const presets = [
 ] as const;
 type Projects = { id: string; name: string }[];
 
-function useRoutineAction(onChange: () => void) {
+export function useRoutineAction(onChange: () => void) {
   const requests = useRef(new Map<string, string>());
   const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -53,12 +49,6 @@ function useRoutineAction(onChange: () => void) {
     }
   }
   return { busy, error, run };
-}
-
-function localDateTime(at?: number) {
-  if (at === undefined) return '';
-  const date = new Date(at);
-  return new Date(at - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
 function RoutineForm({ profile, projects, personalProjectId, row, onClose, onChange }: {
@@ -238,8 +228,8 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
   const target = row.projectId && row.automationId ? { projectId: row.projectId, automationId: row.automationId } : null;
   const enabled = row.automation?.enabled ?? row.spec?.enabled;
   const has = (item: RoutineView['actions'][number]) => row.actions.includes(item);
-  const state = row.health === 'ROUTINE_UNCERTAIN' ? statuses.uncertain : row.health ? statuses.failed
-    : row.state === 'ready' && !enabled ? 'На паузе' : statuses[row.state];
+  const state = row.health === 'ROUTINE_UNCERTAIN' ? routineStatusLabels.uncertain : row.health ? routineStatusLabels.failed
+    : row.state === 'ready' && !enabled ? 'На паузе' : routineStatusLabels[row.state];
 
   useVisiblePolling({
     enabled: !!dryId && dry?.state === 'running', interval: 1000, refreshKey: dryId ?? '',

@@ -3,6 +3,7 @@ import {
   experimental_NewThreadComposer as NewThreadComposer, experimental_useRpcQuery, useRpc, type NewThreadRequest,
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantPreferences, type AssistantProfile } from '../rpc.ts';
+import { rootStartInput } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 
 export function useAssistantComposerDefaults({ hostId, projectId: selectedProject, model }: AssistantPreferences) {
@@ -58,7 +59,7 @@ export function FirstChat({ profile, onStarted }: {
   function start(request: NewThreadRequest) {
     if (submission.current) return submission.current;
     setError('');
-    submission.current = rpc.call('start', { id: profile.id, request })
+    submission.current = rpc.call('start', rootStartInput(profile.id, request))
       .then(({ threadId }) => onStarted(threadId))
       .catch(() => {
         const message = 'Не удалось открыть чат. Повторите запрос.';

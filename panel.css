@@ -33,6 +33,84 @@
 .assistants-sidebar { position: relative; flex: none; border-inline-end: 1px solid var(--border); }
 .assistants-side-body, .assistants-main-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
 
+.assistants-builder, .assistants-builder-chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.assistants-builder :is(.assistants-builder-chat, .assistants-builder-intro, .assistants-builder-draft,
+  .assistants-blueprint, .assistants-blueprint-scratch)[hidden] { display: none; }
+.assistants-builder-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 8px 14px;
+  border-block-end: 1px solid var(--border);
+}
+.assistants-builder-bar .assistants-button:is([aria-selected="true"], [aria-pressed="true"]) {
+  color: var(--foreground);
+  background: var(--accent);
+  border-color: var(--assistants-lens-edge);
+}
+.assistants-builder-tools:empty { display: none; }
+.assistants-builder-select { max-width: 100%; }
+.assistants-builder-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.assistants-builder-split[data-split="true"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.assistants-builder-split[data-split="true"] .assistants-builder-draft { border-inline-start: 1px solid var(--border); }
+.assistants-builder :is(.assistants-builder-chat, .assistants-builder-draft):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.assistants-builder-intro { padding: 16px; }
+.assistants-builder-draft { min-width: 0; }
+.assistants-blueprint {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  max-width: 760px;
+  margin-inline: auto;
+  padding: 14px;
+}
+.assistants-blueprint-return { padding: 12px 14px 0; }
+.assistants-blueprint-fields, .assistants-blueprint-card, .assistants-blueprint-result,
+.assistants-blueprint-actions, .assistants-blueprint-results {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.assistants-blueprint :is(h3, h4) { font-size: 14px; font-weight: 620; overflow-wrap: anywhere; }
+.assistants-blueprint-card, .assistants-blueprint-item {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--assistants-group-radius);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.assistants-blueprint-card { background: var(--card); }
+.assistants-blueprint-item > :is(summary, legend) { font-weight: 550; }
+.assistants-blueprint-item > summary { cursor: pointer; margin-block-end: 8px; }
+.assistants-blueprint-item > :is(.assistants-field, .assistants-actions, .assistants-button) { margin-block-start: 8px; }
+.assistants-blueprint-results { list-style: none; padding: 0; }
+.assistants-blueprint-results .assistants-button, .assistants-blueprint-card > .assistants-button { justify-self: start; }
+.assistants-blueprint .assistants-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); }
+.assistants-blueprint .assistants-work { margin: 0; padding: 0; }
+@container (width < 640px) {
+  .assistants-builder-split[data-split="true"] .assistants-watch-targets { grid-template-columns: minmax(0, 1fr); }
+}
+@media (width < 768px) {
+  .assistants-builder-bar { padding-inline: 10px; }
+  .assistants-blueprint { padding: 12px 10px; }
+}
+
 .assistants-panel :is(.assistants-button, .assistants-icon, .assistants-row-button, .assistants-archive,
   .assistants-control, .assistants-tabs button, .assistants-choice, .assistants-swatch, .assistants-preferences summary,
   .assistants-watch-link, .assistants-watch-table summary, .assistants-head-menu summary,

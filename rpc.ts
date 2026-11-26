@@ -472,6 +472,7 @@ export const blueprintSchema = z.discriminatedUnion('outcome', [
   ]),
 ]);
 export type Blueprint = z.infer<typeof blueprintSchema>;
+export type AssistantBlueprint = Extract<Blueprint, { outcome: 'new_assistant' }>;
 export const blueprintSet = z.strictObject({ expectedRevision: revision, blueprint: blueprintSchema });
 const appliedRoutine = z.strictObject({ routineId, name: routineName, kind: z.enum(['watcher', 'ritual']),
   status: routineView.shape.state, message: message.optional() });

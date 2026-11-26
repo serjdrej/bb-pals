@@ -4,6 +4,7 @@ import {
   type PluginNavPanelProps,
 } from '@get-bb/plugin-sdk/app';
 import { AssistantAvatar } from './components/AssistantAvatar.tsx';
+import { AssistantBuilder } from './components/AssistantBuilder.tsx';
 import { AssistantSidebar } from './components/AssistantSidebar.tsx';
 import { FirstChat } from './components/FirstChat.tsx';
 import { InboxFilter, InboxItemScreen, InboxPanel } from './components/InboxPanel.tsx';
@@ -332,7 +333,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 
   function openNew() {
     newReturn.current = mobile && rootRoute ? undefined : selectedId;
-    open('new', 'editor-name');
+    open('new', 'heading');
   }
 
   function backToList(id = selectedId) {
@@ -381,9 +382,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 
   let body;
   if (editing) {
-    body = <>
-      <PanelHeader title="Профиль" onBack={cancelEdit} />
-      <ProfileEditor key={selectedId ?? 'new'} profile={selected} now={now}
+    const editor = <ProfileEditor key={selectedId ?? 'new'} profile={selected} now={now}
         onCancel={cancelEdit}
         onSaved={async id => {
           await list.refetch();
@@ -412,7 +411,17 @@ function Assistants({ subPath }: PluginNavPanelProps) {
           if (previous.current.subPath !== subPath) return;
           setRootSelection(next?.id);
           open('', next ? 'row:' + next.id : 'new');
-        }} />
+        }} />;
+    body = <>
+      <PanelHeader title={route.kind === 'new' ? 'Новый помощник' : 'Профиль'} onBack={cancelEdit} />
+      {route.kind === 'new'
+        ? <AssistantBuilder mobile={mobile} profiles={profiles} manualForm={editor}
+          onOpen={path => {
+            void list.refetch().then(() => {
+              if (previous.current.subPath === subPath) open(path, 'heading');
+            });
+          }} />
+        : editor}
     </>;
   } else if (route.kind === 'inbox' && (!route.id || selected)) {
     const path = inboxPath(route.status, selectedId);

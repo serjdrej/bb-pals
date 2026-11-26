@@ -1,20 +1,20 @@
-import { useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type Ref, type SetStateAction } from 'react';
 import {
   experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc, type PluginRpcResult,
 } from '@get-bb/plugin-sdk/app';
-import { assistantsRpc, type AssistantAvatar, type AssistantPreferences, type AssistantProfile } from '../rpc.ts';
-import { fullTime, profilePresets } from '../ui-logic.ts';
+import { assistantsRpc, type AssistantAvatar, type AssistantBlueprint, type AssistantPreferences, type AssistantProfile } from '../rpc.ts';
+import { fullTime, omitUndefined, profilePresets } from '../ui-logic.ts';
 import { AssistantAvatar as Avatar } from './AssistantAvatar.tsx';
 import { AvatarPicker } from './AvatarPicker.tsx';
 import { PushSettings } from './PushSettings.tsx';
 
-const defaultPreferences: AssistantPreferences = { projectId: null, hostId: null, model: null };
+export const defaultPreferences: AssistantPreferences = { projectId: null, hostId: null, model: null };
 const defaultLabel = 'По умолчанию в BB';
 const instructionLimit = 3500;
 
 class ProfileActionError extends Error {}
 
-function FirstChatPreferences({ value, onChange, disabled }: {
+export function FirstChatPreferences({ value, onChange, disabled }: {
   value: AssistantPreferences;
   onChange: Dispatch<SetStateAction<AssistantPreferences>>;
   disabled: boolean;
@@ -85,6 +85,46 @@ function FirstChatPreferences({ value, onChange, disabled }: {
   );
 }
 
+type ProfileFieldsValue = AssistantBlueprint['profile'];
+
+function ProfileFields({ id, value, onChange, disabled, nameField, nameError, preferences, children }: {
+  id: string;
+  value: ProfileFieldsValue;
+  onChange(patch: Partial<ProfileFieldsValue>): void;
+  disabled: boolean;
+  nameField?: Ref<HTMLInputElement>;
+  nameError?: boolean;
+  preferences?: boolean;
+  children?: ReactNode;
+}) {
+  const inputId = useId();
+  return <>
+    <label className="assistants-field">
+      Имя помощника
+      <input ref={nameField} className="assistants-control" value={value.name} required maxLength={80} disabled={disabled}
+        data-assistants-focus="editor-name" aria-invalid={nameError}
+        aria-describedby={nameError ? inputId + '-name-error' : undefined}
+        onChange={event => onChange({ name: event.target.value })} />
+      {nameError && <span id={inputId + '-name-error'} className="assistants-error" role="alert">Введите имя помощника.</span>}
+    </label>
+    <AvatarPicker id={id} name={value.name} avatar={value.avatar} disabled={disabled}
+      onChange={update => onChange({ avatar: typeof update === 'function' ? update(value.avatar) : update })} />
+    <div className="assistants-field">
+      <div className="assistants-field-line">
+        <label htmlFor={inputId}>Инструкции / SOP</label>
+        <span className="assistants-counter">{value.instructions.length} / {instructionLimit}</span>
+      </div>
+      <textarea className="assistants-control" id={inputId} value={value.instructions}
+        rows={3} maxLength={instructionLimit} disabled={disabled}
+        placeholder="Как помощнику отвечать и на что обращать внимание"
+        onChange={event => onChange({ instructions: event.target.value })} />
+      {children}
+    </div>
+    {preferences && <FirstChatPreferences value={value.preferences} disabled={disabled}
+      onChange={update => onChange({ preferences: typeof update === 'function' ? update(value.preferences) : update })} />}
+  </>;
+}
+
 type Preset = (typeof profilePresets)[number];
 type ArchivePreview = Extract<PluginRpcResult<typeof assistantsRpc.archivePreview>, { ok: true }>['data'];
 
@@ -98,7 +138,7 @@ const archiveRoutineLabels = {
   enabled: 'Будет приостановлена', paused: 'На паузе', unbound: 'Расписание не привязано', error: 'Требует проверки',
 };
 
-export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onRoutines }: {
+type ProfileEditorProps = {
   profile?: AssistantProfile;
   now: number;
   onSaved(id: string): Promise<void>;
@@ -108,9 +148,15 @@ export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, on
   onCloned(id: string): Promise<void>;
   onArchived(id: string, notice?: string): Promise<void>;
   onRoutines(): void;
-}) {
+};
+
+export function ProfileEditor(props: ProfileEditorProps | { imported: Parameters<typeof ProfileFields>[0] }) {
+  if ('imported' in props) return <ProfileFields {...props.imported} preferences />;
+  return <StandaloneProfileEditor {...props} />;
+}
+
+function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onRoutines }: ProfileEditorProps) {
   const rpc = useRpc<typeof assistantsRpc>();
-  const inputId = useId();
   const [id] = useState(() => profile?.id ?? 'asst_' + crypto.randomUUID());
   const [name, setName] = useState(profile?.name ?? '');
   const [instructions, setInstructions] = useState(profile?.instructions ?? '');
@@ -192,10 +238,10 @@ export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, on
     }
     void apply(async () => {
       try {
-        await rpc.call('save', {
+        await rpc.call('save', omitUndefined({
           id, name, instructions, preferences: isDraft ? preferences : profile?.preferences ?? preferences, avatar,
           expectedInstructionsRevision: instructionsBase.revision,
-        });
+        }));
       } catch (cause) {
         // The legacy save RPC returns its success shape directly. Confirm conflicts by reading the saved revision.
         const latest = profile && (await rpc.call('list', {}).catch(() => undefined))?.find(item => item.id === id);
@@ -345,24 +391,13 @@ export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, on
             <button type="button" className="assistants-button" onClick={() => applyPreset(nextPreset, true)}>Оставить свой ввод</button>
           </div>}
         </fieldset>}
-        <label className="assistants-field">
-          Имя помощника
-          <input ref={nameField} className="assistants-control" value={name} required maxLength={80} disabled={busy}
-            data-assistants-focus="editor-name" aria-invalid={nameError}
-            aria-describedby={nameError ? `${inputId}-name-error` : undefined}
-            onChange={event => { setName(event.target.value); setNameError(false); }} />
-          {nameError && <span id={`${inputId}-name-error`} className="assistants-error" role="alert">Введите имя помощника.</span>}
-        </label>
-        <AvatarPicker id={id} name={name} avatar={avatar} onChange={setAvatar} disabled={busy} />
-        <div className="assistants-field">
-          <div className="assistants-field-line">
-            <label htmlFor={`${inputId}-instructions`}>Инструкции / SOP</label>
-            <span className="assistants-counter">{instructions.length} / {instructionLimit}</span>
-          </div>
-          <textarea className="assistants-control" id={`${inputId}-instructions`} value={instructions}
-            rows={3} maxLength={instructionLimit} disabled={busy}
-            placeholder="Как помощнику отвечать и на что обращать внимание"
-            onChange={event => setInstructions(event.target.value)} />
+        <ProfileFields id={id} value={{ name, instructions, avatar, preferences }} disabled={busy}
+          nameField={nameField} nameError={nameError} preferences={isDraft} onChange={patch => {
+            if (patch.name !== undefined) { setName(patch.name); setNameError(false); }
+            if (patch.instructions !== undefined) setInstructions(patch.instructions);
+            if (patch.avatar !== undefined) setAvatar(patch.avatar);
+            if (patch.preferences) setPreferences(patch.preferences);
+          }}>
           {profile && <p className="assistants-hint">
             Ревизия {instructionsBase.revision} · {instructionsBase.updatedAt === null ? 'До обновления на 0.5.1' : fullTime(instructionsBase.updatedAt)}
           </p>}
@@ -387,8 +422,7 @@ export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, on
           {profile?.threadId && (
             <p className="assistants-hint">Инструкции применятся при следующем запуске сессии провайдера.</p>
           )}
-        </div>
-        {isDraft && <FirstChatPreferences value={preferences} onChange={setPreferences} disabled={busy} />}
+        </ProfileFields>
         <div className="assistants-form-end">
           {error && <p role="alert" className="assistants-error">{error}</p>}
           <div className="assistants-actions">

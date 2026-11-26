@@ -1,6 +1,7 @@
-import type { ExperimentalBadge, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
-import { type AssistantAvatar, type AssistantProfile, type AttentionCounts, type InboxItem, type RoutineSpec,
-  type RoutineView, type RpcData, type RpcInput, type RunView, type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
+import type { ExperimentalBadge, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
+import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type InboxItem, type RoutineSpec,
+  type Blueprint, type BlueprintApplyResult, type RoutineView, type RpcData, type RpcInput, type RunView,
+  type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
 import { ghPull, httpsUrl, profileId } from './rpc.ts';
 
@@ -131,13 +132,88 @@ export function workPrepareInput(assistantId: string, itemId?: string): RpcInput
   return { assistantId, ...(itemId === undefined ? {} : { itemId }) };
 }
 
+// The SDK may include absent optional values in nested composer and picker objects.
+export function omitUndefined<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(omitUndefined) as T;
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([, field]) => field !== undefined)
+    .map(([key, field]) => [key, omitUndefined(field)])) as T;
+}
+
+export const rootStartInput = (id: string, request: NewThreadRequest) => ({ id, request: omitUndefined(request) });
+
 export function workStartInput(owner: RpcInput<'workPrepare'>,
   { requestId, itemRevision }: Pick<RpcData<'workPrepare'>, 'requestId' | 'itemRevision'>,
   request: RpcInput<'workStart'>['request']): RpcInput<'workStart'> {
   return {
-    ...workPrepareInput(owner.assistantId, owner.itemId), requestId, request,
+    ...workPrepareInput(owner.assistantId, owner.itemId), requestId, request: omitUndefined(request),
     ...(itemRevision === undefined ? {} : { expectedItemRevision: itemRevision }),
   };
+}
+
+export const builderInputs = {
+  interviewActive: (): RpcInput<'interviewActive'> => ({}),
+  interviewStart: (requestId: string, request: NewThreadRequest): RpcInput<'interviewStart'> =>
+    ({ requestId, request: omitUndefined(request) }),
+  interviewGet: (interviewId: string): RpcInput<'interviewGet'> => ({ interviewId }),
+  interviewArchive: ({ interviewId, revision }: RpcData<'interviewGet'>): RpcInput<'interviewArchive'> =>
+    ({ interviewId, expectedRevision: revision }),
+  blueprintGet: (interviewId: string): RpcInput<'blueprintGet'> => ({ interviewId }),
+  blueprintEdit: (interviewId: string, expectedRevision: number, blueprint: Blueprint): RpcInput<'blueprintEdit'> =>
+    ({ interviewId, expectedRevision, blueprint: omitUndefined(blueprint) }),
+  blueprintApply: (interviewId: string, expectedRevision: number, requestId: string): RpcInput<'blueprintApply'> =>
+    ({ interviewId, expectedRevision, requestId }),
+};
+
+export type BuilderDraft = { blueprint: Blueprint; revision: number };
+
+export function manualBlueprint(draft: BuilderDraft | undefined) {
+  if (draft?.blueprint.outcome !== 'new_assistant') return undefined;
+  return { revision: draft.revision, blueprint: draft.blueprint };
+}
+
+export function editBlueprintProfile(blueprint: AssistantBlueprint, profile: AssistantBlueprint['profile']): AssistantBlueprint {
+  return { ...blueprint, profile };
+}
+
+export function blueprintConflict(draft: BuilderDraft | undefined, serverRevision: number, rejectedRevision?: number) {
+  if (!draft) return undefined;
+  const revision = Math.max(serverRevision, rejectedRevision ?? 0);
+  return revision > draft.revision ? revision : undefined;
+}
+
+export function blueprintResultRoute(result: Exclude<BlueprintApplyResult, { outcome: 'one_off' }>) {
+  return result.outcome === 'new_assistant' ? result.assistantId : result.assistantId + '/routines';
+}
+
+export function oneOffDestination(result: Extract<BlueprintApplyResult, { outcome: 'one_off' }>, interviewId: string) {
+  return { initialPrompt: result.initialPrompt, preferences: result.preferences, draftKey: 'assistant-one-off-' + interviewId };
+}
+
+type CreatedAssistant = Extract<BlueprintApplyResult, { outcome: 'new_assistant' }>;
+export type AppliedRoutine = CreatedAssistant['routines'][number];
+
+export function appliedRoutineState(summary: AppliedRoutine, live: RoutineView | undefined, hasRoot: boolean) {
+  const status = live?.state ?? summary.status;
+  return {
+    status,
+    openRoot: status === 'waiting_root' && !hasRoot,
+    retry: !!live?.actions.includes('retry') &&
+      (['pending', 'failed', 'uncertain'].includes(status) || (status === 'waiting_root' && hasRoot)),
+    message: (status === summary.status ? summary.message : undefined) ?? live?.health,
+  };
+}
+
+export const routineStatusLabels = {
+  draft: 'Черновик', pending: 'Настраивается', waiting_root: 'Ожидает первый чат', ready: 'Готова',
+  uncertain: 'Требует сверки', failed: 'Ошибка', detached: 'Отвязана', deleted: 'Удалена',
+} satisfies Record<RoutineView['state'], string>;
+
+export function localDateTime(at?: number) {
+  if (!at || !Number.isFinite(new Date(at).getTime())) return '';
+  const date = new Date(at);
+  return new Date(at - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
 export type WorkAvailability = 'active' | 'archived' | 'deleted' | 'unavailable';

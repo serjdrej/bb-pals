@@ -473,7 +473,7 @@ test('all builder RPC inputs are strict and use JSON-safe contracts', () => {
   };
   for (const [name, input] of Object.entries(inputs)) {
     const schema = assistantsRpc[name].input;
-    assert.deepEqual(schema.parse(JSON.parse(JSON.stringify(input))), input, name);
+    assert.deepEqual(schema.parse(z.json().parse(input)), input, name);
     assert.equal(schema.safeParse({ ...input, unknown: true }).success, false, name);
     const json = z.toJSONSchema(schema, { io: 'input' });
     assert.equal(json.type, 'object', name);
@@ -486,6 +486,7 @@ test('all builder RPC inputs are strict and use JSON-safe contracts', () => {
     { sessionOptions: { injected: { level: 'admin' } } }])
     assert.equal(start.safeParse({ requestId, request: { ...composerRequest, ...patch } }).success, false);
   assert.equal(assistantsRpc.blueprintApply.input.safeParse({ ...cas, requestId, expectedRevision: -1 }).success, false);
+  assert.deepEqual(assistantsRpc.blueprintGet.tags({ interviewId }), ['blueprint', interviewId]);
   assert.equal(blueprintSet.safeParse({ ...cas, blueprint: architectBlueprint }).success, false);
   assert.equal(z.toJSONSchema(blueprintSet, { io: 'input' }).type, 'object');
 });

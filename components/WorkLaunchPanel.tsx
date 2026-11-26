@@ -5,6 +5,7 @@ import {
   type NewThreadRequest, type PluginRpcResult,
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcInput } from '../rpc.ts';
+import { sessionValue } from '../panel-session.ts';
 import { workPrepareInput, workStartInput, workThreadStatus } from '../ui-logic.ts';
 import { ComposerCatalogState, useAssistantComposerDefaults } from './FirstChat.tsx';
 import { PanelIcon } from './PanelUi.tsx';
@@ -12,17 +13,10 @@ import { PanelIcon } from './PanelUi.tsx';
 type Preparation = Extract<PluginRpcResult<typeof assistantsRpc.workPrepare>, { ok: true }>['data'];
 type WorkStatus = Extract<PluginRpcResult<typeof assistantsRpc.workGet>, { ok: true }>['data'];
 type Owner = RpcInput<'workPrepare'>;
+type WorkSeed = Pick<Preparation, 'initialPrompt' | 'preferences'> & { draftKey: string };
 const checking = 'Проверяем, создан ли тред';
 
-function launchReservation(key: string, requestId?: string | null) {
-  try {
-    if (requestId === null) sessionStorage.removeItem(key);
-    else if (requestId !== undefined) sessionStorage.setItem(key, requestId);
-    return sessionStorage.getItem(key) ?? undefined;
-  } catch { return undefined; }
-}
-
-function WorkComposer({ owner, initial }: { owner: Owner; initial: Preparation }) {
+function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initial: Preparation; seededDraftKey?: string }) {
   const rpc = useRpc<typeof assistantsRpc>();
   const navigate = useBbNavigate();
   const [prepared, setPrepared] = useState(initial);
@@ -30,9 +24,9 @@ function WorkComposer({ owner, initial }: { owner: Owner; initial: Preparation }
   // The host re-seeds execution choices if any default changes after mounting.
   const [seed, setSeed] = useState(() => waitingForCatalog ? undefined : props);
   if (!seed && !waitingForCatalog) setSeed(props);
-  const draftKey = owner.itemId ? 'assistant-work-item-' + owner.itemId : 'assistant-work-profile-' + owner.assistantId;
+  const draftKey = seededDraftKey ?? (owner.itemId ? 'assistant-work-item-' + owner.itemId : 'assistant-work-profile-' + owner.assistantId);
   const reservationKey = 'bb-assistants.pending.' + draftKey;
-  const [requestId, setRequestId] = useState(() => launchReservation(reservationKey));
+  const [requestId, setRequestId] = useState(() => sessionValue(reservationKey));
   const statusQuery = experimental_useRpcQuery({
     contract: assistantsRpc, method: 'workGet', input: owner.itemId ? { itemId: owner.itemId } : { requestId: requestId ?? prepared.requestId },
     enabled: !!(owner.itemId || requestId),
@@ -57,13 +51,15 @@ function WorkComposer({ owner, initial }: { owner: Owner; initial: Preparation }
 
   useEffect(() => {
     if (!requestId || (!threadId && (status?.state !== 'failed' || statusQuery.isFetching))) return;
-    launchReservation(reservationKey, null);
-    setRequestId(undefined);
+    if (!threadId || !seededDraftKey) {
+      sessionValue(reservationKey, null);
+      setRequestId(undefined);
+    }
     if (!threadId) {
       setError('Запуск отклонён. Проверьте параметры и повторите отправку.');
       setConflict(true);
     }
-  }, [requestId, reservationKey, status?.state, statusQuery.isFetching, threadId]);
+  }, [requestId, reservationKey, seededDraftKey, status?.state, statusQuery.isFetching, threadId]);
 
   useLayoutEffect(() => {
     if ((conflict || uncertain || threadId) && document.activeElement === document.body) recoveryAction.current?.focus();
@@ -90,7 +86,7 @@ function WorkComposer({ owner, initial }: { owner: Owner; initial: Preparation }
       return Promise.reject(new Error('Проверьте состояние запуска перед отправкой.'));
     }
     setError('');
-    launchReservation(reservationKey, prepared.requestId);
+    sessionValue(reservationKey, prepared.requestId);
     const attempt = async () => {
       const result = await rpc.call('workStart', workStartInput(owner, prepared, request)).catch((cause: unknown) => {
         if (cause instanceof RpcCallError && cause.code === 'invalid_input') {
@@ -99,7 +95,7 @@ function WorkComposer({ owner, initial }: { owner: Owner; initial: Preparation }
         return undefined;
       });
       if (result?.ok) {
-        launchReservation(reservationKey, null);
+        if (!seededDraftKey) sessionValue(reservationKey, null);
         const { threadId, visibility, canSpawnChild } = result.data;
         setPrepared(current => ({ ...current, existingThreadId: threadId }));
         if (visibility !== 'visible' || !canSpawnChild) {
@@ -112,7 +108,7 @@ function WorkComposer({ owner, initial }: { owner: Owner; initial: Preparation }
         if (owner.itemId) void statusQuery.refetch();
         throw new Error(checking);
       }
-      launchReservation(reservationKey, null);
+      sessionValue(reservationKey, null);
       if (result.code === 'CONFLICT') {
         setConflict(true);
         throw new Error('Данные для запуска изменились. Черновик сохранён.');
@@ -165,7 +161,7 @@ function WorkComposer({ owner, initial }: { owner: Owner; initial: Preparation }
   );
 }
 
-export function WorkLaunchPanel({ assistantId, itemId }: Owner) {
+export function WorkLaunchPanel({ assistantId, itemId, seed }: Owner & { seed?: WorkSeed }) {
   const rpc = useRpc<typeof assistantsRpc>();
   const latestRpc = useRef(rpc);
   useLayoutEffect(() => { latestRpc.current = rpc; }, [rpc]);
@@ -188,7 +184,9 @@ export function WorkLaunchPanel({ assistantId, itemId }: Owner) {
     <div className="assistants-main-scroll">
       <section className="assistants-records assistants-work" aria-label="Запуск рабочего треда">
         <span className="assistants-work-mark"><PanelIcon name="aperture" size={24} /></span>
-        {initial ? <WorkComposer owner={workPrepareInput(assistantId, itemId)} initial={initial} /> : error ? <div className="assistants-query-error">
+        {initial ? <WorkComposer owner={workPrepareInput(assistantId, itemId)}
+          initial={seed ? { ...initial, initialPrompt: seed.initialPrompt, preferences: seed.preferences } : initial}
+          seededDraftKey={seed?.draftKey} /> : error ? <div className="assistants-query-error">
           <p className="assistants-error" role="alert">{error}</p>
           <button type="button" className="assistants-button" onClick={() => setAttempt(value => value + 1)}>Повторить</button>
         </div> : <p role="status">Подготовка рабочего треда…</p>}

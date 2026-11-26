@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { readRoutine, type Database, type Invalidate, type StoredProfile, type Transaction } from './assistant-storage.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
-import { previewMemory, type memoryService } from './memory-service.ts';
+import { previewMemory } from './memory-context.ts';
+import type { memoryService } from './memory-service.ts';
 import type { pushService } from './push-service.ts';
 import { blueprintApplyResult, blueprintSchema, type Blueprint, type BlueprintApplyResult, type RpcData, type RpcInput } from './rpc.ts';
 import type { routineService } from './routine-service.ts';
@@ -160,7 +161,8 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
       const previous = byRequest.get(requestId) as Interview | undefined;
       if (previous && previous.request_hash !== hash) throw conflict(previous.revision);
       if (previous && previous.state !== 'failed') return { row: previous, spawn: false };
-      const id = previous?.interview_id ?? randomUUID(), nonce = randomUUID(), now = Date.now();
+      // The client can reconcile its exact interview even if the start reply was lost.
+      const id = previous?.interview_id ?? requestId, nonce = randomUUID(), now = Date.now();
       db.prepare("INSERT INTO assistant_interviews (interview_id,request_id,request_hash,project_id,nonce,state,created_at,updated_at) " +
         "VALUES (?,?,?,?,?,'starting',?,?) ON CONFLICT(request_id) DO UPDATE SET nonce=excluded.nonce,state='starting',updated_at=excluded.updated_at")
         .run(id, requestId, hash, request.projectId, nonce, now, now);

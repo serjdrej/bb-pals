@@ -4,11 +4,78 @@ import { z } from 'zod';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
 import { assistantsRpc } from '../rpc.ts';
 import {
-  assistantRoute, attentionBadge, automationUrl, awaitingRunHistory, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, minutesToTime,
+  appliedRoutineState, assistantRoute, attentionBadge, automationUrl, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
+  builderInputs, editBlueprintProfile, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
   routineInputs, snoozeOptions, timeToMinutes, watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
 } from '../ui-logic.ts';
-import { assistantId, profileInput } from './fixtures.mjs';
+import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
+
+const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
+const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+
+test('every builder UI call omits absent optional values before BB and strict RPC validation', () => {
+  const request = { ...composerRequest, serviceTier: undefined, sendAt: undefined,
+    executionInputSources: { ...composerRequest.executionInputSources, serviceTier: undefined },
+    input: composerRequest.input.map(part => ({ ...part, visibility: undefined })),
+  };
+  const blueprint = structuredClone(architectBlueprint);
+  blueprint.profile.preferences.model = { providerId: 'codex', model: 'test', reasoningLevel: 'high', serviceTier: undefined };
+  const calls = {
+    interviewActive: builderInputs.interviewActive(),
+    interviewStart: builderInputs.interviewStart(requestId, request),
+    interviewGet: builderInputs.interviewGet(interviewId),
+    interviewArchive: builderInputs.interviewArchive({ interviewId, revision: 4, state: 'open', threadId: 'thr_interview' }),
+    blueprintGet: builderInputs.blueprintGet(interviewId),
+    blueprintEdit: builderInputs.blueprintEdit(interviewId, 2, blueprint),
+    blueprintApply: builderInputs.blueprintApply(interviewId, 2, requestId),
+  };
+  for (const [method, input] of Object.entries(calls)) {
+    assert.deepEqual(assistantsRpc[method].input.parse(z.json().parse(input)), input, method);
+  }
+  assert.equal(Object.hasOwn(calls.interviewStart.request, 'serviceTier'), false);
+  assert.equal(Object.hasOwn(calls.blueprintEdit.blueprint.profile.preferences.model, 'serviceTier'), false);
+  assert.equal(Object.hasOwn(request, 'serviceTier'), true);
+  assert.deepEqual(calls.interviewArchive, { interviewId, expectedRevision: 4 });
+});
+
+test('manual profile fields retain the exact interviewed revision, memory, push, and both routines', () => {
+  const draft = { blueprint: architectBlueprint, revision: 2 };
+  const imported = manualBlueprint(draft);
+  assert.deepEqual(imported, draft);
+  const manualProfile = { ...imported.blueprint.profile, name: 'Name edited by hand',
+    instructions: 'SOP edited by hand', avatar: null,
+    preferences: { projectId: 'proj_test', hostId: 'host_test', model: null } };
+  const manual = editBlueprintProfile(imported.blueprint, manualProfile);
+  assert.deepEqual(manual, { ...architectBlueprint, profile: manualProfile });
+  assert.deepEqual(builderInputs.blueprintEdit(interviewId, imported.revision, manual),
+    { interviewId, expectedRevision: 2, blueprint: manual });
+  assert.equal(manualBlueprint({ blueprint: { outcome: 'one_off' }, revision: 1 }), undefined);
+  assert.equal(blueprintConflict(draft, 2), undefined);
+  assert.equal(blueprintConflict(draft, 2, 3), 3);
+  assert.equal(blueprintConflict(draft, 4, 3), 4);
+  assert.equal(blueprintConflict(undefined, 4), undefined);
+  assert.deepEqual(draft, { blueprint: architectBlueprint, revision: 2 });
+});
+
+test('builder result links and live recovery actions follow the outcome and each routine status', () => {
+  const failed = { routineId: 'routine_' + 'a'.repeat(32), name: 'Watcher', kind: 'watcher', status: 'failed', message: 'Rejected.' };
+  const waiting = { routineId: 'routine_' + 'b'.repeat(32), name: 'Ritual', kind: 'ritual', status: 'waiting_root' };
+  assert.equal(blueprintResultRoute({ outcome: 'new_assistant', assistantId, routines: [failed, waiting] }), assistantId);
+  assert.equal(blueprintResultRoute({ outcome: 'add_routine', assistantId, routine: waiting }), assistantId + '/routines');
+  const oneOff = { outcome: 'one_off', initialPrompt: 'Check once.', preferences: profileInput.preferences };
+  const launch = { initialPrompt: oneOff.initialPrompt, preferences: oneOff.preferences, draftKey: 'assistant-one-off-' + interviewId };
+  assert.deepEqual(oneOffDestination({ ...oneOff, destination: 'bb' }, interviewId), launch);
+  assert.deepEqual(oneOffDestination({ ...oneOff, destination: 'work', assistantId }, interviewId), launch);
+
+  const live = { state: 'failed', actions: ['retry'] };
+  assert.deepEqual(appliedRoutineState(failed, live, false), { status: 'failed', retry: true, openRoot: false, message: 'Rejected.' });
+  assert.equal(appliedRoutineState(failed, { ...live, state: 'uncertain' }, false).retry, true);
+  assert.deepEqual(appliedRoutineState(waiting, undefined, false), { status: 'waiting_root', openRoot: true, retry: false, message: undefined });
+  assert.equal(appliedRoutineState(waiting, { ...live, state: 'waiting_root' }, true).retry, true);
+  assert.deepEqual(appliedRoutineState(failed, { ...live, state: 'ready', actions: [] }, true),
+    { status: 'ready', retry: false, openRoot: false, message: undefined });
+});
 
 test('attention badge retains exact counts, semantic tones and a stale breakdown', () => {
   const neutral = { open: 0, urgent: 0, unreadRoots: 0, pendingRoots: 0, total: 0, tone: 'neutral' };
