@@ -151,6 +151,13 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
 
   const markerKey = 'assistant-roots-v4';
+  function matchesRootOwner(thread: Pick<Thread, 'id' | 'originKind' | 'lifecycleOwnerThreadId' | 'originPluginId'>,
+    metadata: Record<string, unknown>, id: string) {
+    if (thread.originKind === 'fork' || thread.lifecycleOwnerThreadId != null) return false;
+    if (thread.id !== id) return thread.originPluginId === bb.pluginId && metadata.assistantId === id;
+    // An explicitly imported root can predate plugin attribution.
+    return metadata.assistantId === id || (metadata.assistantId === undefined && metadata.kind !== 'assistant-root');
+  }
   type HistoricalClaim = { threadId: string; assistantId: string };
   // A pending operation from a previous load may have multiple claimants.
   // Reconcile it before accepting its first synchronous configure on this load.
@@ -220,7 +227,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     }
     disputedRoots = conflicts;
     if (!marker || JSON.stringify(marker) !== JSON.stringify(retry)) await bb.storage.kv.set(markerKey, retry);
-    return { threads, conflicts };
+    const unconfirmed = new Set<string>();
+    for (const [id, thread] of threads)
+      if (!matchesRootOwner(thread, entries.get(thread.id)!.pluginMetadata, id)) unconfirmed.add(id);
+    return { threads, conflicts, unconfirmed };
   }
 
   // Concurrent readers share a complete scan, never a partially collected page.
@@ -519,10 +529,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     const actual = await read();
     if (actual.archivedAt != null || actual.deletedAt != null) throw new WatchFault('FORBIDDEN', 'Корневой чат архивирован или удалён.');
     const role = roleOf(actual, pluginMetadata, actual.originPluginId === bb.pluginId);
-    // An imported root uses its own thread id as the profile id.
-    const mismatchedClaim = requireOwnerClaim && (actual.id !== row.id
-      ? actual.originPluginId !== bb.pluginId || pluginMetadata.assistantId !== row.id
-      : pluginMetadata.assistantId !== undefined && pluginMetadata.assistantId !== row.id);
+    const mismatchedClaim = requireOwnerClaim && !matchesRootOwner(actual, pluginMetadata, row.id);
     if (actual.id !== threadId || actual.originKind === 'fork' || actual.lifecycleOwnerThreadId != null ||
       (pluginMetadata.kind === 'assistant-root' && pluginMetadata.assistantId !== row.id) || mismatchedClaim ||
       role.role !== 'root' || role.assistantId !== row.id)
@@ -670,6 +677,15 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     blueprintApply: input => result(() => architect.apply(input)),
     attentionSummary: () => result(attention),
     handoffEligibility: input => result(() => handoff.eligibility(input)),
+    async handoffMenuEligibility({ keys }) {
+      const ids = [...new Set(keys)];
+      const decisions: [string, boolean][] = [];
+      for (let offset = 0; offset < ids.length; offset += 200) {
+        const { eligible } = await handoff.eligibility({ threadIds: ids.slice(offset, offset + 200) });
+        for (const { threadId, allowed } of eligible) decisions.push([threadId, allowed]);
+      }
+      return Object.fromEntries(decisions);
+    },
     handoffPrepare: input => result(() => handoff.prepare(input)),
     handoffSend: input => result(() => handoff.send(input)),
     routineList: input => result(() => routines.list(input)),
@@ -703,7 +719,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     memoryDelete: input => result(() => memory.remove(input)),
     sopSave: input => result(() => memory.saveSop(input)),
     async list() {
-      const threads = await linkedThreads();
+      const { threads, conflicts, unconfirmed } = await scan();
       return (readProfiles.all() as ProfileRow[]).map(row => {
         const thread = threads.get(row.id);
         return {
@@ -716,7 +732,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           templateId: row.template_id,
           onboardingState: row.onboarding_state,
           ...(row.root_start_nonce ? { rootStartPending: true as const } : {}),
-          ...(row.root_thread_id && !thread ? { rootUnavailable: true as const } : {}),
+          ...((!thread && (row.root_thread_id || row.id.startsWith('thr_'))) || conflicts.has(row.id) || unconfirmed.has(row.id)
+            ? { rootUnavailable: true as const } : {}),
           preferences: preferences.parse(JSON.parse(row.preferences_json)),
           threadId: thread?.id ?? null,
           ...(thread ? { rootProjectId: thread.projectId } : {}),

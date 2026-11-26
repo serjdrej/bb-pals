@@ -1,11 +1,17 @@
 import type { HandoffTabTarget } from './handoff-target.ts';
-import type { HandoffSource, RpcData } from './rpc.ts';
+import type { HandoffSource, RpcData, RpcInput } from './rpc.ts';
 
 type DraftOrigin = { initiator: HTMLElement | null; assistantId?: string };
 export type HandoffDraft = DraftOrigin &
   ({ id: string; source: HandoffSource; selectionTooLong?: true } | { id: string; source: null });
 type HandoffOutcome = RpcData<'handoffSend'> | { delivery: 'uncertain'; message: string };
-type ActiveDraft = { draft: HandoffDraft; comment: string; sending: boolean; outcome?: HandoffOutcome };
+type ActiveDraft = {
+  draft: HandoffDraft;
+  comment: string;
+  sending: boolean;
+  execution?: Extract<RpcInput<'handoffSend'>, { kind: 'first' }>['execution'];
+  outcome?: HandoffOutcome;
+};
 type ChannelState = { active: ActiveDraft | null; incoming: HandoffDraft | null };
 
 export function createHandoffChannel() {
@@ -25,7 +31,8 @@ export function createHandoffChannel() {
       return () => { listeners.delete(listener); };
     },
     open(draft: HandoffDraft) {
-      if (state.active?.comment || state.active?.sending) publish({ ...state, incoming: draft });
+      if (state.active && (state.active.sending || (state.active.draft.source && !state.active.outcome)))
+        publish({ ...state, incoming: draft });
       else activate(draft);
     },
     keep() { publish({ ...state, incoming: null }); },
@@ -34,6 +41,10 @@ export function createHandoffChannel() {
     },
     update(id: string, patch: Partial<Omit<ActiveDraft, 'draft'>>) {
       if (state.active?.draft.id === id) publish({ ...state, active: { ...state.active, ...patch } });
+    },
+    edit(draft: HandoffDraft) {
+      if (state.active?.draft.id === draft.id && !state.active.sending)
+        publish({ ...state, active: { ...state.active, draft, execution: undefined } });
     },
     close() {
       if (state.active?.sending) return undefined;

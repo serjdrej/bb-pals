@@ -718,6 +718,11 @@ export const assistantsRpc = defineRpcContract({
     tags: ({ threadIds }) => [...new Set(threadIds)].map(handoffSourceTag),
     output: resultSchema(z.strictObject({ eligible: z.array(z.strictObject({ threadId: entityId, allowed: z.boolean() })).max(200) })),
   },
+  handoffMenuEligibility: {
+    input: z.strictObject({ keys: z.array(entityId) }),
+    keyTags: (id: string) => [handoffSourceTag(id)],
+    output: z.record(entityId, z.boolean()),
+  },
   handoffPrepare: {
     input: z.strictObject({ ...owner, source: handoffSource }),
     output: resultSchema(z.strictObject({ ...handoffTicket, expiresAt: ms, destination: handoffDestination, preview: handoffPreview })),

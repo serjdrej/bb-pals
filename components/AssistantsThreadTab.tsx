@@ -5,7 +5,7 @@ import {
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type AttentionSummary } from '../rpc.ts';
 import {
-  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, handoffEligibilityInput, handoffSourceAllowed,
+  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, handoffEligibilityInput, handoffRecipientAvailable, handoffSourceAllowed,
   inboxBadge, profileStatus, rootAttention, setAssistantsTabScreen, type AssistantsTabScreen,
 } from '../ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from '../use-assistant-attention.ts';
@@ -65,7 +65,7 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const [screens, setScreens] = useState<ReadonlyMap<string, AssistantsTabScreen>>(() => new Map());
   const screen = screens.get(threadId) ?? listScreen;
   const profile = screen.kind === 'list' ? undefined : list.data?.find(profile =>
-    profile.id === screen.assistantId && !profile.archived && !profile.rootUnavailable);
+    profile.id === screen.assistantId && handoffRecipientAvailable(profile));
   const channels = useRef(new Map<string, ReturnType<typeof createHandoffChannel>>());
   const channel = useMemo(() => {
     const draftChannel = channels.current.get(threadId) ?? createHandoffChannel();
@@ -86,7 +86,7 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
     }
     targetState.clear();
   }, [channel, tabVisible, targetState, threadId]);
-  const rootId = assistantTabRootId(tabVisible && !active, screen, profile);
+  const rootId = assistantTabRootId(tabVisible, screen, profile, !!active || !!targetState);
   const showList = !profile;
 
   const previouslyVisible = useRef<boolean | undefined>(undefined);

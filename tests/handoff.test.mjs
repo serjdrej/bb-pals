@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { assistantsRpc, handoffSourceTag } from '../rpc.ts';
 import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
 import { flush, harness, makeThread } from './server-fixture.mjs';
 
@@ -88,6 +89,78 @@ test('deletion invalidates only the source eligibility cache for that thread', a
   await flush();
   await h.emit('thread.deleted', { thread: makeThread('thr_deleted') });
   assert.deepEqual(h.invalidate.mock.calls.map(call => call.arguments[0]), [['handoff-source:thr_deleted']]);
+});
+
+test('menu eligibility observes each source tag including rows beyond the first 200', async t => {
+  const rows = Array.from({ length: 201 }, (_, index) =>
+    makeThread('thr_menu_' + index, { visibility: 'visible', originPluginId: null }));
+  const h = harness(t, { rows });
+  await flush();
+  h.threads.list.mock.resetCalls();
+  const keys = rows.map(row => row.id);
+  const last = keys.at(-1);
+  const result = await h.call('handoffMenuEligibility', { keys: [...keys, last] });
+  assert.equal(Object.keys(result).length, 201);
+  assert.equal(result[last], true);
+  assert.deepEqual(h.threads.list.mock.calls.map(call => call.arguments[0].threadIds.length), [200, 1]);
+  const tags = assistantsRpc.handoffMenuEligibility.keyTags(last, true);
+  assert.deepEqual(tags, [handoffSourceTag(last)]);
+  rows.at(-1).deletedAt = 100;
+  await h.emit('thread.deleted', { thread: rows.at(-1) });
+  assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments, [tags]);
+  assert.equal((await h.call('handoffMenuEligibility', { keys: [last] }))[last], false);
+});
+
+test('a malformed service claim cannot be used as an ordinary source', async t => {
+  const h = await transferFixture(t);
+  h.source.originPluginId = h.bb.pluginId;
+  h.metadata.set(h.source.id, { assistantId: 123 });
+  const { data } = await h.call('handoffEligibility', { threadIds: [h.source.id] });
+  assert.equal(data.eligible[0].allowed, false);
+  assert.equal((await h.prepare()).code, 'FORBIDDEN');
+});
+
+test('a historical imported profile awaiting binding cannot be read as an ordinary thread', async t => {
+  const h = await transferFixture(t);
+  await h.call('save', { ...profileInput, id: h.source.id });
+  const { data } = await h.call('handoffEligibility', { threadIds: [h.source.id] });
+  assert.equal(data.eligible[0].allowed, false);
+  assert.equal((await h.prepare()).code, 'FORBIDDEN');
+});
+
+test('a source hidden while its content is being read cannot be delivered', async t => {
+  const h = await transferFixture(t);
+  const { ticket } = await h.ticket();
+  h.threads.get.mock.mockImplementation(async ({ threadId }) => ({ ...h.rows.find(row => row.id === threadId) }));
+  h.threads.output.mock.mockImplementationOnce(async () => {
+    h.source.visibility = 'hidden';
+    return { output: 'Последний ответ' };
+  });
+  assert.equal((await h.call('handoffSend', h.confirmation(ticket))).code, 'FORBIDDEN');
+  assert.equal(h.threads.send.mock.callCount(), 0);
+});
+
+test('the compact tab cannot open a locally bound chat with a conflicting owner', async t => {
+  const h = await transferFixture(t);
+  for (const claim of [{ assistantId: 'asst_wrong' }, {}]) {
+    h.metadata.set(h.root.id, claim);
+    const [profile] = await h.call('list');
+    assert.equal(profile.rootUnavailable, true);
+    assert.equal((await h.prepare()).code, 'TARGET_CHANGED');
+  }
+});
+
+test('unresolved imported profiles and competing historical roots are unavailable for first chat', async t => {
+  const rows = [makeThread('thr_one'), makeThread('thr_two')];
+  const h = harness(t, { rows, legacy: true, metadata: new Map(rows.map(row => [row.id, { assistantId }])) });
+  await flush();
+  await h.call('save', { ...profileInput, id: 'thr_missing_import' });
+  const list = await h.call('list');
+  assert.equal(list.length, 2);
+  for (const profile of list) {
+    assert.equal(profile.threadId, null);
+    assert.equal(profile.rootUnavailable, true);
+  }
 });
 
 test('list distinguishes an inaccessible bound root from a saved profile ready for a first chat', async t => {
@@ -414,4 +487,18 @@ test('an expired ticket stays live while in flight and a full ticket store refus
   assert.equal((await h.prepare()).code, 'LIMIT_REACHED');
   h.threads.send.mock.mockImplementation(async () => ({ ok: true, delivery: 'sent', messageSequence: 42 }));
   assert.equal((await h.call('handoffSend', h.confirmation(oldest.ticket))).ok, true);
+});
+
+test('large selections exhaust the ticket byte budget before the count limit and expiry frees it', async t => {
+  const h = await transferFixture(t);
+  t.mock.timers.enable({ apis: ['Date'] });
+  h.message.text = '😀'.repeat(6000);
+  const source = { ...h.messageSource, selectedText: h.message.text };
+  let count = 0;
+  let result;
+  while (count < 200 && (result = await h.prepare(source)).ok) count++;
+  assert.ok(count > 0 && count < 200);
+  assert.equal(result.code, 'LIMIT_REACHED');
+  t.mock.timers.tick(10 * 60_000);
+  assert.equal((await h.prepare(source)).ok, true);
 });

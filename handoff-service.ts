@@ -74,8 +74,9 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
   destination(assistantId: string, sourceThreadId: string): Promise<Destination>;
   start(assistantId: string, request: NewThreadRequest): Promise<{ threadId: string }>;
 }) {
-  const root = db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=?');
+  const root = db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=? OR id=?');
   const interview = db.prepare('SELECT 1 FROM assistant_interviews WHERE thread_id=?');
+  const serviceSource = (id: string) => root.get(id, id) || interview.get(id);
   const tickets = new Map<string, Ticket>();
   let ticketBytes = 0;
   let runningBytes = 0;
@@ -92,13 +93,13 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
   bb.onDispose(() => { clearInterval(timer); tickets.clear(); ticketBytes = 0; runningBytes = 0; });
 
   function allowed(thread: SourceThread, pluginMetadata: Record<string, unknown> = {}) {
-    if (thread.visibility !== 'visible' || thread.deletedAt != null || root.get(thread.id) || interview.get(thread.id)) return false;
+    if (thread.visibility !== 'visible' || thread.deletedAt != null || serviceSource(thread.id)) return false;
     if (thread.originPluginId !== bb.pluginId) return true;
     const { kind } = pluginMetadata;
     if (kind === 'assistant-root' || kind === 'assistant-architect') return false;
     // Older plugin-owned roots can exist before profile reconciliation.
-    return classifyThreadRole({ thread, pluginMetadata, pluginOrigin: true, knownWork: knownWork(thread.id), historical: true })
-      .role !== 'legacy';
+    const { role } = classifyThreadRole({ thread, pluginMetadata, pluginOrigin: true, knownWork: knownWork(thread.id), historical: true });
+    return role === 'work' || (role !== 'legacy' && pluginMetadata.assistantId === undefined);
   }
 
   async function eligibility({ threadIds }: RpcInput<'handoffEligibility'>): Promise<RpcData<'handoffEligibility'>> {
@@ -177,7 +178,9 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
     const body = quote === null ? { text: 'Последний ответ пока отсутствует.', truncated: false }
       : limitedText(sanitizeHandoffText(quote), handoffLimits.quote, remaining);
     preview = { ...preview, attachment: heading + body.text, truncated: preview.truncated || body.truncated };
-    if (!allowed(thread, metadata)) throw new WatchFault('FORBIDDEN', 'Передача из этого треда недоступна.');
+    // The thread and its plugin metadata can change while BB reads the message or final output.
+    const { eligible } = await eligibility({ threadIds: [threadId] });
+    if (!eligible[0]?.allowed) throw new WatchFault('FORBIDDEN', 'Передача из этого треда недоступна.');
     return { preview, hash: payloadHash({ preview, rawTitle, rawProject, rawBody }) };
   }
 
@@ -208,7 +211,7 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
       });
       if (entry.sourceHash !== hash) throw new WatchFault('CONFLICT', 'Источник изменился. Откройте новый предпросмотр.');
       const destination = await recipients.destination(entry.assistantId, entry.source.threadId);
-      if (root.get(entry.source.threadId) || interview.get(entry.source.threadId))
+      if (serviceSource(entry.source.threadId))
         throw new WatchFault('FORBIDDEN', 'Передача из этого треда недоступна.');
       if (entry.destinationHash !== payloadHash(destination))
         throw new WatchFault('TARGET_CHANGED', 'Получатель изменился. Откройте новый предпросмотр.');

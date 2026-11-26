@@ -19,7 +19,7 @@ import { prepareTemplateInterview } from './panel-session.ts';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
 import { assistantsThreadTabRef } from './handoff-target.ts';
 import { assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
-import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, handoffMessageSource, inboxBadge, inboxPath, profileStatus, resolveProfile,
+import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, handoffMenuPanel, handoffMessageSource, inboxBadge, inboxPath, profileStatus, resolveProfile,
   sidebarViewport, templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from './use-assistant-attention.ts';
 import { useVisiblePolling } from './use-visible-polling.ts';
@@ -555,9 +555,10 @@ export default definePluginApp(app => {
     group: experimental_THREAD_ACTION_GROUPS.open, placement: 'menu', useData: useThreadHandoffData,
     item({ thread, data, experimental_panel }) {
       if (!data?.allowed(thread.id)) return null;
+      const capturedFocus = data.focusThreadId;
       return { label: 'Передать помощнику', icon: 'Bot', run() {
         openHandoff({ kind: 'thread', threadId: thread.id },
-          data.focused.current === thread.id ? experimental_panel : null);
+          handoffMenuPanel(experimental_panel, thread.id, capturedFocus, data.focused.current));
       } };
     },
   });

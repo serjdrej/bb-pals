@@ -14,7 +14,7 @@ import {
   rootStartInput, routineInputs, sidebarDragWidth, sidebarKeyWidth, sidebarViewport, snoozeOptions, syncSidebarRail, timeToMinutes, toggleSidebarRail,
   watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
-  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, handoffExecutionFrom, handoffFocusedThread, handoffMessageSource,
+  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, firstHandoffSubmission, handoffFocusedThread, handoffMenuPanel, handoffMessageSource,
   handoffSourceAllowed, rootAttention, setAssistantsTabScreen,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
@@ -42,6 +42,10 @@ test('the menu can route to a fixed tab only for an unambiguous focused thread',
   assert.equal(handoffFocusedThread('thr_left', { panes: [left, { ...right, isFocused: false }] }), null);
   assert.equal(handoffFocusedThread('thr_left', { panes: [{ ...left, isFocused: true }, right] }), null);
   assert.equal(handoffFocusedThread('thr_left', { panes: [left, { ...right, threadId: null }] }), null);
+  const panel = {};
+  assert.equal(handoffMenuPanel(panel, 'thr_right', 'thr_left', 'thr_right'), null);
+  assert.equal(handoffMenuPanel(panel, 'thr_right', 'thr_right', 'thr_left'), null);
+  assert.equal(handoffMenuPanel(panel, 'thr_right', 'thr_right', 'thr_right'), panel);
 });
 
 test('handoff draft targets are private to their source and claimable once; split channels keep comments independent', () => {
@@ -76,15 +80,32 @@ test('handoff draft targets are private to their source and claimable once; spli
   unsubscribe();
 });
 
-test('first-chat settings preserve SDK execution options and reject scheduling, attachments and rich input', () => {
+test('editing a recipient or a source before typing keeps that draft across incoming targets', () => {
+  const channel = createHandoffChannel();
+  const draft = newHandoffDraft({ kind: 'message', threadId: 'thr_a', seq: 4, messageId: 'msg_a' },
+    { initiator: null, selectionTooLong: true });
+  channel.open(draft);
+  const edited = { ...draft, selectionTooLong: undefined, assistantId };
+  channel.edit(edited);
+  const { input, sendAt, ...execution } = composerRequest;
+  channel.update(draft.id, { execution });
+  channel.open(newHandoffDraft({ kind: 'thread', threadId: 'thr_b' }, { initiator: null }));
+  assert.ok(channel.snapshot().incoming);
+  channel.keep();
+  assert.deepEqual(channel.snapshot().active.draft, edited);
+  assert.deepEqual(channel.snapshot().active.execution, execution);
+  channel.edit({ ...edited, assistantId: 'asst_other' });
+  assert.equal(channel.snapshot().active.execution, undefined);
+});
+
+test('first-chat settings accept the edited instruction and preserve SDK execution options', () => {
   const { input: _input, sendAt: _sendAt, ...execution } = composerRequest;
-  const prompt = 'Подтвердить настройки первого чата';
-  const request = { ...execution, input: [{ type: 'text', text: prompt, mentions: [] }] };
-  assert.deepEqual(handoffExecutionFrom(request, prompt), execution);
+  const request = { ...execution, input: [{ type: 'text', text: '  Проверьте\r\nчертёж', mentions: [] }] };
+  assert.deepEqual(firstHandoffSubmission(request), { execution, comment: 'Проверьте\nчертёж' });
   for (const patch of [{ sendAt: Date.now() }, { input: [...request.input, ...composerRequest.input.slice(1)] },
-    { input: [{ ...request.input[0], text: 'Другое содержимое' }] },
+    { input: [{ ...request.input[0], text: '  ' }] }, { input: [{ ...request.input[0], text: '😀'.repeat(2001) }] },
     { input: [{ ...request.input[0], mentions: [{ resource: { kind: 'thread' } }] }] },
-    { providerId: '' }]) assert.equal(handoffExecutionFrom({ ...request, ...patch }, prompt), null);
+    { providerId: '' }]) assert.equal(firstHandoffSubmission({ ...request, ...patch }), null);
 });
 
 test('the Assistants fixed tab accepts only a v1 handoff target with two nonempty identifiers', () => {
@@ -118,6 +139,9 @@ test('the thread tab preserves independent screens during A → B → A and moun
   const both = select(first, 'thr_b', b);
   assert.equal(assistantTabRootId(true, both.get('thr_b'), b), b.threadId);
   assert.equal(assistantTabRootId(true, both.get('thr_a'), a), a.threadId);
+  assert.equal(assistantTabRootId(true, both.get('thr_a'), a, true), null);
+  assert.equal(assistantTabRootId(true, both.get('thr_a'), { ...a, rootUnavailable: true }), null);
+  assert.equal(assistantTabRootId(true, both.get('thr_a'), { ...a, rootStartPending: true }), null);
   assert.equal(assistantTabRootId(false, both.get('thr_a'), a), null);
   assert.equal(assistantTabRootId(true, both.get('thr_a'), b), null);
   assert.equal(assistantTabRootId(true, both.get('thr_a'), { ...a, archived: true }), null);

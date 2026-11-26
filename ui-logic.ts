@@ -1,5 +1,5 @@
 import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
-import { fitsCodePoints, handoffLimits } from './handoff-text.ts';
+import { fitsCodePoints, handoffComment, handoffLimits } from './handoff-text.ts';
 import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type InboxItem, type RoutineSpec,
   type Blueprint, type BlueprintApplyResult, type HandoffSource, type Result, type RoutineView, type RpcData, type RpcInput, type RunView,
   type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
@@ -37,12 +37,17 @@ export function setAssistantsTabScreen(screens: ReadonlyMap<string, AssistantsTa
 }
 
 export function assistantTabGroups(profiles: readonly AssistantProfile[]) {
-  const { active, draft } = groupProfiles(profiles);
-  return { active, draft: draft.filter(profile => !profile.rootUnavailable && !profile.rootStartPending) };
+  const { active, draft } = groupProfiles(profiles.filter(handoffRecipientAvailable));
+  return { active, draft };
 }
 
-export function assistantTabRootId(tabVisible: boolean, screen: AssistantsTabScreen, profile?: AssistantProfile) {
-  return tabVisible && screen.kind === 'profile' && profile?.id === screen.assistantId && !profile.archived ? profile.threadId : null;
+export function handoffRecipientAvailable(profile: AssistantProfile) {
+  return !profile.archived && !profile.rootUnavailable && !profile.rootStartPending;
+}
+
+export function assistantTabRootId(tabVisible: boolean, screen: AssistantsTabScreen, profile?: AssistantProfile, composing = false) {
+  return tabVisible && !composing && screen.kind === 'profile' && profile?.id === screen.assistantId &&
+    handoffRecipientAvailable(profile) ? profile.threadId : null;
 }
 
 export function assistantTabFirstChatKey(sourceThreadId: string, assistantId: string) {
@@ -73,6 +78,10 @@ export function handoffFocusedThread(focusedThreadId: string | null,
   return focused.length === 1 ? focused[0].threadId : null;
 }
 
+export function handoffMenuPanel<T>(panel: T, threadId: string, capturedFocus: string | null, currentFocus: string | null) {
+  return capturedFocus === threadId && currentFocus === threadId ? panel : null;
+}
+
 export function handoffPrepareInput(assistantId: string, source: HandoffSource): RpcInput<'handoffPrepare'> {
   return { assistantId, source: omitUndefined(source) };
 }
@@ -83,13 +92,15 @@ export function handoffSendInput(ticket: string, requestId: string, comment: str
   return execution ? { ...confirmation, kind: 'first', execution: omitUndefined(execution) } : { ...confirmation, kind: 'existing' };
 }
 
-export function handoffExecutionFrom(request: NewThreadRequest, prompt: string) {
+export function firstHandoffSubmission(request: NewThreadRequest) {
   const { input, sendAt, ...selection } = request;
   const [message] = input;
-  if (sendAt !== undefined || input.length !== 1 || message?.type !== 'text' || message.text !== prompt ||
+  if (sendAt !== undefined || input.length !== 1 || message?.type !== 'text' ||
       message.mentions?.length || message.visibility) return null;
+  const comment = handoffComment(message.text);
+  if (!comment || !fitsCodePoints(comment, handoffLimits.comment)) return null;
   const execution = handoffExecution.safeParse(omitUndefined(selection));
-  return execution.success ? execution.data : null;
+  return execution.success ? { comment, execution: execution.data } : null;
 }
 
 export function handoffSourceAllowed(threadId: string,
