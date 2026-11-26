@@ -137,6 +137,58 @@ export function assistantRoute(subPath: string) {
   return missing;
 }
 
+export function sidebarViewport(width: number) {
+  if (width < 768) return 'mobile';
+  return width < 1280 ? 'narrow' : 'wide';
+}
+
+export function automaticRailScope(viewport: ReturnType<typeof sidebarViewport>,
+  route: ReturnType<typeof assistantRoute>, subPath: string) {
+  if (viewport === 'mobile') return undefined;
+  const builder = route.kind === 'new' || route.kind === 'new-builder' ||
+    (route.kind === 'template' && route.view === 'adapt') || (route.kind === 'profile' && route.view === 'adapt');
+  return viewport === 'narrow' || builder ? `${viewport}:${subPath}` : undefined;
+}
+
+export type SidebarRail = { autoScope?: string; expanded: boolean; preferredCollapsed: boolean };
+
+export function syncSidebarRail(rail: SidebarRail, autoScope: string | undefined): SidebarRail {
+  return rail.autoScope === autoScope ? rail : { ...rail, autoScope, expanded: false };
+}
+
+export function toggleSidebarRail(rail: SidebarRail): SidebarRail {
+  return rail.autoScope === undefined ? { ...rail, preferredCollapsed: !rail.preferredCollapsed }
+    : { ...rail, expanded: !rail.expanded };
+}
+
+export const sidebarWidths = { min: 220, max: 360, initial: 264 } as const;
+
+export function clampSidebarWidth(width: number) {
+  return Math.min(sidebarWidths.max, Math.max(sidebarWidths.min, Math.round(width)));
+}
+
+export function sidebarDragWidth(startWidth: number, startX: number, clientX: number) {
+  return clampSidebarWidth(startWidth + startX - clientX);
+}
+
+export function finishSidebarDrag(drag: { startWidth: number; startX: number; latestWidth: number },
+  event: string, clientX: number) {
+  if (event === 'pointercancel') return { width: drag.startWidth, save: false };
+  const width = event === 'pointerup' ? sidebarDragWidth(drag.startWidth, drag.startX, clientX) : drag.latestWidth;
+  return { width, save: true };
+}
+
+export function sidebarKeyWidth(width: number, key: string, shift: boolean) {
+  const step = shift ? 32 : 8;
+  switch (key) {
+    case 'ArrowLeft': return clampSidebarWidth(width + step);
+    case 'ArrowRight': return clampSidebarWidth(width - step);
+    case 'Home': return sidebarWidths.min;
+    case 'End': return sidebarWidths.max;
+    default: return undefined;
+  }
+}
+
 export function templatePath(templateId: string, view: 'template' | 'adapt' | 'edit' = 'template') {
   return 'new/' + view + '/' + templateId;
 }

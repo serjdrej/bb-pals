@@ -16,17 +16,16 @@ import { TemplateScreen, TemplatesGallery } from './components/TemplatesGallery.
 import { prepareTemplateInterview } from './panel-session.ts';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
 import { assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
-import { assistantRoute, attentionBadge, groupProfiles, inboxBadge, inboxPath, profileStatus, resolveProfile,
-  templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
+import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, inboxBadge, inboxPath, profileStatus, resolveProfile,
+  sidebarViewport, templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
 import { useInboxWakeup, useVisiblePolling } from './use-visible-polling.ts';
 import './panel.css';
 
-const mobileQuery = '(width < 768px)';
-const getMobile = () => window.matchMedia(mobileQuery).matches;
-function subscribeToMobile(callback: () => void) {
-  const media = window.matchMedia(mobileQuery);
-  media.addEventListener('change', callback);
-  return () => media.removeEventListener('change', callback);
+const getSidebarViewport = () => sidebarViewport(window.innerWidth);
+const getServerSidebarViewport = () => 'wide' as const;
+function subscribeToViewport(callback: () => void) {
+  window.addEventListener('resize', callback);
+  return () => window.removeEventListener('resize', callback);
 }
 
 const profileSections = [['chat', 'Чат'], ['routines', 'Рутины'], ['memory', 'Память']] as const;
@@ -195,7 +194,8 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const inboxCounts = useInboxCounts();
   const attention = useAttentionSummary();
   const live = experimental_useSidebarThreads();
-  const mobile = useSyncExternalStore(subscribeToMobile, getMobile, () => false);
+  const viewport = useSyncExternalStore(subscribeToViewport, getSidebarViewport, getServerSidebarViewport);
+  const mobile = viewport === 'mobile';
   const [now, setNow] = useState(Date.now);
   const [rootSelection, setRootSelection] = useState<string>();
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -204,6 +204,10 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const [badgeRefresh, setBadgeRefresh] = useState(0);
   const [startedThreads, setStartedThreads] = useState<ReadonlyMap<string, string>>(() => new Map());
   const root = useRef<HTMLDivElement>(null);
+  const mainHadFocus = useRef(false);
+  const focusMainHeading = useCallback(() => {
+    root.current?.querySelector<HTMLElement>('[data-assistants-focus="heading"]')?.focus({ preventScroll: true });
+  }, []);
   const previous = useRef({ subPath, selectedId: undefined as string | undefined });
   const nextFocus = useRef<string[] | undefined>(undefined);
   const focusFrame = useRef<number | undefined>(undefined);
@@ -244,6 +248,14 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     }
   }, [subPath, inboxCounts.error, inboxCounts.fresh, navigate]);
   const rootRoute = route.kind === 'root';
+  const showMain = !mobile || !rootRoute;
+  useLayoutEffect(() => {
+    if (showMain || !mainHadFocus.current) return;
+    mainHadFocus.current = false;
+    if (document.activeElement === document.body) {
+      root.current?.querySelector<HTMLElement>('[data-assistants-focus="sidebar-heading"]')?.focus({ preventScroll: true });
+    }
+  }, [showMain]);
   const watchBadgeIds = mobile && !rootRoute ? [] :
     [...groups.active, ...groups.draft, ...(archiveOpen ? groups.archive : [])].map(profile => profile.id).sort();
   const refreshBadges = useCallback(() => setBadgeRefresh(key => key + 1), []);
@@ -525,7 +537,12 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 
   return (
     <div ref={root} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute}>
-      <AssistantSidebar groups={groups} mobile={mobile} selected={mobile && rootRoute && rootSelection !== selectedId ? undefined : selected}
+      <main className="assistants-main" aria-label="Рабочая область" onFocusCapture={() => { mainHadFocus.current = true; }}
+        onBlurCapture={event => {
+          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) mainHadFocus.current = false;
+        }}>{showMain ? body : null}</main>
+      <AssistantSidebar groups={groups} mobile={mobile} autoScope={automaticRailScope(viewport, route, subPath)}
+        onFocusMainHeading={focusMainHeading} selected={mobile && rootRoute && rootSelection !== selectedId ? undefined : selected}
         archiveOpen={archiveOpen} onArchiveToggle={() => setArchiveOpen(open => !open)} notice={archiveNotice}
         badges={badges} statusOf={statusOf} now={now} onOpen={openProfile}
         onEdit={id => editProfile(id, 'edit:' + id)} onNew={openNew} onRetry={retry}
@@ -534,7 +551,6 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         inbox={inboxCounts.data} attention={attention.data} attentionStale={attention.stale}
         inboxSelected={route.kind === 'inbox' && !route.id}
         assistantInboxId={route.kind === 'inbox' ? selectedId : undefined} onInbox={openInbox} />
-      <main className="assistants-main" aria-label="Рабочая область">{mobile && rootRoute ? null : body}</main>
       <PanelTooltip root={root} />
     </div>
   );

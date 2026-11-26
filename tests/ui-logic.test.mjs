@@ -5,11 +5,12 @@ import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from
 import { assistantsRpc } from '../rpc.ts';
 import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
 import {
-  appliedRoutineState, assistantRoute, attentionBadge, automationUrl, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
-  builderInputs, editBlueprintProfile, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
+  appliedRoutineState, assistantRoute, attentionBadge, automaticRailScope, automationUrl, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
+  builderInputs, editBlueprintProfile, finishSidebarDrag, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
-  rootStartInput, routineInputs, snoozeOptions, timeToMinutes, watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
+  rootStartInput, routineInputs, sidebarDragWidth, sidebarKeyWidth, sidebarViewport, snoozeOptions, syncSidebarRail, timeToMinutes, toggleSidebarRail,
+  watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
@@ -30,6 +31,77 @@ test('gallery, manual, template preview, edit and both adaptation routes are dis
   for (const path of ['new/adapt', 'new/template/user%3Ainvalid', 'new/edit/builtin%3Afoo%2Fbar',
     'new/adapt/' + assistantId, 'new/interview/extra', assistantId + '/adapt/extra'])
     assert.deepEqual(assistantRoute(path), { kind: 'missing' }, path);
+});
+
+test('the rail follows the viewport boundaries and parsed builder and adaptation routes', () => {
+  const ordinary = ['', assistantId, assistantId + '/edit', assistantId + '/routines', assistantId + '/memory',
+    assistantId + '/work', 'inbox', 'inbox/item/item_test', assistantId + '/inbox/resolved',
+    'new/template/builtin%3Areleases', 'new/edit/user%3A' + requestId, 'new/adapt'];
+  const builders = ['new', 'new/interview', 'new/manual', 'new/adapt/builtin%3Areleases', assistantId + '/adapt'];
+  const viewportCases = [[767, 'mobile', false, false], [768, 'narrow', true, true],
+    [1279, 'narrow', true, true], [1280, 'wide', false, true]];
+  for (const [width, viewport, autoOrdinary, autoBuilder] of viewportCases) {
+    assert.equal(sidebarViewport(width), viewport);
+    for (const [paths, automatic] of [[ordinary, autoOrdinary], [builders, autoBuilder]]) {
+      for (const path of paths) {
+        assert.equal(automaticRailScope(sidebarViewport(width), assistantRoute(path), path),
+          automatic ? `${viewport}:${path}` : undefined, `${width}px /${path}`);
+      }
+    }
+  }
+});
+
+test('automatic rail overrides are scoped to the viewport band and full route', () => {
+  const scope = (width, path) => automaticRailScope(sidebarViewport(width), assistantRoute(path), path);
+  for (const path of ['new', 'new/adapt/builtin%3Areleases', assistantId + '/adapt']) {
+    assert.equal(scope(900, path), scope(1100, path));
+    assert.notEqual(scope(1279, path), scope(1280, path));
+    assert.equal(scope(1280, path), scope(1440, path));
+    assert.equal(scope(767, path), undefined);
+  }
+  assert.notEqual(scope(1280, 'new/interview'), scope(1280, 'new/manual'));
+  assert.notEqual(scope(1280, 'new/adapt/builtin%3Areleases'), scope(1280, 'new/adapt/builtin%3Adocs'));
+  assert.notEqual(scope(900, assistantId), scope(900, 'inbox'));
+  assert.equal(scope(1280, assistantId), undefined);
+
+  for (const preferredCollapsed of [true, false]) {
+    const saved = { expanded: false, preferredCollapsed };
+    const narrow = scope(900, 'new');
+    const automatic = syncSidebarRail(saved, narrow);
+    const expanded = toggleSidebarRail(automatic);
+    assert.deepEqual(expanded, { autoScope: narrow, expanded: true, preferredCollapsed });
+    assert.equal(syncSidebarRail(expanded, scope(1100, 'new')), expanded);
+    assert.deepEqual(toggleSidebarRail(expanded), automatic);
+
+    for (const next of [scope(1280, 'new'), scope(900, 'new/manual'), scope(1280, assistantId), scope(767, 'new')]) {
+      const left = syncSidebarRail(expanded, next);
+      assert.deepEqual(left, { autoScope: next, expanded: false, preferredCollapsed });
+      assert.deepEqual(syncSidebarRail(left, narrow), automatic);
+    }
+    assert.equal(toggleSidebarRail(saved).preferredCollapsed, !preferredCollapsed);
+  }
+});
+
+test('the right splitter grows towards the left and clamps pointer and keyboard widths', () => {
+  assert.equal(sidebarDragWidth(264, 500, 460), 304);
+  assert.equal(sidebarDragWidth(264, 500, 540), 224);
+  assert.equal(sidebarDragWidth(264, 500, 0), 360);
+  assert.equal(sidebarDragWidth(264, 500, 1000), 220);
+
+  for (const [key, regular, shifted] of [['ArrowLeft', 272, 296], ['ArrowRight', 256, 232],
+    ['Home', 220, 220], ['End', 360, 360], ['Tab', undefined, undefined]]) {
+    assert.equal(sidebarKeyWidth(264, key, false), regular, key);
+    assert.equal(sidebarKeyWidth(264, key, true), shifted, key);
+  }
+  assert.equal(sidebarKeyWidth(356, 'ArrowLeft', true), 360);
+  assert.equal(sidebarKeyWidth(224, 'ArrowRight', true), 220);
+});
+
+test('splitter cancellation restores the starting width without saving the preview', () => {
+  const drag = { startWidth: 264, startX: 500, latestWidth: 304 };
+  assert.deepEqual(finishSidebarDrag(drag, 'pointercancel', 460), { width: 264, save: false });
+  assert.deepEqual(finishSidebarDrag(drag, 'pointerup', 440), { width: 324, save: true });
+  assert.deepEqual(finishSidebarDrag(drag, 'lostpointercapture', 440), { width: 304, save: true });
 });
 
 test('template preview parameters and default export choices survive JSON transport', () => {

@@ -1,14 +1,13 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { AssistantProfile, AttentionSummary } from '../rpc.ts';
-import { fullTime, groupProfiles, profileGroups, profileStatus, relativeTime, watchBadge, type WatchBadge } from '../ui-logic.ts';
+import { clampSidebarWidth, finishSidebarDrag, fullTime, groupProfiles, profileGroups, profileStatus, relativeTime,
+  sidebarDragWidth, sidebarKeyWidth, sidebarWidths, syncSidebarRail, toggleSidebarRail, watchBadge,
+  type SidebarRail, type WatchBadge } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { PanelIcon, StatusGlyph } from './PanelUi.tsx';
 
 const widthKey = 'bb-assistants.v04.width';
 const collapsedKey = 'bb-assistants.v04.collapsed';
-const minWidth = 220;
-const maxWidth = 360;
-const clampWidth = (width: number) => Math.min(maxWidth, Math.max(minWidth, Math.round(width)));
 
 function stored(key: string) {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -21,59 +20,68 @@ function persist(key: string, value: number | boolean) {
 function initialWidth() {
   const value = stored(widthKey);
   const number = Number(value);
-  return value && /^-?\d+$/.test(value) && Number.isFinite(number) ? clampWidth(number) : 264;
+  return value && /^-?\d+$/.test(value) && Number.isFinite(number) ? clampSidebarWidth(number) : sidebarWidths.initial;
 }
 
-function ResizeHandle({ asideId, width, setWidth }: {
+function ResizeHandle({ asideId, disabled, width, setWidth }: {
   asideId: string;
+  disabled: boolean;
   width: number;
   setWidth(width: number): void;
 }) {
-  const drag = useRef<{ pointer: number; x: number; width: number; latest: number } | null>(null);
+  const handle = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ pointer: number; startX: number; startWidth: number; latestWidth: number } | null>(null);
   const [dragging, setDragging] = useState(false);
 
+  useLayoutEffect(() => {
+    const gesture = drag.current;
+    if (!disabled || !gesture) return;
+    drag.current = null;
+    setDragging(false);
+    setWidth(gesture.startWidth);
+    if (handle.current?.hasPointerCapture(gesture.pointer)) handle.current.releasePointerCapture(gesture.pointer);
+  }, [disabled, setWidth]);
+
   function start(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || drag.current) return;
+    if (disabled || event.button !== 0 || drag.current) return;
     event.preventDefault();
     event.currentTarget.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { pointer: event.pointerId, x: event.clientX, width, latest: width };
+    drag.current = { pointer: event.pointerId, startX: event.clientX, startWidth: width, latestWidth: width };
     setDragging(true);
   }
 
   function move(event: PointerEvent<HTMLDivElement>) {
     const gesture = drag.current;
     if (!gesture || gesture.pointer !== event.pointerId) return;
-    gesture.latest = clampWidth(gesture.width + event.clientX - gesture.x);
-    setWidth(gesture.latest);
+    gesture.latestWidth = sidebarDragWidth(gesture.startWidth, gesture.startX, event.clientX);
+    setWidth(gesture.latestWidth);
   }
 
   function finish(event: PointerEvent<HTMLDivElement>) {
     const gesture = drag.current;
     if (!gesture || gesture.pointer !== event.pointerId) return;
-    if (event.type === 'pointerup') move(event);
     drag.current = null;
     setDragging(false);
-    if (event.type === 'pointercancel') setWidth(gesture.width);
-    else persist(widthKey, gesture.latest);
+    const result = finishSidebarDrag(gesture, event.type, event.clientX);
+    setWidth(result.width);
+    if (result.save) persist(widthKey, result.width);
   }
 
   function resizeByKey(event: KeyboardEvent<HTMLDivElement>) {
-    if (drag.current) return;
-    const step = event.shiftKey ? 32 : 8;
-    const sizes = { ArrowLeft: width - step, ArrowRight: width + step, Home: minWidth, End: maxWidth };
-    const value = sizes[event.key as keyof typeof sizes];
-    if (typeof value !== 'number') return;
+    if (disabled || drag.current) return;
+    const next = sidebarKeyWidth(width, event.key, event.shiftKey);
+    if (next === undefined) return;
     event.preventDefault();
-    const next = clampWidth(value);
     setWidth(next);
     persist(widthKey, next);
   }
 
   return (
-    <div className="assistants-splitter" role="separator" tabIndex={0} data-dragging={dragging}
+    <div ref={handle} className="assistants-splitter" role="separator" tabIndex={disabled ? -1 : 0} data-dragging={dragging}
+      data-assistants-focus="sidebar-resize"
       aria-label="Ширина списка помощников" aria-controls={asideId} aria-orientation="vertical"
-      aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width}
+      aria-valuemin={sidebarWidths.min} aria-valuemax={sidebarWidths.max} aria-valuenow={width}
       onPointerDown={start} onPointerMove={move} onPointerUp={finish}
       onPointerCancel={finish} onLostPointerCapture={finish} onKeyDown={resizeByKey} />
   );
@@ -133,10 +141,12 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
   );
 }
 
-export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArchiveToggle, notice, badges, statusOf, now, onOpen, onEdit, onNew, onRetry,
+export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading, selected, archiveOpen, onArchiveToggle, notice, badges, statusOf, now, onOpen, onEdit, onNew, onRetry,
   loading, empty, error, fetching, inbox, attention, attentionStale, inboxSelected, assistantInboxId, onInbox }: {
   groups: ReturnType<typeof groupProfiles>;
   mobile: boolean;
+  autoScope?: string;
+  onFocusMainHeading(): void;
   selected?: AssistantProfile;
   archiveOpen: boolean;
   onArchiveToggle(): void;
@@ -161,39 +171,51 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
 }) {
   const id = useId();
   const [width, setWidth] = useState(initialWidth);
-  const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === 'true');
-  const directory = useRef<HTMLElement>(null);
+  const [rail, setRail] = useState<SidebarRail>(() => ({ autoScope, expanded: false, preferredCollapsed: stored(collapsedKey) === 'true' }));
+  const currentRail = syncSidebarRail(rail, autoScope);
+  if (currentRail !== rail) setRail(currentRail);
+  const collapsed = !mobile && (autoScope === undefined ? currentRail.preferredCollapsed : !currentRail.expanded);
+  const sidebar = useRef<HTMLElement>(null);
   const focused = useRef<HTMLElement | null>(null);
   const selectedId = selected?.id;
   useLayoutEffect(() => {
     const previous = focused.current;
-    if (!previous || previous.isConnected || document.activeElement !== document.body) return;
-    const buttons = Array.from(directory.current?.querySelectorAll<HTMLButtonElement>('[data-assistants-focus]') ?? []);
-    buttons.find(button => button.dataset.assistantsFocus === previous.dataset.assistantsFocus)?.focus();
-  }, [groups, inbox]);
+    const active = document.activeElement;
+    if (!previous || (active !== previous && active !== document.body) ||
+      (previous.isConnected && previous.getClientRects().length > 0)) return;
+    const visible = Array.from(sidebar.current?.querySelectorAll<HTMLElement>('[data-assistants-focus]') ?? [])
+      .filter(node => node.getClientRects().length > 0);
+    const same = visible.find(node => node.dataset.assistantsFocus === previous.dataset.assistantsFocus);
+    const fallback = visible.find(node => node.dataset.assistantsFocus === (mobile ? 'sidebar-heading' : 'sidebar-toggle'));
+    if (same) same.focus();
+    else if (fallback) fallback.focus({ preventScroll: true });
+    else onFocusMainHeading();
+  }, [groups, inbox, archiveOpen, collapsed, mobile, onFocusMainHeading]);
   const toggleLabel = collapsed ? 'Развернуть список' : 'Свернуть список';
   const inboxLabel = inbox ? `Входящие · ${inbox.open} открыто` : 'Входящие';
 
   return (
-    <aside id={id} className="assistants-sidebar bg-card border-border" aria-label="Список помощников"
-      data-collapsed={collapsed} style={{ width }}>
+    <aside ref={sidebar} id={id} className="assistants-sidebar bg-card border-border" aria-label="Список помощников"
+      data-collapsed={collapsed} style={{ width }} onFocusCapture={event => {
+        focused.current = event.target instanceof HTMLElement ? event.target : null;
+      }} onBlurCapture={event => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = null;
+      }}>
+      <ResizeHandle asideId={id} disabled={collapsed || mobile} width={width} setWidth={setWidth} />
       <header className="assistants-side-head">
         <span className="assistants-side-mark text-muted-foreground"><PanelIcon name="aperture" size={20} /></span>
-        <h1 className="assistants-side-title">Помощники</h1>
-        <button type="button" className="assistants-icon assistants-collapse" aria-label={toggleLabel}
+        <h1 className="assistants-side-title" tabIndex={-1} data-assistants-focus="sidebar-heading">Помощники</h1>
+        <button type="button" className="assistants-icon assistants-collapse" aria-label={toggleLabel} aria-expanded={!collapsed}
+          data-assistants-focus="sidebar-toggle"
           data-assistants-tip={toggleLabel} onClick={event => {
-            setCollapsed(!collapsed);
-            persist(collapsedKey, !collapsed);
+            if (mobile) return;
+            const next = toggleSidebarRail(currentRail);
+            setRail(next);
+            if (next.preferredCollapsed !== currentRail.preferredCollapsed) persist(collapsedKey, next.preferredCollapsed);
             event.currentTarget.focus({ preventScroll: true });
           }}>⇄</button>
       </header>
-      <nav ref={directory} className="assistants-side-body" aria-label="Профили помощников" aria-busy={loading || undefined}
-        onFocusCapture={event => {
-          focused.current = event.target instanceof HTMLElement && event.target.dataset.assistantsFocus ? event.target : null;
-        }}
-        onBlurCapture={event => {
-          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = null;
-        }}>
+      <nav className="assistants-side-body" aria-label="Профили помощников" aria-busy={loading || undefined}>
         <button type="button" className="assistants-button assistants-side-inbox" aria-current={inboxSelected ? 'page' : undefined}
           aria-label={inboxLabel} data-assistants-tip={inboxLabel} data-assistants-focus="inbox" onClick={() => onInbox()}>
           <PanelIcon name="inbox" size={18} /><span className="assistants-inbox-label">Входящие</span>
@@ -210,6 +232,7 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
               {key === 'archive' ? (
                 <button type="button" className="assistants-group assistants-archive" aria-expanded={archiveOpen}
                   aria-controls={groupId} aria-label={`Архив, ${profiles.length}`} data-assistants-tip="Архив"
+                  data-assistants-focus="sidebar-archive"
                   onClick={onArchiveToggle}>
                   <span className="assistants-archive-arrow"><PanelIcon name="chevron" size={13} /></span>
                   <span className="assistants-archive-icon"><PanelIcon name="archive" /></span>
@@ -221,7 +244,7 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
               <div id={groupId} hidden={key === 'archive' && !archiveOpen}>
                 {profiles.map(profile => (
                   <ProfileRow key={profile.id} profile={profile} selected={profile.id === selectedId}
-                    status={statusOf(profile)} badge={badges.get(profile.id)} now={now} size={collapsed && !mobile ? 34 : 28}
+                    status={statusOf(profile)} badge={badges.get(profile.id)} now={now} size={collapsed ? 34 : 28}
                     attention={profile.archived ? undefined : attention?.byAssistant[profile.id]} inboxSelected={assistantInboxId === profile.id}
                     onInbox={() => onInbox(profile.id)}
                     onOpen={() => onOpen(profile.id)} onEdit={() => onEdit(profile.id)} />
@@ -250,7 +273,6 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
           <PanelIcon name="plus" /><span>Новый помощник</span>
         </button>
       </div>
-      <ResizeHandle asideId={id} width={width} setWidth={setWidth} />
     </aside>
   );
 }

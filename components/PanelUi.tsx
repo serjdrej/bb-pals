@@ -77,13 +77,17 @@ export function PanelTooltip({ root }: { root: RefObject<HTMLDivElement | null> 
       targetDelay = delay;
       timer = window.setTimeout(() => {
         const text = element.dataset.assistantsTip;
-        if (!element.isConnected || !text) return;
+        if (!element.isConnected || !element.getClientRects().length || !text) return;
         const rect = element.getBoundingClientRect();
-        const left = Math.max(4, Math.min(rect.left, window.innerWidth - 228));
-        const position = rect.bottom + 110 > window.innerHeight && rect.top > 110
-          ? { left, bottom: window.innerHeight - rect.top + 4 }
-          : { left, top: rect.bottom + 4 };
-        setTip({ text, position });
+        const { innerWidth, innerHeight } = window;
+        const leftward = rect.left >= 228 && (element.closest('.assistants-sidebar') || rect.left + 228 > innerWidth);
+        const horizontal = leftward ? { right: innerWidth - rect.left + 4 }
+          : { left: Math.max(4, Math.min(rect.left, innerWidth - 228)) };
+        const top = leftward ? rect.top : rect.bottom + 4;
+        const vertical = top + 110 > innerHeight && rect.top > 110
+          ? { bottom: innerHeight - (leftward ? rect.bottom : rect.top - 4) }
+          : { top };
+        setTip({ text, position: { ...horizontal, ...vertical } });
       }, delay);
     }
     function over(event: PointerEvent) {
