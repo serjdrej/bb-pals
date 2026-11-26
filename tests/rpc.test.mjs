@@ -7,6 +7,7 @@ import {
 import { z } from 'zod';
 import { workPrepareInput, workStartInput } from '../ui-logic.ts';
 import { architectBlueprint, architectWatcher, assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
+import { harness } from './server-fixture.mjs';
 
 const save = assistantsRpc.save.input;
 const list = assistantsRpc.list.output;
@@ -489,6 +490,42 @@ test('all builder RPC inputs are strict and use JSON-safe contracts', () => {
   assert.deepEqual(assistantsRpc.blueprintGet.tags({ interviewId }), ['blueprint', interviewId]);
   assert.equal(blueprintSet.safeParse({ ...cas, blueprint: architectBlueprint }).success, false);
   assert.equal(z.toJSONSchema(blueprintSet, { io: 'input' }).type, 'object');
+});
+
+test('native tool JSON Schema patterns avoid unsupported RE2 syntax and accept mixed-case GitHub repos', t => {
+  const { tools } = harness(t);
+  assert.deepEqual([...tools.keys()].sort(), [
+    'bb_assistants_blueprint_set', 'bb_assistants_catalog_summary', 'bb_assistants_inbox_upsert',
+    'bb_assistants_memory_suggest', 'bb_assistants_propose_thread', 'bb_assistants_work_report',
+  ]);
+
+  function checkPatterns(schema, path) {
+    if (schema === null || typeof schema !== 'object') return;
+    for (const [key, value] of Object.entries(schema)) {
+      const childPath = `${path}/${key}`;
+      if (key === 'pattern' && typeof value === 'string') {
+        assert.doesNotMatch(value, /\(\?(?:[!=]|<[!=])|\\[1-9]/, childPath);
+      }
+      checkPatterns(value, childPath);
+    }
+  }
+
+  const schemas = new Map();
+  for (const [name, { parameters }] of tools) {
+    const schema = z.toJSONSchema(parameters, { unrepresentable: 'any' });
+    checkPatterns(schema, name);
+    schemas.set(name, schema);
+  }
+
+  const catalog = 'bb_assistants_catalog_summary';
+  const repo = tools.get(catalog).parameters.shape.target.unwrap().shape.repo;
+  assert.equal(repo.parse('Get-BB/bb'), 'Get-BB/bb');
+  for (const invalid of ['get-bb/bb\n', 'get-bb/bb\r', 'get-bb/.', 'get-bb/..']) {
+    assert.equal(repo.safeParse(invalid).success, false, JSON.stringify(invalid));
+  }
+  const { pattern } = schemas.get(catalog).properties.target.properties.repo;
+  assert.equal(typeof pattern, 'string');
+  assert.ok(new RegExp(pattern).test('Get-BB/bb'));
 });
 
 test('blueprints validate all outcomes and apply the profile, memory, push and routine limits recursively', () => {

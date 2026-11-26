@@ -160,9 +160,9 @@ export const watchView = z.discriminatedUnion('state', [
 export type WatchView = z.infer<typeof watchView>;
 
 // Keep these rules aligned with the standalone automation, which only imports Node modules.
-const githubRepo = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z0-9._][a-z0-9._-]*(?![\s\S])/i).refine(value => {
+const githubRepo = z.string().regex(/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\/[A-Za-z0-9._][A-Za-z0-9._-]*$/).refine(value => {
   const [owner, repo] = value.split('/');
-  return repo !== undefined && owner.length <= 39 && repo.length <= 100 && repo !== '.' && repo !== '..';
+  return !/[\r\n]/.test(value) && repo !== undefined && owner.length <= 39 && repo.length <= 100 && repo !== '.' && repo !== '..';
 });
 
 const unique = (keys: string[]) => new Set(keys).size === keys.length;
