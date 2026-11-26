@@ -40,6 +40,7 @@ const profile = profileInput.extend({
   instructionsRevision: z.int().nonnegative(),
   instructionsUpdatedAt: z.int().nonnegative().nullable(),
   threadId: z.string().nullable(),
+  rootProjectId: z.string().optional(),
   avatar: assistantAvatar.nullable(),
   archived: z.boolean(),
   updatedAt: z.number().int().nonnegative(),
@@ -419,10 +420,20 @@ export const routineView = z.strictObject({
   automation: z.strictObject({ name: z.string(), enabled: z.boolean(), trigger: watchTrigger,
     nextRunAt: ms.nullable(), lastRunStatus: runView.shape.status.nullable() }).nullable(),
   health: watchErrorCode.nullable(),
+  legacyWatch: z.literal(true).optional(),
   actions: z.array(z.enum(['open_root', 'update', 'set_enabled', 'run', 'dry_run', 'detach', 'delete', 'retry'])),
   pendingRequestId: uuid.nullable(),
 });
 export type RoutineView = z.infer<typeof routineView>;
+const attentionCounts = z.strictObject({
+  ...counts, unreadRoots: revision, pendingRoots: revision, total: revision,
+  tone: z.enum(['neutral', 'warning', 'critical']),
+});
+export type AttentionCounts = z.infer<typeof attentionCounts>;
+const attentionSummary = attentionCounts.extend({
+  byAssistant: z.record(owner.assistantId, attentionCounts), ...wake,
+});
+export type AttentionSummary = z.infer<typeof attentionSummary>;
 const routineResult = resultSchema(routineView);
 const routineTags = ({ assistantId }: { assistantId: string }) => ['routines', assistantId];
 const routineDryState = z.discriminatedUnion('state', [
@@ -433,6 +444,7 @@ const routineDryState = z.discriminatedUnion('state', [
   }) }),
 ]);
 export const assistantsRpc = defineRpcContract({
+  attentionSummary: { tags: () => ['attention'], input: z.strictObject({}), output: resultSchema(attentionSummary) },
   routineList: { tags: routineTags, input: z.strictObject(owner), output: resultSchema(z.array(routineView)) },
   routineGet: { tags: routineTags, input: z.strictObject(routineKey), output: routineResult },
   routineCreate: { input: z.strictObject({ ...owner, requestId: uuid, spec: routineSpec }), output: routineResult },
@@ -607,6 +619,9 @@ export const assistantsRpc = defineRpcContract({
       archived: z.boolean(),
       visibleDependentCount: z.int().nullable(),
       watch: z.enum(['enabled', 'paused', 'unbound', 'unknown']),
+      routines: z.array(z.strictObject({
+        routineId, name: z.string(), state: z.enum(['enabled', 'paused', 'unbound', 'error']),
+      })).optional(),
     })),
   },
   setArchived: {

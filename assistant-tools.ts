@@ -2,7 +2,7 @@ import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { panelPath, type Database, type Transaction } from './assistant-storage.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
-import { eventFields, writeInboxItem, type InboxWrite } from './inbox-service.ts';
+import { eventFields, inboxTags, writeInboxItem, type InboxWrite } from './inbox-service.ts';
 import type { memoryService } from './memory-service.ts';
 import type { ThreadRoleInput, ThreadRole } from './thread-roles.ts';
 
@@ -55,7 +55,7 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     const path = 'inbox/item/' + encodeURIComponent(item.id) + (item.kind === 'launch_proposal' ? '/work' : '');
     return { data: { itemId: item.id, status: item.status, link: panelPath(bb.pluginId, path) },
       push: item.kind === 'event' && item.importance === 'urgent' ? { itemId: item.id, revision: item.revision } : undefined,
-      changed, tags: ['inbox', 'inbox-counts'] };
+      changed, tags: inboxTags };
   }
   bb.agents.registerTool({
     name: rootToolNames[0], description: 'Сохранить факты и рекомендацию во входящих помощника.',

@@ -18,6 +18,7 @@ const writeInput = z.discriminatedUnion('source', [
 ]);
 export type InboxWrite = z.input<typeof writeInput>;
 export type OnInboxWrite = (item: InboxItem) => void;
+export const inboxTags = ['inbox', 'inbox-counts', 'attention'];
 
 const keyPrefixes = { event: 'event/', launch_proposal: 'launch/', work_result: 'work/' };
 
@@ -116,7 +117,7 @@ function parseCursor(cursor: string, filter: { assistantId: string | null; statu
 }
 
 export function inboxService(db: Database, transaction: Transaction, invalidate: Invalidate) {
-  const refresh = () => invalidate(['inbox', 'inbox-counts']);
+  const refresh = () => invalidate(inboxTags);
   function wake() {
     const now = Date.now();
     const woken = transaction(() => db.prepare(`UPDATE assistant_inbox_items SET status='open', snoozed_until=NULL,
@@ -124,7 +125,16 @@ export function inboxService(db: Database, transaction: Transaction, invalidate:
     if (woken) refresh();
     return now;
   }
+  function groupedCounts() {
+    const serverNow = wake();
+    const rows = db.prepare(`SELECT assistant_id AS id, count(*) FILTER (WHERE status='open') AS open,
+      count(*) FILTER (WHERE status='open' AND importance='urgent') AS urgent, min(snoozed_until) AS wake
+      FROM assistant_inbox_items WHERE status IN ('open','snoozed') GROUP BY assistant_id`).all() as
+      { id: string; open: number; urgent: number; wake: number | null }[];
+    return { serverNow, rows };
+  }
   return {
+    groupedCounts,
     list({ assistantId, status, cursor, limit }: RpcInput<'inboxList'>) {
       const serverNow = wake();
       const filter = { assistantId: assistantId ?? null, status };
@@ -150,11 +160,7 @@ export function inboxService(db: Database, transaction: Transaction, invalidate:
     },
     get({ itemId }: RpcInput<'inboxGet'>) { wake(); return readInboxItem(db, itemId); },
     counts({ assistantIds }: RpcInput<'inboxCounts'>) {
-      const serverNow = wake();
-      const rows = db.prepare(`SELECT assistant_id AS id, count(*) FILTER (WHERE status='open') AS open,
-        count(*) FILTER (WHERE status='open' AND importance='urgent') AS urgent, min(snoozed_until) AS wake
-        FROM assistant_inbox_items WHERE status IN ('open','snoozed') GROUP BY assistant_id`).all() as
-        { id: string; open: number; urgent: number; wake: number | null }[];
+      const { serverNow, rows } = groupedCounts();
       const requested = assistantIds && new Set(assistantIds);
       const byAssistant: Record<string, { open: number; urgent: number }> =
         Object.fromEntries((assistantIds ?? []).map(id => [id, { open: 0, urgent: 0 }]));

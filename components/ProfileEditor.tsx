@@ -94,8 +94,11 @@ const archiveWatchLabels = {
   unbound: 'Наблюдение не привязано.',
   unknown: 'Состояние связанного расписания неизвестно.',
 };
+const archiveRoutineLabels = {
+  enabled: 'Будет приостановлена', paused: 'На паузе', unbound: 'Расписание не привязано', error: 'Требует проверки',
+};
 
-export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onWatch }: {
+export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onRoutines }: {
   profile?: AssistantProfile;
   now: number;
   onSaved(id: string): Promise<void>;
@@ -104,7 +107,7 @@ export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, on
   onRefresh(): Promise<void>;
   onCloned(id: string): Promise<void>;
   onArchived(id: string, notice?: string): Promise<void>;
-  onWatch(): void;
+  onRoutines(): void;
 }) {
   const rpc = useRpc<typeof assistantsRpc>();
   const inputId = useId();
@@ -303,6 +306,13 @@ export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, on
         const watch = await rpc.call('watchGet', { id }).catch(() => undefined);
         notice = archiveWatchLabels[watch?.ok && watch.data.state === 'ready' ? (watch.data.enabled ? 'enabled' : 'paused') : 'unknown'];
       }
+      if (response.data.routineFailures?.length) {
+        const failed = response.data.routineFailures.map(({ routineId, code }) => {
+          const name = preview?.preview.routines?.find(row => row.routineId === routineId)?.name ?? routineId;
+          return `${name} (${code})`;
+        }).join(', ');
+        notice = [notice, 'Не удалось приостановить рутины · ' + failed].filter(Boolean).join(' · ');
+      }
       await onArchived(response.data.id, notice);
     }, archived ? 'Не удалось архивировать чат.' : 'Не удалось вернуть чат из архива.');
   }
@@ -413,14 +423,16 @@ export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, on
             <div className="assistants-confirm assistants-archive-confirm" role="group" aria-label="Подтверждение архивации">
               <p>Видимые зависимые треды · {preview.preview.visibleDependentCount ?? 'число недоступно'}. Вместе с чатом BB может архивировать и скрытые зависимые треды.</p>
               <p>{archiveWatchLabels[preview.preview.watch]}</p>
+              {!!preview.preview.routines?.length && <ul>{preview.preview.routines.map(row =>
+                <li key={row.routineId}>{row.name} · {archiveRoutineLabels[row.state]}</li>)}</ul>}
               {preview.preview.watch === 'enabled' && (preview.mode === 'script'
                 ? <p>Расписание продолжит запускаться и может попытаться отправить сообщение в архивный чат</p>
                 : preview.mode === 'agent' ? <p>BB может отключить расписание, если чат указан получателем.</p>
                   : <p>Сценарий может продолжить запуски после архивации чата.</p>)}
               <div className="assistants-actions">
                 <button ref={cancelArchiveButton} type="button" className="assistants-button" disabled={busy} onClick={cancelArchive}>Оставить</button>
-                {preview.preview.watch !== 'unbound' && <button type="button" className="assistants-button" disabled={busy}
-                  onClick={onWatch}>Открыть наблюдение</button>}
+                {(preview.preview.watch !== 'unbound' || !!preview.preview.routines?.length) &&
+                  <button type="button" className="assistants-button" disabled={busy} onClick={onRoutines}>Открыть рутины</button>}
                 <button type="button" className="assistants-button assistants-danger" disabled={busy}
                   onClick={() => setArchived(true, preview.preview.threadId)}>Архивировать чат</button>
               </div>

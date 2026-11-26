@@ -3,6 +3,7 @@ import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { panelPath, type Database, type Transaction } from './assistant-storage.ts';
 import { WatchFault, failure } from './automations-adapter.ts';
+import { inboxTags } from './inbox-service.ts';
 import type { PushItem } from './push-service.ts';
 import { artifactView, reportLine, unsafeChars } from './rpc.ts';
 import { payloadHash } from './work-launch-service.ts';
@@ -75,7 +76,7 @@ export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: T
         observed(threadId);
         const { itemId, reportSeq } = saved;
         if (saved.revision !== undefined) {
-          bb.rpc.experimental_invalidate(['inbox','inbox-counts','work:' + itemId]);
+          bb.rpc.experimental_invalidate([...inboxTags, 'work:' + itemId]);
           void refresh(saved.requestId);
           void evaluate([{ itemId, revision: saved.revision }]);
         }

@@ -1,12 +1,66 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { z } from 'zod';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
+import { assistantsRpc } from '../rpc.ts';
 import {
-  assistantRoute, automationUrl, awaitingRunHistory, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, minutesToTime,
+  assistantRoute, attentionBadge, automationUrl, awaitingRunHistory, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, minutesToTime,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
-  snoozeOptions, timeToMinutes, watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
+  routineInputs, snoozeOptions, timeToMinutes, watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
 } from '../ui-logic.ts';
 import { assistantId, profileInput } from './fixtures.mjs';
+
+test('attention badge retains exact counts, semantic tones and a stale breakdown', () => {
+  const neutral = { open: 0, urgent: 0, unreadRoots: 0, pendingRoots: 0, total: 0, tone: 'neutral' };
+  assert.equal(attentionBadge(neutral), null);
+  assert.equal(attentionBadge(undefined, true), null);
+  for (const total of [1, 9, 10, 99, 100]) {
+    assert.deepEqual(attentionBadge({ ...neutral, open: total, total }), {
+      count: total, tone: 'neutral', label: `Входящие: ${total} · Ожидают ответа: 0 · Непрочитанные чаты: 0`,
+    });
+  }
+  assert.deepEqual(attentionBadge({ open: 7, urgent: 0, unreadRoots: 1, pendingRoots: 1, total: 9, tone: 'warning' }, true), {
+    count: 9, tone: 'warning', label: 'Входящие: 7 · Ожидают ответа: 1 · Непрочитанные чаты: 1 · Данные устарели',
+  });
+  assert.equal(attentionBadge({ ...neutral, open: 1, urgent: 1, total: 1, tone: 'critical' }).tone, 'critical');
+});
+
+test('routine form and action requests satisfy BB strict JSON before RPC validation', () => {
+  const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+  const pendingRequestId = '1205e9ee-b862-4ec5-b5c1-d01cf95fd89d';
+  const row = { assistantId, routineId: 'routine_' + 'a'.repeat(32), revision: 1, pendingRequestId: null };
+  const trigger = { triggerType: 'schedule', cron: '0 9 * * MON-FRI', timezone: 'Europe/Moscow' };
+  const target = { projectId: 'proj_test', automationId: 'auto_test' };
+  const base = { projectId: target.projectId, name: 'Routine', enabled: true, trigger };
+  const ritual = { ...base, kind: 'ritual', prompt: 'Summarize.' };
+  const watcher = { ...base, kind: 'watcher', watchConfig: { version: 1, releases: ['get-bb/bb'], pulls: [] } };
+  const inputs = [
+    ['attentionSummary', {}], ['catalog', {}],
+    ['routineList', routineInputs.list(assistantId)],
+    ['routineCreate', routineInputs.create(assistantId, requestId, watcher)],
+    ['routineCreate', routineInputs.create(assistantId, requestId, ritual)],
+    ['routineAttach', routineInputs.attach(assistantId, requestId, target)],
+    ['watchCandidates', routineInputs.candidates(assistantId, '')],
+    ['watchCandidates', routineInputs.candidates(assistantId, target.projectId)],
+    ['routineUpdate', routineInputs.update(row, requestId, watcher, true)],
+    ['routineUpdate', routineInputs.update(row, requestId, ritual, false)],
+    ['routineUpdate', routineInputs.update(row, requestId, base, false)],
+    ['routineSetEnabled', routineInputs.setEnabled(row, requestId, false)],
+    ['routineRunNow', routineInputs.runNow(row, requestId)],
+    ['routineHistory', routineInputs.history(row, null)],
+    ['routineHistory', routineInputs.history(row, 'next')],
+    ['routineDryStart', routineInputs.dryStart(row, requestId)],
+    ['routineDryGet', routineInputs.dryGet(row, requestId)],
+    ['routineDetach', routineInputs.detach(row, requestId)],
+    ['routineDelete', routineInputs.delete(row, requestId)],
+    ['routineRetry', routineInputs.retry(row, requestId)],
+    ['routineRetry', routineInputs.retry({ ...row, pendingRequestId }, requestId)],
+  ];
+  for (const [method, input] of inputs) assert.deepEqual(assistantsRpc[method].input.parse(z.json().parse(input)), input);
+  assert.equal(routineInputs.retry({ ...row, pendingRequestId }, requestId).requestId, pendingRequestId);
+  assert.equal(Object.hasOwn(routineInputs.history(row, null), 'cursor'), false);
+  assert.equal(Object.hasOwn(routineInputs.update(row, requestId, ritual, false).patch, 'trigger'), false);
+});
 
 test('all work outcomes have both a visible label and a lens finish', () => {
   for (const [outcome, label, tone] of [
@@ -197,7 +251,8 @@ test('the panel parses routes and decodes the ID once', () => {
     ['new', { kind: 'new' }],
     ['thr_%77atch12/edit', { kind: 'profile', id: 'thr_watch12', view: 'edit' }],
     [assistantId, { kind: 'profile', id: assistantId, view: 'chat' }],
-    [assistantId + '/watch', { kind: 'profile', id: assistantId, view: 'watch' }],
+    [assistantId + '/watch', { kind: 'profile', id: assistantId, view: 'routines' }],
+    [assistantId + '/routines', { kind: 'profile', id: assistantId, view: 'routines' }],
     [assistantId + '/memory', { kind: 'profile', id: assistantId, view: 'memory' }],
     [assistantId + '/work', { kind: 'profile', id: assistantId, view: 'work' }],
     ['thr_%2577atch12/watch', { kind: 'missing' }],
@@ -228,7 +283,7 @@ test('global and profile inbox paths round trip all three statuses', () => {
 test('profile IDs take precedence and legacy thread IDs resolve in all profile views', () => {
   const profile = makeProfile('asst_test', 10, 'thr_link');
   const other = makeProfile('thr_link', 20, 'thr_old');
-  for (const suffix of ['', '/edit', '/watch', '/work', '/memory', '/inbox', '/inbox/resolved', '/inbox/snoozed']) {
+  for (const suffix of ['', '/edit', '/watch', '/routines', '/work', '/memory', '/inbox', '/inbox/resolved', '/inbox/snoozed']) {
     const { id } = assistantRoute('thr_link' + suffix);
     assert.equal(resolveProfile([profile], id), profile);
     assert.equal(resolveProfile([profile, other], id), other);

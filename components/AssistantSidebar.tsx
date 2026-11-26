@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import type { AssistantProfile } from '../rpc.ts';
+import type { AssistantProfile, AttentionSummary } from '../rpc.ts';
 import { fullTime, groupProfiles, profileGroups, profileStatus, relativeTime, watchBadge, type WatchBadge } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { PanelIcon, StatusGlyph } from './PanelUi.tsx';
@@ -8,7 +8,6 @@ const widthKey = 'bb-assistants.v04.width';
 const collapsedKey = 'bb-assistants.v04.collapsed';
 const minWidth = 220;
 const maxWidth = 360;
-const zeroInbox = { open: 0, urgent: 0 };
 const clampWidth = (width: number) => Math.min(maxWidth, Math.max(minWidth, Math.round(width)));
 
 function stored(key: string) {
@@ -80,12 +79,12 @@ function ResizeHandle({ asideId, width, setWidth }: {
   );
 }
 
-function ProfileRow({ profile, selected, status, badge, inbox, inboxSelected, now, size, onOpen, onEdit, onInbox }: {
+function ProfileRow({ profile, selected, status, badge, attention, inboxSelected, now, size, onOpen, onEdit, onInbox }: {
   profile: AssistantProfile;
   selected: boolean;
   status: ReturnType<typeof profileStatus>;
   badge?: WatchBadge;
-  inbox?: { open: number; urgent: number };
+  attention?: AttentionSummary['byAssistant'][string];
   inboxSelected: boolean;
   now: number;
   size: number;
@@ -98,16 +97,20 @@ function ProfileRow({ profile, selected, status, badge, inbox, inboxSelected, no
   const editLabel = 'Настройки ' + profile.name;
   const watch = watchBadge(badge);
   const watchText = watch ? ' · ' + watch.label : '';
-  const inboxLabel = `Входящие помощника «${profile.name}» · ${inbox?.open ?? 0} открыто`;
+  const chat = attention?.pendingRoots ? { tone: 'warning', label: 'Чат ожидает ответа' }
+    : attention?.unreadRoots ? { tone: 'neutral', label: 'Непрочитанный чат' } : undefined;
+  const chatText = chat ? ' · ' + chat.label : '';
+  const inboxLabel = `Входящие помощника «${profile.name}»` + (attention ? ` · ${attention.open} открыто` : '');
 
   return (
     <div className="assistants-row" data-selected={selected}>
       <button type="button" className="assistants-row-button" aria-current={selected && !inboxSelected ? 'page' : undefined}
-        aria-label={`${profile.name} · ${status.accessible}${watchText} · ${relative}`} aria-description={full}
-        data-assistants-tip={`${profile.name} · ${status.label}${watchText} · ${relative} (${full})`}
+        aria-label={`${profile.name} · ${status.accessible}${chatText}${watchText} · ${relative}`} aria-description={full}
+        data-assistants-tip={`${profile.name} · ${status.label}${chatText}${watchText} · ${relative} (${full})`}
         data-assistants-focus={'row:' + profile.id} onClick={onOpen}>
         <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={size} />
         {watch && <span className="assistants-watch-badge" data-tone={watch.tone} aria-hidden="true">{watch.glyph}</span>}
+        {chat && <span className="assistants-chat-attention" data-tone={chat.tone} aria-hidden="true" />}
         <span className="assistants-row-copy">
           <span className="assistants-row-name truncate">{profile.name}</span>
           <span className="assistants-row-status">
@@ -116,11 +119,11 @@ function ProfileRow({ profile, selected, status, badge, inbox, inboxSelected, no
           </span>
         </span>
       </button>
-      {inbox && <button type="button" className="assistants-row-count"
+      <button type="button" className="assistants-row-count"
         aria-label={inboxLabel} aria-current={inboxSelected ? 'page' : undefined} data-assistants-tip={inboxLabel}
-        data-assistants-focus={'inbox:' + profile.id} data-urgent={inbox.urgent > 0} onClick={onInbox}>
-        {inbox.open > 99 ? '99+' : inbox.open}
-      </button>}
+        data-assistants-focus={'inbox:' + profile.id} data-urgent={!!attention?.urgent} onClick={onInbox}>
+        {attention ? (attention.open > 99 ? '99+' : attention.open) : <PanelIcon name="inbox" size={12} />}
+      </button>
       <time className="assistants-row-time" aria-hidden="true" dateTime={new Date(profile.updatedAt).toISOString()}>{relative}</time>
       <button type="button" className="assistants-icon assistants-row-edit" aria-label={editLabel}
         data-assistants-tip={editLabel} data-assistants-focus={'edit:' + profile.id} onClick={onEdit}>
@@ -131,7 +134,7 @@ function ProfileRow({ profile, selected, status, badge, inbox, inboxSelected, no
 }
 
 export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArchiveToggle, notice, badges, statusOf, now, onOpen, onEdit, onNew, onRetry,
-  loading, empty, error, fetching, inbox, inboxSelected, assistantInboxId, onInbox }: {
+  loading, empty, error, fetching, inbox, attention, attentionStale, inboxSelected, assistantInboxId, onInbox }: {
   groups: ReturnType<typeof groupProfiles>;
   mobile: boolean;
   selected?: AssistantProfile;
@@ -149,7 +152,9 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
   empty: boolean;
   error: boolean;
   fetching: boolean;
-  inbox?: { open: number; urgent: number; byAssistant: Record<string, { open: number; urgent: number }> };
+  inbox?: { open: number; urgent: number };
+  attention?: AttentionSummary;
+  attentionStale: boolean;
   inboxSelected: boolean;
   assistantInboxId?: string;
   onInbox(id?: string): void;
@@ -217,7 +222,7 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
                 {profiles.map(profile => (
                   <ProfileRow key={profile.id} profile={profile} selected={profile.id === selectedId}
                     status={statusOf(profile)} badge={badges.get(profile.id)} now={now} size={collapsed && !mobile ? 34 : 28}
-                    inbox={inbox && (inbox.byAssistant[profile.id] ?? zeroInbox)} inboxSelected={assistantInboxId === profile.id}
+                    attention={profile.archived ? undefined : attention?.byAssistant[profile.id]} inboxSelected={assistantInboxId === profile.id}
                     onInbox={() => onInbox(profile.id)}
                     onOpen={() => onOpen(profile.id)} onEdit={() => onEdit(profile.id)} />
                 ))}
@@ -226,6 +231,7 @@ export function AssistantSidebar({ groups, mobile, selected, archiveOpen, onArch
           );
         })}
         {loading && <p className="assistants-sidebar-message" role="status">Загрузка помощников…</p>}
+        {attentionStale && attention && <p className="assistants-sidebar-message" role="status">Данные о внимании устарели.</p>}
         {empty && <p className="assistants-sidebar-message">Пока нет профилей</p>}
         {notice && <p className="assistants-sidebar-message" role="status">{notice}</p>}
         {error && (

@@ -17,9 +17,6 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'watchConfigGet', input: bound });
   const [latest, setLatest] = useState<ConfigRead>();
   const [draft, setDraft] = useState<{ config: WatchConfig; etag: string }>();
-  const [repo, setRepo] = useState('');
-  const [number, setNumber] = useState('');
-  const [kind, setKind] = useState<'release' | 'pull'>('release');
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -34,21 +31,6 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
     if (!data) return;
     setDraft({ config: next, etag: draft?.etag ?? data.etag });
     setError('');
-  }
-
-  function add() {
-    if (!config) return;
-    const target = repo.trim();
-    const next = kind === 'release'
-      ? { ...config, releases: [...config.releases, target] }
-      : { ...config, pulls: [...config.pulls, { repo: target, number: Number(number) }] };
-    if (!watchConfig.safeParse(next).success) {
-      setError('Укажите репозиторий в формате owner/repo и номер PR для цели этого типа. Проверьте повторы и лимиты списка.');
-      return;
-    }
-    edit(next);
-    setRepo('');
-    setNumber('');
   }
 
   async function update(operation: () => Promise<void>, fallback: string) {
@@ -109,7 +91,56 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
         <button type="button" className="assistants-button" disabled={query.isFetching || disabled}
           onClick={() => void query.refetch()}>Повторить</button>
       </div>}
-      {config && (
+      {config && <WatchTargetEditor config={config} editable={editable} disabled={disabled} onChange={edit} />}
+      {!editable && reason && <p className="assistants-hint">{reason}</p>}
+      {canWrite && data && !data.editable && !reason && <p className="assistants-hint">Редактирование списка недоступно.</p>}
+      {editable && config && (
+        <div className="assistants-actions">
+          <button type="button" className="assistants-button assistants-primary"
+            disabled={disabled || !draft || conflict} onClick={save}>Сохранить список</button>
+          {draft && !conflict && <button type="button" className="assistants-button assistants-quiet" disabled={disabled}
+            onClick={() => { setDraft(undefined); setError(''); }}>Отменить правки</button>}
+          {conflict && <button type="button" className="assistants-button" disabled={disabled || query.isFetching}
+            onClick={reload}>Загрузить текущий список и сбросить правки</button>}
+        </div>
+      )}
+      {error && <p className="assistants-error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+export function WatchTargetEditor({ config, editable = true, disabled, onChange }: {
+  config: WatchConfig;
+  editable?: boolean;
+  disabled: boolean;
+  onChange(config: WatchConfig): void;
+}) {
+  const [repo, setRepo] = useState('');
+  const [number, setNumber] = useState('');
+  const [kind, setKind] = useState<'release' | 'pull'>('release');
+  const [error, setError] = useState('');
+
+  function edit(next: WatchConfig) {
+    setError('');
+    onChange(next);
+  }
+
+  function add() {
+    const target = repo.trim();
+    const next = kind === 'release'
+      ? { ...config, releases: [...config.releases, target] }
+      : { ...config, pulls: [...config.pulls, { repo: target, number: Number(number) }] };
+    if (!watchConfig.safeParse(next).success) {
+      setError('Укажите репозиторий в формате owner/repo и номер PR для цели этого типа. Проверьте повторы и лимиты списка.');
+      return;
+    }
+    edit(next);
+    setRepo('');
+    setNumber('');
+  }
+
+  return (
+    <>
         <div className="assistants-watch-targets">
           <div>
             <h4>Релизы</h4>
@@ -136,11 +167,7 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
               ))}</ul>}
           </div>
         </div>
-      )}
-      {!editable && reason && <p className="assistants-hint">{reason}</p>}
-      {canWrite && data && !data.editable && !reason && <p className="assistants-hint">Редактирование списка недоступно.</p>}
-      {editable && config && (
-        <>
+      {editable && (
           <fieldset className="assistants-target-editor" disabled={disabled}>
             <label className="assistants-field">Тип цели
               <select className="assistants-control" value={kind} onChange={event => setKind(event.target.value === 'pull' ? 'pull' : 'release')}>
@@ -158,17 +185,8 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
             <button type="button" className="assistants-button" disabled={!repo.trim() || (kind === 'pull' && !number)}
               onClick={add}>Добавить цель</button>
           </fieldset>
-          <div className="assistants-actions">
-            <button type="button" className="assistants-button assistants-primary"
-              disabled={disabled || !draft || conflict} onClick={save}>Сохранить список</button>
-            {draft && !conflict && <button type="button" className="assistants-button assistants-quiet" disabled={disabled}
-              onClick={() => { setDraft(undefined); setError(''); }}>Отменить правки</button>}
-            {conflict && <button type="button" className="assistants-button" disabled={disabled || query.isFetching}
-              onClick={reload}>Загрузить текущий список и сбросить правки</button>}
-          </div>
-        </>
       )}
       {error && <p className="assistants-error" role="alert">{error}</p>}
-    </section>
+    </>
   );
 }

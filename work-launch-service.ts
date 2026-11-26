@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { WatchFault } from './automations-adapter.ts';
 import { panelPath, type Database, type StoredProfile, type Transaction } from './assistant-storage.ts';
-import { readInboxItem } from './inbox-service.ts';
+import { inboxTags, readInboxItem } from './inbox-service.ts';
 import { preferences, type InboxItem, type RpcInput } from './rpc.ts';
 import { classifyThreadRole } from './thread-roles.ts';
 
@@ -62,7 +62,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
   function link(launch: Launch, threadId: string) {
     transaction(() => linkInTransaction(launch.request_id, threadId));
     onLinked(threadId);
-    bb.rpc.experimental_invalidate(['inbox','inbox-counts']);
+    bb.rpc.experimental_invalidate(inboxTags);
   }
   async function reconcile(launch: Launch) {
     const matches = new Set<string>();

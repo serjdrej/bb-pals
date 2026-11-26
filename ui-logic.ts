@@ -1,5 +1,6 @@
 import type { ExperimentalBadge, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
-import type { AssistantAvatar, AssistantProfile, InboxItem, RpcData, RpcInput, RunView, WatchTarget, WatchTrigger, WatchView } from './rpc.ts';
+import { type AssistantAvatar, type AssistantProfile, type AttentionCounts, type InboxItem, type RoutineSpec,
+  type RoutineView, type RpcData, type RpcInput, type RunView, type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
 import { ghPull, httpsUrl, profileId } from './rpc.ts';
 
@@ -120,8 +121,8 @@ export function assistantRoute(subPath: string) {
   if (!profileId.safeParse(id).success) return missing;
   if (view === 'inbox') return segments.length <= 3 ? inboxRoute(suffix, id) : missing;
   if (segments.length === 1) return { kind: 'profile', id, view: 'chat' } as const;
-  if (segments.length === 2 && (view === 'watch' || view === 'edit' || view === 'memory' || view === 'work')) {
-    return { kind: 'profile', id, view } as const;
+  if (segments.length === 2 && (view === 'watch' || view === 'routines' || view === 'edit' || view === 'memory' || view === 'work')) {
+    return { kind: 'profile', id, view: view === 'watch' ? 'routines' : view } as const;
   }
   return missing;
 }
@@ -237,6 +238,49 @@ export function inboxBadge(counts?: { open: number; urgent: number }, readFailed
   if (readFailed || !counts?.open) return null;
   return { count: counts.open, tone: counts.urgent ? 'warning' : 'neutral', label: `Требуют внимания: ${counts.open}` };
 }
+
+export function attentionBadge(data?: AttentionCounts, stale = false): ExperimentalBadge | null {
+  if (!data?.total) return null;
+  const { total, tone, open, pendingRoots, unreadRoots } = data;
+  const label = `Входящие: ${open} · Ожидают ответа: ${pendingRoots} · Непрочитанные чаты: ${unreadRoots}`;
+  return { count: total, tone, label: stale ? label + ' · Данные устарели' : label };
+}
+
+function routineKey({ assistantId, routineId }: RoutineView): RpcInput<'routineGet'> {
+  return { assistantId, routineId };
+}
+
+function routineCas(row: RoutineView, requestId: string): RpcInput<'routineRunNow'> {
+  return { ...routineKey(row), expectedRevision: row.revision, requestId };
+}
+
+function routineHistoryInput(row: RoutineView, cursor: string | null): RpcInput<'routineHistory'> {
+  return { ...routineKey(row), ...(cursor === null ? {} : { cursor }) };
+}
+
+function routinePatchInput(spec: RoutineSpec | Pick<RoutineSpec, 'name' | 'trigger'>, includeTrigger: boolean): RpcInput<'routineUpdate'>['patch'] {
+  const { name, trigger } = spec;
+  return { name, ...(includeTrigger ? { trigger } : {}),
+    ...('kind' in spec ? (spec.kind === 'watcher' ? { watchConfig: spec.watchConfig } : { prompt: spec.prompt }) : {}) };
+}
+
+export const routineInputs = {
+  list: (assistantId: string): RpcInput<'routineList'> => ({ assistantId }),
+  create: (assistantId: string, requestId: string, spec: RoutineSpec): RpcInput<'routineCreate'> => ({ assistantId, requestId, spec }),
+  attach: (assistantId: string, requestId: string, target: WatchTarget): RpcInput<'routineAttach'> => ({ assistantId, requestId, target }),
+  update: (row: RoutineView, requestId: string, spec: Parameters<typeof routinePatchInput>[0], includeTrigger: boolean): RpcInput<'routineUpdate'> =>
+    ({ ...routineCas(row, requestId), patch: routinePatchInput(spec, includeTrigger) }),
+  setEnabled: (row: RoutineView, requestId: string, enabled: boolean): RpcInput<'routineSetEnabled'> =>
+    ({ ...routineCas(row, requestId), enabled }),
+  runNow: routineCas,
+  history: routineHistoryInput,
+  dryStart: routineCas,
+  dryGet: (row: RoutineView, jobId: string): RpcInput<'routineDryGet'> => ({ ...routineKey(row), jobId }),
+  detach: routineCas,
+  delete: (row: RoutineView, requestId: string): RpcInput<'routineDelete'> => ({ ...routineCas(row, requestId), confirm: true }),
+  retry: (row: RoutineView, requestId: string): RpcInput<'routineRetry'> => ({ ...routineKey(row), requestId: row.pendingRequestId ?? requestId }),
+  candidates: (id: string, projectId: string): RpcInput<'watchCandidates'> => ({ id, ...(projectId ? { projectId } : {}) }),
+};
 
 export function resolveProfile(profiles: readonly AssistantProfile[], id: string) {
   return profiles.find(profile => profile.id === id) ?? profiles.find(profile => profile.threadId === id);

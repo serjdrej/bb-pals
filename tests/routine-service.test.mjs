@@ -48,7 +48,7 @@ function sample(tag, pr = healthyPull) {
   });
 }
 
-async function fixture(t, { root = false } = {}) {
+async function fixture(t, { root = false, extraProjects = [], push } = {}) {
   const records = new Map();
   const running = new Map();
   const calls = [];
@@ -102,13 +102,14 @@ async function fixture(t, { root = false } = {}) {
       return structuredClone(await (overrides[method] ?? fallback)(input, fallback));
     },
   ]));
+  if (push) replies['push-notifications/notifications.send'] = push;
   const thread = makeThread('thr_root', { providerId: 'codex', environmentId: 'env_root' });
   const h = harness(t, {
     rows: root ? [thread] : [],
     metadata: root ? new Map([[thread.id, { kind: 'assistant-root', assistantId }]]) : new Map(),
     rpcReplies: replies,
     sdk: {
-      projects: { list: async () => [{ id: projectId }] },
+      projects: { list: async () => [projectId, ...extraProjects].map(id => ({ id })) },
       providers: { list: async () => [{ id: 'codex', available: true, capabilities: { permissionModes: ['accept-edits'] } }] },
     },
     observerOptions: { routineGithub: (...args) => github(...args) },
@@ -287,7 +288,8 @@ test('reserved requests replay after reload and competing configuration edits ar
 });
 
 test('ritual waits for a root then uses the actual root environment and execution options', async t => {
-  const h = await fixture(t);
+  const rootProject = 'proj_actual';
+  const h = await fixture(t, { extraProjects: [rootProject] });
   const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summarize updates.' };
   const row = unwrap(await h.create(ritual));
   assert.equal(row.state, 'waiting_root');
@@ -301,10 +303,12 @@ test('ritual waits for a root then uses the actual root environment and executio
     thread.environmentId = 'env_actual';
     return thread;
   };
-  const { threadId } = await h.call('start', { id: assistantId, request: composerRequest });
+  const { threadId } = await h.call('start', { id: assistantId, request: { ...composerRequest, projectId: rootProject } });
   await flush();
   const materialized = unwrap(await h.call('routineGet', key(row)));
   assert.equal(materialized.state, 'ready');
+  assert.equal(materialized.projectId, rootProject);
+  assert.equal(materialized.spec.projectId, rootProject);
   assert.deepEqual(h.records.get(materialized.automationId).execution, {
     mode: 'agent', prompt: ritual.prompt, providerId: 'codex', model: 'model-from-root', permissionMode: 'accept-edits',
     reasoningLevel: 'high', serviceTier: 'fast', environment: { type: 'reuse', environmentId: 'env_actual' }, targetThreadId: threadId,
@@ -370,17 +374,35 @@ test('archive pauses managed routines, reports individual failures and never res
   const h = await fixture(t, { root: true });
   const one = unwrap(await h.create());
   const two = unwrap(await h.create());
+  const paused = unwrap(await h.create({ ...spec, enabled: false }));
+  h.thread.environmentId = null;
+  const waiting = unwrap(await h.create({ kind: 'ritual', name: 'Waiting', prompt: 'Summary', projectId, trigger, enabled: true }));
+  h.thread.environmentId = 'env_root';
+  h.overrides.automations_create = () => { throw timeout(); };
+  assert.equal((await h.create({ ...spec, name: 'Uncertain' })).code, 'ROUTINE_UNCERTAIN');
+  const uncertain = unwrap(await h.call('routineList', { assistantId })).find(row => row.state === 'uncertain');
   h.threads.experimental_listCascade = async () => ({ threads: [] });
-  h.threads.archive = async () => { h.thread.archivedAt = Date.now(); return { archivedThreadIds: [h.thread.id] }; };
+  h.threads.archive = async () => {
+    assert.equal(h.records.get(one.automationId).enabled, false);
+    h.thread.archivedAt = Date.now();
+    return { archivedThreadIds: [h.thread.id] };
+  };
   h.threads.unarchive = async () => { h.thread.archivedAt = null; };
   h.overrides.automations_pause = (input, write) => {
     if (input.automationId === two.automationId) throw http(403);
     return write(input);
   };
   const input = { id: assistantId, expectedThreadId: h.thread.id, confirmCascade: true };
+  const preview = unwrap(await h.call('archivePreview', { id: assistantId }));
+  assert.deepEqual(new Map(preview.routines.map(row => [row.routineId, row.state])), new Map([
+    [one.routineId, 'enabled'], [two.routineId, 'enabled'], [paused.routineId, 'paused'],
+    [waiting.routineId, 'unbound'], [uncertain.routineId, 'error'],
+  ]));
   const archived = unwrap(await h.call('setArchived', { ...input, archived: true }));
-  assert.deepEqual(archived.routineFailures, [{ routineId: two.routineId, code: 'FORBIDDEN' }]);
+  assert.deepEqual(new Map(archived.routineFailures.map(({ routineId, code }) => [routineId, code])),
+    new Map([[two.routineId, 'FORBIDDEN'], [uncertain.routineId, 'ROUTINE_UNCERTAIN']]));
   assert.equal(h.records.get(one.automationId).enabled, false);
+  assert.equal(unwrap(await h.call('routineGet', key(waiting))).spec.enabled, false);
   unwrap(await h.call('setArchived', { ...input, archived: false }));
   assert.equal(h.records.get(one.automationId).enabled, false);
 });
@@ -400,6 +422,31 @@ test('cloning stages editable routine proposals and discarding the clone removes
   assert.equal((await h.call('discardDraft', { id: draftId })).discarded, true);
   assert.deepEqual(h.rows('assistant_routines').map(row => row.id), [source.routineId]);
   assert.deepEqual(h.rows('assistant_watcher_state').map(row => row.routine_id), [source.routineId]);
+});
+
+test('deleting a rootless profile requires detaching its active automation and atomically removes local rows', async t => {
+  const h = await fixture(t);
+  const row = unwrap(await h.create());
+  const draft = { id: assistantId };
+  await assert.rejects(h.call('discardDraft', draft), { code: 'CONFLICT' });
+  assert.equal(h.rows('assistant_profiles').length, 1);
+  unwrap(await h.call('routineDetach', cas(row)));
+  assert.equal(h.records.get(row.automationId).enabled, false);
+  assert.equal((await h.call('discardDraft', draft)).discarded, true);
+  for (const table of ['assistant_profiles', 'assistant_routines', 'assistant_watcher_state', 'assistant_routine_ops'])
+    assert.deepEqual(h.rows(table), []);
+});
+
+test('deleting a rootless profile is blocked by an uncertain creation without an automation ID', async t => {
+  const h = await fixture(t);
+  h.overrides.automations_create = () => { throw timeout(); };
+  assert.equal((await h.create()).code, 'ROUTINE_UNCERTAIN');
+  const [row] = h.rows('assistant_routines');
+  assert.equal(row.automation_id, null);
+  assert.equal(row.state, 'uncertain');
+  await assert.rejects(h.call('discardDraft', { id: assistantId }), { code: 'CONFLICT' });
+  assert.equal(h.rows('assistant_routine_ops')[0].state, 'uncertain');
+  assert.equal(h.rows('assistant_profiles').length, 1);
 });
 
 test('run now replays by request ID and exposes paginated, bounded history', async t => {
@@ -425,7 +472,9 @@ test('concurrent snapshots discard a late result and replay the committed run wi
   const h = await fixture(t);
   const row = unwrap(await h.create());
   assert.match((await h.runCli(['watch', 'run', '--help'])).stdout, /bb assistants watch run/);
-  assert.equal((await h.tick(row, 'run_baseline')).stdout, '');
+  const baseline = await h.tick(row, 'run_baseline');
+  assert.equal(baseline.exitCode, 0);
+  assert.equal(Buffer.byteLength(baseline.stdout), 0);
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   h.sample(async args => {
@@ -448,7 +497,7 @@ test('concurrent snapshots discard a late result and replay the committed run wi
   const pilotKey = watchInboxEvent({ kind: 'ci_failed', object: { repo: 'get-bb/bb', number: 1, url: pullUrl },
     evidence: { head, failures: ['test'] } }, 'pilot-batch').key;
   assert.equal(h.rows('assistant_inbox_items').find(r => r.evidence.includes('Упавшие')).dedupe_key, 'event/' + pilotKey);
-  assert.equal(h.rows('assistant_watch_push_queue').length, 2);
+  assert.deepEqual(h.rows('assistant_watch_push_queue'), []);
   assert.deepEqual(h.rows('assistant_routine_ops').filter(r => r.action === 'tick').map(r => r.request_id), ['tick/run_baseline', 'tick/run_new']);
   h.reload();
   h.sample(() => { assert.fail('replay must not collect'); });
@@ -480,6 +529,8 @@ test('a configuration CAS invalidates a collecting tick and a re-added target es
 
 test('overlapping routines share card and push identities for the same GitHub fact', async t => {
   const h = await fixture(t);
+  unwrap(await h.call('pushSettingsSave', { assistantId, expectedRevision: 0, mode: 'urgent_only',
+    timezone: 'UTC', quietHours: null, dailyLimit: 10 }));
   const one = unwrap(await h.create());
   const two = unwrap(await h.create({ ...spec, watchConfig: {
     version: 1, releases: ['GET-BB/BB'], pulls: [{ repo: 'GET-BB/BB', number: 1 }],
@@ -489,7 +540,30 @@ test('overlapping routines share card and push identities for the same GitHub fa
   assert.equal((await h.tick(one, 'run_one')).stdout, 'bb watch: 3 actionable changes\n');
   assert.equal((await h.tick(two, 'run_two')).stdout, '');
   assert.equal(h.rows('assistant_inbox_items').length, 3);
-  assert.equal(h.rows('assistant_watch_push_queue').length, 2);
+  await flush();
+  assert.deepEqual(h.rows('assistant_watch_push_queue'), []);
+  assert.deepEqual(h.rows('assistant_push_deliveries').map(row => row.state), ['sent', 'sent']);
+  assert.equal(h.plugins.callRpc.mock.calls.filter(call => call.arguments[0].method === 'notifications.send').length, 2);
+  assert.equal(h.threads.spawn.mock.callCount(), 0);
+});
+
+test('watcher push with a lost response is interrupted and never sent again on tick replay or restart', async t => {
+  const h = await fixture(t, { push: () => { throw timeout(); } });
+  unwrap(await h.call('pushSettingsSave', { assistantId, expectedRevision: 0, mode: 'urgent_only',
+    timezone: 'UTC', quietHours: null, dailyLimit: 10 }));
+  const row = unwrap(await h.create());
+  await h.tick(row, 'run_baseline');
+  h.sample(sample('v1', { ...healthyPull, statusCheckRollup: failingPull.statusCheckRollup }));
+  assert.deepEqual(await h.tick(row, 'run_delta'), { exitCode: 0, stdout: 'bb watch: 1 actionable changes\n' });
+  await flush();
+  const deliveries = h.rows('assistant_push_deliveries');
+  assert.deepEqual(deliveries.map(receipt => [receipt.state, receipt.detail]), [['failed', 'interrupted']]);
+  assert.deepEqual(h.rows('assistant_watch_push_queue'), []);
+  h.reload();
+  await h.tick(row, 'run_delta');
+  await flush();
+  assert.deepEqual(h.rows('assistant_push_deliveries'), deliveries);
+  assert.equal(h.plugins.callRpc.mock.calls.filter(call => call.arguments[0].method === 'notifications.send').length, 1);
 });
 
 test('wrong run identity, malformed snapshots and partial GitHub replies leave the tick uncommitted', async t => {
@@ -497,7 +571,11 @@ test('wrong run identity, malformed snapshots and partial GitHub replies leave t
   const row = unwrap(await h.create());
   const args = ['watch', 'run', row.routineId, '--project', row.projectId,
     '--automation', row.automationId, '--run', 'run_unknown'];
-  assert.match((await h.runCli(args)).stderr, /TARGET_CHANGED|Получатель/);
+  const invalidRun = await h.runCli(args);
+  assert.equal(invalidRun.exitCode, 1);
+  assert.equal(Buffer.byteLength(invalidRun.stdout ?? ''), 0);
+  assert.match(invalidRun.stderr, /TARGET_CHANGED|Получатель/);
+  assert.doesNotMatch(invalidRun.stderr, /Untrusted|private/);
   h.db.prepare('UPDATE assistant_watcher_state SET snapshot_json=?').run('{"broken":true}');
   h.sample(() => assert.fail('invalid snapshot must be rejected before calling GitHub'));
   assert.equal((await h.tick(row, 'run_invalid')).exitCode, 1);

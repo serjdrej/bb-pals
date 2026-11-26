@@ -25,7 +25,11 @@ async function setup(t, options) {
   }
   const receipt = ref => h.db.prepare('SELECT * FROM assistant_push_deliveries WHERE item_id=? AND item_revision=?').get(ref.itemId, ref.revision);
   const send = async reason => { const ref = create(reason); await service.evaluate([ref]); return receipt(ref); };
-  return { ...h, replies, service, create, save, receipt, send };
+  function enqueue(ref) {
+    h.db.prepare('INSERT INTO assistant_watch_push_queue(item_id,item_revision,created_at,updated_at) VALUES (?,?,?,?)')
+      .run(ref.itemId, ref.revision, Date.now(), Date.now());
+  }
+  return { ...h, replies, service, create, save, receipt, send, enqueue };
 }
 
 test('mode and reason matrix, current open revision, archived assistant and lock-screen payload', async t => {
@@ -101,6 +105,47 @@ test('periodic reconciliation closes a delivery still within the grace period at
   assert.equal(h.plugins.callRpc.mock.calls.filter(c => c.arguments[0].method === 'notifications.send').length, 1);
 });
 
+test('startup drains committed watcher items, rechecks revisions and quota, and closes an interrupted claim', async t => {
+  const h = await setup(t);
+  await h.save('urgent_only', { dailyLimit: 1 });
+  const stale = h.create('urgent');
+  h.db.prepare('UPDATE assistant_inbox_items SET revision=revision+1 WHERE id=?').run(stale.itemId);
+  const interrupted = h.create('urgent');
+  h.db.prepare(`INSERT INTO assistant_push_deliveries(item_id,item_revision,assistant_id,reason,state,local_day,created_at,updated_at)
+    VALUES (?,?,?,'urgent','sending','2026-08-01',?,?)`).run(
+      interrupted.itemId, interrupted.revision, assistantId, Date.now(), Date.now());
+  const current = h.create('urgent'), overLimit = h.create('urgent');
+  for (const item of [interrupted, stale, current, overLimit]) h.enqueue(item);
+  h.reload();
+  await flush();
+  assert.equal(h.receipt(interrupted).detail, 'interrupted');
+  assert.equal(h.receipt(stale), undefined);
+  assert.equal(h.receipt(current).state, 'sent');
+  assert.equal(h.receipt(overLimit).detail, 'daily_limit');
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_watch_push_queue').get().n, 0);
+  h.reload();
+  await flush();
+  assert.equal(h.plugins.callRpc.mock.calls.filter(c => c.arguments[0].method === 'notifications.send').length, 1);
+});
+
+test('watcher queue applies current off and quiet-hour settings when recovering a commit', async t => {
+  const fixed = Date.parse('2026-08-01T12:00:00Z');
+  const h = await setup(t, { observerOptions: { now: () => fixed } });
+  const off = h.create('urgent');
+  h.enqueue(off);
+  h.reload();
+  await flush();
+  assert.equal(h.receipt(off), undefined);
+  await h.save('urgent_only', { quietHours: { start: 600, end: 800 } });
+  const quiet = h.create('urgent');
+  h.enqueue(quiet);
+  h.reload();
+  await flush();
+  assert.equal(h.receipt(quiet).detail, 'quiet_hours');
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_watch_push_queue').get().n, 0);
+  assert.ok(!h.plugins.callRpc.mock.calls.some(c => c.arguments[0].method === 'notifications.send'));
+});
+
 test('quiet hours use local wall time across midnight, spring gap and repeated autumn hour', async t => {
   let clock = 0;
   const h = await setup(t, { observerOptions: { now: () => clock } });
@@ -145,7 +190,7 @@ test('empty channels, platform settings and external RPC failures are recorded w
   const h = await setup(t);
   await h.save('blocked_and_urgent');
   const method = 'push-notifications/notifications.send';
-  for (const [error, detail] of [[404,'plugin_missing'],[503,'plugin_disabled'],[500,'error']]) {
+  for (const [error, detail] of [[404,'plugin_missing'],[503,'plugin_disabled'],[500,'interrupted']]) {
     h.replies[method] = () => { throw { status: error }; };
     const row = await h.send('urgent');
     assert.equal(row.state, 'failed');
@@ -190,11 +235,15 @@ test('root upsert and report trigger delivery after commit; resolve/reopen and e
   const h = await setup(t);
   await h.save('blocked_and_urgent');
   const args = { key: 'event', title: 'urgent', evidence: 'private', importance: 'urgent' };
+  h.invalidate.mock.resetCalls();
   const ref = await h.invokeTool('bb_assistants_inbox_upsert', args, h.root);
+  assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('attention')));
   await h.invokeTool('bb_assistants_inbox_upsert', args, h.root);
   await h.rpc('inboxSetState', { itemId: ref.itemId, expectedRevision: 0, action: 'resolve' });
   await h.rpc('inboxSetState', { itemId: ref.itemId, expectedRevision: 1, action: 'reopen' });
+  h.invalidate.mock.resetCalls();
   await h.report({ status: 'blocked', summary: 'secret report body' });
+  assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('attention')));
   await flush();
   const deliveries = (await h.rpc('pushSettingsGet', owner)).recent;
   assert.deepEqual(deliveries.map(r => r.reason).sort(), ['blocked','urgent']);

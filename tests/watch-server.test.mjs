@@ -653,7 +653,7 @@ test('CLI commits all five event kinds, repeats an ACK, rejects a payload confli
   assert.deepEqual({ ...h.receipts()[0] }, {
     batch_id: ack.batchId, payload_hash: payloadHash, assistant_id: id, created_at: ack.createdAt,
   });
-  for (const { arguments: args } of h.invalidate.mock.calls) assert.deepEqual(args, [['inbox', 'inbox-counts']]);
+  for (const { arguments: args } of h.invalidate.mock.calls) assert.deepEqual(args, [['inbox', 'inbox-counts', 'attention']]);
   assert.equal(h.invalidate.mock.callCount(), 2);
   const cards = await h.items();
   assert.equal(cards.length, 5);

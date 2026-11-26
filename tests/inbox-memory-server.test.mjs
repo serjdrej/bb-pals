@@ -189,7 +189,7 @@ for (const method of ['inboxGet','inboxCounts','inboxList','inboxSetState'])
     assert.deepEqual({ ...row }, { status: 'open', snoozed_until: null, revision: 2 });
     const counts = await h.rpc('inboxCounts');
     assert.deepEqual([counts.open, counts.serverNow, counts.nextWakeAt], [1,2000,null]);
-    assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments, [['inbox','inbox-counts']]);
+    assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments, [['inbox','inbox-counts','attention']]);
   });
 
 test('rolling agent quotas, exact repeats and human/watch operations at capacity', async t => {

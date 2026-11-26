@@ -149,7 +149,10 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   const bb = {
     pluginId,
     log: { warn, debug: t.mock.fn(), info: t.mock.fn() },
-    events: { on: (name, callback) => events.set(name, callback) },
+    events: { on(name, callback) {
+      const previous = events.get(name);
+      events.set(name, previous ? event => Promise.all([previous(event), callback(event)]) : callback);
+    } },
     settings: { define: () => ({
       get: async () => ({ threadId: importedId }),
       onChange: callback => { onSettingsChange = callback; },

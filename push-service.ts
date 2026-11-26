@@ -36,6 +36,11 @@ const statusCode = (error: unknown) => (error as { status?: number } | null)?.st
 
 export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
   const queues = new Map<string, Promise<void>>();
+  const pendingWatch = db.prepare(`SELECT item_id AS itemId, item_revision AS revision
+    FROM assistant_watch_push_queue ORDER BY created_at, rowid`);
+  const removeWatch = db.prepare('DELETE FROM assistant_watch_push_queue WHERE item_id=? AND item_revision=?');
+  let draining = Promise.resolve();
+  let disposed = false;
   function profile(id: string) {
     const p = db.prepare('SELECT * FROM assistant_profiles WHERE id=?').get(id) as Profile | undefined;
     if (!p) throw new WatchFault('NOT_FOUND');
@@ -85,6 +90,7 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
       else if (sent(p.id, day) >= p.push_daily_limit) detail = 'daily_limit';
       else if (reason === 'failed' && await platformNotified(item.workThreadId!)) detail = 'platform_notified';
       else {
+        if (disposed) return;
         const current = readInboxItem(db, itemId);
         if (current.revision !== revision || current.status !== 'open' || profile(p.id).push_revision !== p.push_revision) detail = 'changed';
         else {
@@ -96,18 +102,24 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
     } catch (error) {
       state = 'failed';
       const status = dispatching ? statusCode(error) : undefined;
-      detail = status === 503 ? 'plugin_disabled' : status === 404 ? 'plugin_missing' : 'error';
+      detail = status === 503 ? 'plugin_disabled' : status === 404 ? 'plugin_missing'
+        : dispatching && (status === undefined || status >= 500) ? 'interrupted' : 'error';
     }
+    if (disposed) return;
     db.prepare(`UPDATE assistant_push_deliveries SET state=?,detail=?,channels_json=?,updated_at=?
       WHERE item_id=? AND item_revision=? AND state='sending'`).run(state, detail, JSON.stringify(reached), now(), itemId, revision);
     invalidate(p.id);
   }
-  async function evaluate(items: PushItem[]) {
+  async function evaluate(items: PushItem[], onEvaluated?: (item: PushItem) => void) {
     // Serialize each assistant's quota check through the delivery receipt, including concurrent trigger sources.
     await Promise.all(items.map(async item => {
       try {
         const owner = readInboxItem(db, item.itemId).assistantId;
-        const task = (queues.get(owner) ?? Promise.resolve()).then(() => deliver(item))
+        const task = (queues.get(owner) ?? Promise.resolve()).then(async () => {
+          if (disposed) return;
+          await deliver(item);
+          onEvaluated?.(item);
+        })
           .catch(() => bb.log.debug('Не удалось обработать push ' + item.itemId));
         queues.set(owner, task);
         await task;
@@ -115,13 +127,25 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
       } catch { bb.log.debug('Карточка push недоступна'); }
     }));
   }
-  function recoverInterruptedSending(at: number) {
+  function recoverInterruptedSending(at: number, startup = false) {
     const owners = db.prepare(`UPDATE assistant_push_deliveries SET state='failed', detail='interrupted', updated_at=?
-      WHERE state='sending' AND updated_at<? RETURNING assistant_id`).all(at, at - 120000) as { assistant_id: string }[];
+      WHERE state='sending' AND (updated_at<? OR (? AND EXISTS (
+        SELECT 1 FROM assistant_watch_push_queue q
+        WHERE q.item_id=assistant_push_deliveries.item_id AND q.item_revision=assistant_push_deliveries.item_revision
+      ))) RETURNING assistant_id`).all(at, at - 120000, Number(startup)) as { assistant_id: string }[];
     for (const id of new Set(owners.map(row => row.assistant_id))) invalidate(id);
   }
+  function drainWatchQueue() {
+    draining = draining.then(async () => {
+      if (disposed) return;
+      await evaluate(pendingWatch.all() as unknown as PushItem[], item => {
+        if (!disposed) removeWatch.run(item.itemId, item.revision);
+      });
+    }).catch(() => bb.log.warn('Не удалось обработать очередь уведомлений наблюдателя.'));
+    return draining;
+  }
   const testing = new Set<string>();
-  return { evaluate, recoverInterruptedSending,
+  return { evaluate, recoverInterruptedSending, drainWatchQueue, dispose: () => { disposed = true; },
     pushSettingsGet({ assistantId }: RpcInput<'pushSettingsGet'>) {
       const p = profile(assistantId);
       const rows = db.prepare(`SELECT item_id AS itemId,item_revision AS itemRevision,reason,state,detail,channels_json,updated_at AS at

@@ -25,7 +25,7 @@ test('v3 migration preserves the imported bb Watch binding, preferences and draf
   });
   const expected = [
     { id, name: 'bb Watch', instructions: 'pilot', preferences: prefs, avatar, updatedAt: 456,
-      ...initialSop, threadId: id, archived: true },
+      ...initialSop, threadId: id, rootProjectId: 'proj_test', archived: true },
     { id: otherId, name: 'Draft', instructions: '', preferences: prefs, avatar: null, updatedAt: 124,
       ...initialSop, threadId: null, archived: false },
   ];
@@ -479,11 +479,13 @@ test('list imports the configured hidden chat, paginates, and skips children and
   await call('save', { ...profileInput, id: otherId });
   const profiles = new Map((await call('list')).map(row => [row.id, row]));
   assert.equal(profiles.size, 3);
-  assert.deepEqual(profiles.get(assistantId), { ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: 1000, threadId: active.id, archived: false, avatar: null, updatedAt: 1600 });
-  assert.deepEqual(profiles.get(otherId), { ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: 1000, id: otherId, threadId: archived.id, archived: true, avatar: null, updatedAt: 1000 });
+  assert.deepEqual(profiles.get(assistantId), { ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: 1000, threadId: active.id,
+    rootProjectId: active.projectId, archived: false, avatar: null, updatedAt: 1600 });
+  assert.deepEqual(profiles.get(otherId), { ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: 1000, id: otherId,
+    threadId: archived.id, rootProjectId: archived.projectId, archived: true, avatar: null, updatedAt: 1000 });
   assert.deepEqual(profiles.get(imported.id), {
     id: imported.id, name: 'Legacy Watch', instructions: '', preferences: profileInput.preferences,
-    ...initialSop, threadId: imported.id, archived: true, avatar: null, updatedAt: 200,
+    ...initialSop, threadId: imported.id, rootProjectId: imported.projectId, archived: true, avatar: null, updatedAt: 200,
   });
   assert.deepEqual(threads.list.mock.calls.map(call => call.arguments[0]).filter(args => args.originPluginId && !args.archived)
     .map(({ limit, offset, includeHidden }) => ({ limit, offset, includeHidden })), [
@@ -495,7 +497,7 @@ test('list imports the configured hidden chat, paginates, and skips children and
     importThread(id);
     assert.equal((await call('list')).some(row => row.id === id), false);
   }
-  assert.equal(invalidate.mock.callCount(), 4);
+  assert.equal(invalidate.mock.callCount(), 5);
 });
 
 test('configuring an owned chat retains its single metadata-linked profile', async t => {

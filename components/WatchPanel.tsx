@@ -21,16 +21,16 @@ const problemLabels = {
   incompatible: 'Несовместимая версия Automations',
 };
 
-function AutomationLink({ target }: { target: WatchTarget }) {
+export function AutomationLink({ target }: { target: WatchTarget }) {
   return <a className="assistants-watch-link" href={automationUrl(target)}>Открыть в Automations</a>;
 }
 
 type ReadyWatch = Extract<WatchView, { state: 'ready' }>;
-type DryState = { revision: number } & (
-  { state: 'running'; jobId: string; pollError?: boolean }
-  | { state: 'done'; report: DryReport }
-  | { state: 'failed'; message: string }
-);
+type DryDisplay =
+  | { state: 'running'; pollError?: boolean }
+  | { state: 'done'; report: Omit<DryReport, 'alerts'> & { alerts: (DryReport['alerts'][number] & { importance?: 'normal' | 'urgent' })[] } }
+  | { state: 'failed'; message: string };
+type DryState = { revision: number } & DryDisplay & ({ state: 'running'; jobId: string } | { state: 'done' | 'failed' });
 
 function RunStatus({ run }: { run: RunView }) {
   return <span className="assistants-watch-outcome" data-tone={run.outcome}>
@@ -47,27 +47,31 @@ function RunHistory({ view, timezone }: { view: ReadyWatch; timezone: string }) 
       <h3>Последние прогоны</h3>
       {view.historyState === 'unavailable' && <p className="assistants-hint" role="status">История прогонов недоступна.</p>}
       {view.runs.length === 0 ? (view.historyState === 'ready' && <p className="assistants-hint">История пока пуста.</p>) : (
-        <div className="assistants-watch-table">
-          <table aria-label="Последние прогоны">
-            <thead><tr><th scope="col">Время</th><th scope="col">Запуск</th><th scope="col">Исход</th><th scope="col">Длительность</th></tr></thead>
-            <tbody>{view.runs.slice(0, 10).map(run => (
-              <tr key={run.id}>
-                <td>{watchTime(run.finishedAt ?? run.startedAt, timezone)}</td>
-                <td>{run.trigger === 'manual' ? 'Вручную' : 'По расписанию'}</td>
-                <td>{(run.outcome === 'error' || run.outcome === 'skipped') && run.summary ? (
-                  <details><summary aria-label={`${runOutcome(run)} · показать причину`}><RunStatus run={run} /></summary><p>{run.summary}</p></details>
-                ) : <RunStatus run={run} />}</td>
-                <td>{runDuration(run)}</td>
-              </tr>
-            ))}</tbody>
-          </table>
-        </div>
+        <RunTable runs={view.runs.slice(0, 10)} timezone={timezone} />
       )}
     </section>
   );
 }
 
-function DryRunReport({ dry, timezone, id }: { dry?: DryState; timezone: string; id: string }) {
+export function RunTable({ runs, timezone }: { runs: RunView[]; timezone: string }) {
+  return <div className="assistants-watch-table">
+    <table aria-label="Последние прогоны">
+      <thead><tr><th scope="col">Время</th><th scope="col">Запуск</th><th scope="col">Исход</th><th scope="col">Длительность</th></tr></thead>
+      <tbody>{runs.map(run => (
+        <tr key={run.id}>
+          <td>{watchTime(run.finishedAt ?? run.startedAt, timezone)}</td>
+          <td>{run.trigger === 'manual' ? 'Вручную' : 'По расписанию'}</td>
+          <td>{(run.outcome === 'error' || run.outcome === 'skipped') && run.summary ? (
+            <details><summary aria-label={`${runOutcome(run)} · показать причину`}><RunStatus run={run} /></summary><p>{run.summary}</p></details>
+          ) : <RunStatus run={run} />}</td>
+          <td>{runDuration(run)}</td>
+        </tr>
+      ))}</tbody>
+    </table>
+  </div>;
+}
+
+export function DryRunReport({ dry, timezone, id }: { dry?: DryDisplay; timezone: string; id: string }) {
   if (!dry) return null;
   return (
     <section id={id} className="assistants-watch-section assistants-dry-report" aria-label="Отчёт тестового прогона" tabIndex={-1}>
@@ -84,6 +88,7 @@ function DryRunReport({ dry, timezone, id }: { dry?: DryState; timezone: string;
           {dry.report.alerts.length > 0 && <ul>{dry.report.alerts.map((alert, index) => (
             <li key={`${alert.kind}:${alert.url}:${index}`}>
               <a className="assistants-watch-link" href={alert.url} target="_blank" rel="noreferrer">{alert.text}</a>
+              {alert.importance === 'urgent' && ' · Срочно'}
             </li>
           ))}</ul>}
         </>
@@ -92,7 +97,7 @@ function DryRunReport({ dry, timezone, id }: { dry?: DryState; timezone: string;
   );
 }
 
-export function WatchPanel({ id, onBadgeChange }: { id: string; onBadgeChange(): void }) {
+export function WatchPanel({ id, onBadgeChange, embedded = false }: { id: string; onBadgeChange(): void; embedded?: boolean }) {
   const rpc = useRpc<typeof assistantsRpc>();
   const dryReportId = useId();
   const [view, setView] = useState<WatchView>();
@@ -249,7 +254,7 @@ export function WatchPanel({ id, onBadgeChange }: { id: string; onBadgeChange():
   const unbind = <button type="button" className="assistants-button" disabled={mutating} onClick={() => bind(null)}>Отвязать</button>;
 
   return (
-    <div className="assistants-main-scroll">
+    <div className={embedded ? undefined : 'assistants-main-scroll'}>
       <div className="assistants-watch" aria-busy={!view && !readError || undefined}>
         {readError && <div className="assistants-actions">
           <p className="assistants-error" role="alert">{readError}</p>

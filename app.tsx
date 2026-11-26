@@ -10,10 +10,10 @@ import { InboxFilter, InboxItemScreen, InboxPanel } from './components/InboxPane
 import { MemoryPanel } from './components/MemoryPanel.tsx';
 import { PanelIcon, PanelTooltip, StatusGlyph } from './components/PanelUi.tsx';
 import { ProfileEditor } from './components/ProfileEditor.tsx';
-import { WatchPanel } from './components/WatchPanel.tsx';
+import { RoutinesPanel } from './components/RoutinesPanel.tsx';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
 import { assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
-import { assistantRoute, groupProfiles, inboxBadge, inboxPath, profileStatus, resolveProfile, type WatchBadge } from './ui-logic.ts';
+import { assistantRoute, attentionBadge, groupProfiles, inboxBadge, inboxPath, profileStatus, resolveProfile, type WatchBadge } from './ui-logic.ts';
 import { useInboxWakeup, useVisiblePolling } from './use-visible-polling.ts';
 import './panel.css';
 
@@ -25,7 +25,7 @@ function subscribeToMobile(callback: () => void) {
   return () => media.removeEventListener('change', callback);
 }
 
-const profileSections = [['chat', 'Чат'], ['watch', 'Наблюдение'], ['memory', 'Память']] as const;
+const profileSections = [['chat', 'Чат'], ['routines', 'Рутины'], ['memory', 'Память']] as const;
 type ProfileSection = (typeof profileSections)[number][0];
 
 function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, section, onSection, onWork, children }: {
@@ -115,10 +115,21 @@ function useInboxCounts() {
   return { data, fresh, error: !!result.error || result.data?.ok === false, refetch: result.refetch };
 }
 
+function useAttentionSummary() {
+  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'attentionSummary', input: {} });
+  const fresh = query.data?.ok ? query.data.data : undefined;
+  const confirmed = useRef(fresh);
+  useLayoutEffect(() => {
+    if (fresh) confirmed.current = fresh;
+  }, [fresh]);
+  // The SDK also invalidates subscribed reads on BB realtime reconnect.
+  useInboxWakeup(query.refetch, fresh, true, 60_000);
+  return { data: fresh ?? confirmed.current, stale: !!query.error || query.data?.ok === false };
+}
+
 function useAssistantsBadge() {
-  const { data, fresh, error, refetch } = useInboxCounts();
-  useInboxWakeup(refetch, fresh);
-  return inboxBadge(data, error);
+  const { data, stale } = useAttentionSummary();
+  return attentionBadge(data, stale);
 }
 
 function ItemWork({ itemId }: { itemId: string }) {
@@ -178,6 +189,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const rpc = useRpc<typeof assistantsRpc>();
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
   const inboxCounts = useInboxCounts();
+  const attention = useAttentionSummary();
   const live = experimental_useSidebarThreads();
   const mobile = useSyncExternalStore(subscribeToMobile, getMobile, () => false);
   const [now, setNow] = useState(Date.now);
@@ -390,8 +402,8 @@ function Assistants({ subPath }: PluginNavPanelProps) {
           open('', 'row:' + id);
           setArchiveNotice(notice ?? '');
         }}
-        onWatch={() => {
-          if (selectedId) open(selectedId + '/watch', 'heading');
+        onRoutines={() => {
+          if (selectedId) open(selectedId + '/routines', 'heading');
         }}
         onDiscarded={async id => {
           const index = ordered.findIndex(profile => profile.id === id);
@@ -429,7 +441,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     </>;
   } else if (selected) {
     const profile = selected;
-    const section = view === 'watch' || view === 'memory' ? view : 'chat';
+    const section = view === 'routines' || view === 'memory' ? view : 'chat';
     body = view === 'work' ? <>
       <PanelHeader title="Рабочий тред" profile={selected} alwaysBack
         onBack={() => backFromWork(profile.id, profile.id, 'header-actions')} />
@@ -442,7 +454,8 @@ function Assistants({ subPath }: PluginNavPanelProps) {
           workOpener.current = { id: profile.id, path: section === 'chat' ? profile.id : profile.id + '/' + section, focus: 'header-actions' };
           open(profile.id + '/work', 'heading');
         }} />
-      {view === 'watch' ? <WatchPanel key={selected.id} id={selected.id} onBadgeChange={refreshBadges} /> :
+      {view === 'routines' ? <RoutinesPanel key={profile.id} profile={profile} onBadgeChange={refreshBadges}
+        onOpenRoot={() => open(profile.id, 'heading')} /> :
         view === 'memory' ? <MemoryPanel key={selected.id} assistantId={selected.id} /> : selected.threadId ? (
         <ThreadChat key={selected.threadId} threadId={selected.threadId} variant="full" className="min-h-0 flex-1" />
       ) : (
@@ -470,7 +483,8 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         onEdit={id => editProfile(id, 'edit:' + id)} onNew={openNew} onRetry={retry}
         loading={loading} fetching={list.isFetching}
         empty={!!list.data && profiles.length === 0} error={!!list.error}
-        inbox={inboxCounts.data} inboxSelected={route.kind === 'inbox' && !route.id}
+        inbox={inboxCounts.data} attention={attention.data} attentionStale={attention.stale}
+        inboxSelected={route.kind === 'inbox' && !route.id}
         assistantInboxId={route.kind === 'inbox' ? selectedId : undefined} onInbox={openInbox} />
       <main className="assistants-main" aria-label="Рабочая область">{mobile && rootRoute ? null : body}</main>
       <PanelTooltip root={root} />

@@ -8,7 +8,7 @@ import {
   type AutomationDetail, type AutomationExecution, type AutomationUpdate, type automationsAdapter,
   failure, recipient, validateFutureTrigger, WatchFault,
 } from './automations-adapter.ts';
-import { writeInboxItem } from './inbox-service.ts';
+import { inboxTags, writeInboxItem } from './inbox-service.ts';
 import { routineId, routineSpec, watchTarget,
   type RoutineSpec, type RoutineView, type RpcData, type RpcFailure, type RpcInput, type WatchTarget } from './rpc.ts';
 import { collect, compare, parseConfig, parseSnapshot, snapshotReleases } from './watcher-engine.ts';
@@ -88,8 +88,8 @@ function expose<T>(value: T) {
 }
 
 export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, adapter: Adapter, invalidate: Invalidate, {
-  github = runWatchGh, now = Date.now, legacyBusy = (_id: string) => false,
-}: { github?: typeof runWatchGh; now?: () => number; legacyBusy?: (id: string) => boolean } = {}) {
+  github = runWatchGh, now = Date.now, legacyBusy = (_id: string) => false, onWatcherCommit,
+}: { github?: typeof runWatchGh; now?: () => number; legacyBusy?: (id: string) => boolean; onWatcherCommit?: () => void } = {}) {
   const active = new Set<string>();
   const dry = new Map<string, DryJob>();
   const readOp = db.prepare('SELECT * FROM assistant_routine_ops WHERE request_id=?');
@@ -188,6 +188,9 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const lastFailure = row.state === 'failed' ? db.prepare(`SELECT result_json FROM assistant_routine_ops WHERE routine_id=?
       AND state='done' AND action IN ('create','attach') ORDER BY updated_at DESC,rowid DESC LIMIT 1`)
       .get(row.id) as { result_json: string } | undefined : undefined;
+    const target = pair(row);
+    const legacyWatch = row.kind === 'legacy' && target &&
+      (oldOwner.get(target.projectId, target.automationId) as { id: string } | undefined)?.id === row.assistant_id;
     return {
       assistantId: row.assistant_id, routineId: row.id, kind: row.kind, state: row.state, revision: row.revision,
       projectId: row.project_id || null, automationId: row.automation_id, spec,
@@ -197,6 +200,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         : spec?.trigger.triggerType === 'once' && spec.trigger.runAt <= now() && !a ? 'INVALID_AUTOMATION'
         : row.state === 'failed' ? (lastFailure && (JSON.parse(lastFailure.result_json) as RpcFailure).code) || 'UNBOUND' : null),
       actions, pendingRequestId: op?.request_id ?? null,
+      ...(legacyWatch ? { legacyWatch: true as const } : {}),
     };
   }
 
@@ -386,11 +390,23 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   }
 
   async function create(op: Operation, row: StoredRoutine, intent: Extract<Intent, { action: 'create' }>) {
-    const spec = intent.spec;
+    let spec = intent.spec;
     const marker = '[bb-assistants ' + op.request_id + ']';
     const name = spec.name === marker ? marker + ' (paused)' : marker;
     let target = pair(row);
     if (!intent.issued) {
+      if (spec.kind === 'ritual' && (row.state === 'waiting_root' || row.state === 'draft')) {
+        const thread = await root(row.assistant_id);
+        if (thread && thread.projectId !== row.project_id) {
+          spec = intent.spec = { ...spec, projectId: thread.projectId };
+          tx(() => {
+            saveIntent(op, intent);
+            db.prepare('UPDATE assistant_routines SET project_id=?,desired_config_json=? WHERE id=?')
+              .run(spec.projectId, JSON.stringify(spec), row.id);
+          });
+          row = { ...row, project_id: spec.projectId };
+        }
+      }
       await accessibleProject(row.project_id);
       validateFutureTrigger(spec.trigger, now());
       const execution: AutomationExecution | null = spec.kind === 'watcher'
@@ -634,7 +650,10 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const row = readRoutine(db, id);
     if (!row || row.kind !== 'watcher' || !samePair(pair(row), target)) throw new WatchFault('TARGET_CHANGED');
     const existing = replay();
-    if (existing) return existing;
+    if (existing) {
+      onWatcherCommit?.();
+      return existing;
+    }
     const spec = specOf(row);
     const snapshot = watcherState(id);
     const pending = unfinished(id);
@@ -684,7 +703,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         .run(requestId, id, inputHash, JSON.stringify(target), JSON.stringify(expose(result)), now(), now());
       return { result, inboxChanged: count > 0 };
     });
-    if (committed.inboxChanged) invalidate(['inbox', 'inbox-counts']);
+    onWatcherCommit?.();
+    if (committed.inboxChanged) invalidate(inboxTags);
     notify(row.assistant_id);
     return committed.result;
   }
@@ -698,17 +718,32 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     }
   }
 
-  async function pauseForArchive(assistantId: string) {
-    const rows = db.prepare(`SELECT * FROM assistant_routines WHERE assistant_id=? AND kind<>'legacy'
+  function managed(assistantId: string) {
+    return db.prepare(`SELECT * FROM assistant_routines WHERE assistant_id=? AND kind<>'legacy'
       AND state NOT IN ('draft','detached','deleted')`).all(assistantId) as StoredRoutine[];
+  }
+
+  async function archivePreview(assistantId: string) {
+    return Promise.all(managed(assistantId).map(async row => {
+      const current = await refreshView(row);
+      const state = current.health || current.pendingRequestId ? 'error'
+        : !current.automation ? 'unbound' : current.automation.enabled ? 'enabled' : 'paused';
+      return { routineId: row.id, name: current.automation?.name ?? current.spec?.name ?? row.id, state } as const;
+    }));
+  }
+
+  async function pauseForArchive(assistantId: string) {
     const failures: { routineId: string; code: RpcFailure['code'] }[] = [];
-    for (const row of rows) {
-      if (unfinished(row.id)) {
-        failures.push({ routineId: row.id, code: 'BUSY' });
+    for (const row of managed(assistantId)) {
+      const op = unfinished(row.id);
+      if (op || row.state === 'uncertain') {
+        failures.push({ routineId: row.id, code: row.state === 'uncertain' || op?.state === 'uncertain' ? 'ROUTINE_UNCERTAIN' : 'BUSY' });
         continue;
       }
-      if (!specOf(row)?.enabled) continue;
       try {
+        const current = await refreshView(row);
+        if (current.health && row.automation_id) throw new WatchFault(current.health);
+        if (!current.spec?.enabled && !current.automation?.enabled) continue;
         const input = { assistantId, routineId: row.id, requestId: randomUUID(), expectedRevision: row.revision, enabled: false };
         await mutate(input, { action: 'enable', enabled: false }, input, true);
       } catch (error) {
@@ -716,6 +751,16 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       }
     }
     return failures;
+  }
+
+  function removeForProfileDeletion(assistantId: string) {
+    const p = readProfile.get(assistantId) as ReturnType<typeof profile> | undefined;
+    if (p?.watch_automation_id || db.prepare(`SELECT 1 FROM assistant_routines r
+      WHERE r.assistant_id=? AND (r.automation_id IS NOT NULL OR r.state IN ('pending','uncertain') OR EXISTS (
+        SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state<>'done'
+      )) LIMIT 1`).get(assistantId))
+      throw new WatchFault('CONFLICT', 'Сначала разберите привязки рутин помощника.');
+    db.prepare('DELETE FROM assistant_routines WHERE assistant_id=?').run(assistantId);
   }
 
   function cloneDrafts(from: string, to: string) {
@@ -753,7 +798,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     dryStart, dryGet,
     detach: (input: RpcInput<'routineDetach'>) => mutate(input, { action: 'detach' }),
     delete: (input: RpcInput<'routineDelete'>) => mutate(input, { action: 'delete' }),
-    retry, resumeWaiting, executeWatcherTick, pauseForArchive, cloneDrafts,
+    retry, resumeWaiting, executeWatcherTick, archivePreview, pauseForArchive, cloneDrafts, removeForProfileDeletion,
     hasPending: (id: string) => !!unfinished(id),
     dispose() {
       for (const job of dry.values()) job.controller.abort();

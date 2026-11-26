@@ -1,6 +1,7 @@
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import type { Database, Transaction } from './assistant-storage.ts';
+import { inboxTags } from './inbox-service.ts';
 import type { pushService } from './push-service.ts';
 import { writeWorkResult, type WorkLaunch, type Outcome, type ObserveState } from './work-results.ts';
 
@@ -97,7 +98,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
       if (phase !== 'failure') failures.delete(id);
       if (state === 'gone') observed.delete(id);
       const itemId = saved.item?.id ?? row.result_item_id;
-      if (itemId) bb.rpc.experimental_invalidate(saved.item ? ['inbox','inbox-counts','work:' + itemId] : ['work:' + itemId]);
+      if (itemId) bb.rpc.experimental_invalidate(saved.item ? [...inboxTags, 'work:' + itemId] : ['work:' + itemId]);
       if (saved.item) {
         if (card?.outcome !== 'needs_input') void refresh(row.request_id);
         void push.evaluate([{ itemId: saved.item.id, revision: saved.item.revision }]);
