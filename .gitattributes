@@ -1,3 +1,4 @@
 automation/bb-watch.mjs text eol=lf
 tests/data/bb-watch-v0.4.txt text eol=lf
 tests/data/bb-watch-v0.5.0.txt text eol=lf
+storage-migrations.ts text eol=lf

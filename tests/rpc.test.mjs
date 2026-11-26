@@ -128,7 +128,7 @@ const archivePreview = { threadId: id, archived: false, visibleDependentCount: n
 const archiveInput = { id, expectedThreadId: id, archived: true, confirmCascade: true };
 const archiveResult = { id, archived: true, affectedThreadIds: [id, 'thr_child'] };
 const owner = { assistantId };
-const item = { ...owner, id: 'item', source: 'watch', kind: 'event', dedupeKey: 'pr/42', title: 'Review', evidence: 'Changes requested',
+const item = { ...owner, id: 'item', source: 'watch', kind: 'event', workOutcome: null, dedupeKey: 'pr/42', title: 'Review', evidence: 'Changes requested',
   recommendation: null, sourceRef: { kind: 'github', repo: 'get-bb/bb', url: 'https://github.com/get-bb/bb/pull/42' },
   importance: 'urgent', status: 'open', snoozedUntil: null, workThreadId: null, revision: 0, createdAt: 1, updatedAt: 1, lastSeenAt: 1 };
 const wake = { serverNow: 1, nextWakeAt: null };
@@ -152,8 +152,35 @@ test('v4 reads expose the same tags invalidated by writers', () => {
   assert.deepEqual(assistantsRpc.inboxCounts.tags({}), ['inbox-counts']);
   assert.deepEqual(assistantsRpc.memoryList.tags(owner), ['memory', assistantId]);
 });
+const resultItem = { ...item, source: 'work', kind: 'work_result', workThreadId: id, workOutcome: 'done' };
+const workResult = {
+  item: resultItem, launch: { requestId: uuid, threadId: id, observeState: 'reported', lastSignal: 'report',
+    signalAt: 1, settledAt: null, reportCount: 1, failureText: null },
+  report: { id: 'report', seq: 1, status: 'done', summary: 'Ready', artifacts: [
+    { kind: 'url', url: 'https://example.com/build', label: 'Build' },
+    { kind: 'pull_request', url: 'https://github.com/get-bb/bb/pull/42' },
+    { kind: 'commit', sha: 'abcdef0' }, { kind: 'file', path: 'src/index.ts' },
+  ], followups: ['Review'], memoryCandidates: [{ index: 0, key: 'lang', title: 'Language', body: 'Russian',
+    accepted: { blockId: 'block', at: 2 } }], createdAt: 1 },
+  lastOutput: null, pr: { outcome: 'available', pullRequest: { number: 42, title: 'Change', state: 'open',
+    url: 'https://github.com/get-bb/bb/pull/42', headRefName: 'work', checks: 'passing', review: 'approved', attention: 'none' } },
+  prCheckedAt: 2,
+};
+const pushSettings = { mode: 'urgent_only', quietHours: { start: 1320, end: 420 }, timezone: 'Europe/Moscow', dailyLimit: 5 };
+const pushRead = { ...pushSettings, revision: 2, sentToday: 1, recent: [{ itemId: item.id, itemRevision: 3,
+  reason: 'urgent', state: 'sent', detail: null, channels: ['mobile'], at: 1 }] };
+const pushSave = { ...owner, ...pushSettings, expectedRevision: 2 };
+const status = { plugin: 'ready', channels: { mobile: { enabled: true, devices: 0 }, web: { enabled: true }, desktop: { enabled: true } },
+  reach: 'open_clients_only', hints: ['register_mobile'] };
 const newMethods = [
   ...v4Methods,
+  ['workResultGet', { itemId: item.id }, workResult],
+  ['workMemoryAccept', { itemId: item.id, expectedItemRevision: 0, reportId: 'report', candidateIndex: 4 },
+    { blockId: 'block', alreadyAccepted: false }],
+  ['pushSettingsGet', owner, pushRead],
+  ['pushSettingsSave', pushSave, { revision: 3 }],
+  ['pushStatus', {}, status],
+  ['pushTest', owner, { channels: [] }],
   ['watchGet', { id }, ready],
   ['watchCandidates', { id, projectId: target.projectId }, { items: [candidate], partial: false }],
   ['watchSetBinding', { ...bound, target }, { target, revision: 1 }],
@@ -189,6 +216,39 @@ for (const [name, input, data] of newMethods) {
     assert.equal(method.output.safeParse({ ...unavailable, ok: 'false' }).success, false);
   });
 }
+
+test('work and push reads expose invalidation tags and validate nested values', () => {
+  assert.deepEqual(assistantsRpc.workResultGet.tags({ itemId: 'card' }), ['inbox','work:card']);
+  assert.deepEqual(assistantsRpc.pushSettingsGet.tags(owner), ['push', assistantId]);
+  assert.deepEqual(assistantsRpc.pushStatus.tags({}), ['push-status']);
+  const valid = (method, data) => assistantsRpc[method].output.safeParse({ ok: true, data }).success;
+  for (const outcome of ['done','blocked','needs_decision','needs_input','failed','settled'])
+    assert.ok(valid('inboxGet', { ...resultItem, workOutcome: outcome }));
+  for (const patch of [{ workOutcome: null }, { workOutcome: 'unknown' }, { kind: 'event' }, { source: 'watch' }, { workThreadId: null }])
+    assert.equal(valid('inboxGet', { ...resultItem, ...patch }), false);
+  assert.equal(valid('inboxGet', { ...item, workOutcome: 'done' }), false);
+  const linked = { state: 'linked', threadId: id, availability: 'active' };
+  for (const resultItemId of [undefined, null, item.id]) assert.ok(valid('workGet', { ...linked, resultItemId }));
+  assert.equal(valid('workGet', { ...linked, resultItemId: 123 }), false);
+  for (const pr of [null, { outcome: 'absent' }]) assert.ok(valid('workResultGet', { ...workResult, pr, report: null }));
+  const report = workResult.report;
+  for (const patch of [{ launch: { ...workResult.launch, observeState: 'unknown' } }, { lastOutput: 'x'.repeat(1201) },
+    { pr: { outcome: 'unavailable' } }, { report: { ...report, seq: 0 } }, { report: { ...report, artifacts: Array(11).fill(report.artifacts[0]) } },
+    { report: { ...report, artifacts: [{ kind: 'url', label: 'x', url: 'http://example.com/' }] } },
+    { report: { ...report, memoryCandidates: [{ ...report.memoryCandidates[0], index: 5 }] } }])
+    assert.equal(valid('workResultGet', { ...workResult, ...patch }), false);
+  assert.equal(assistantsRpc.workMemoryAccept.input.safeParse({ itemId: 'i', expectedItemRevision: 1, reportId: 'r', candidateIndex: 5 }).success, false);
+  for (const patch of [{ timezone: 'Invalid/Nowhere' }, { timezone: '+01:00' }, { quietHours: { start: 7, end: 7 } },
+    { quietHours: { start: -1, end: 1440 } }, { dailyLimit: 51 }, { mode: 'always' }])
+    assert.equal(assistantsRpc.pushSettingsSave.input.safeParse({ ...pushSave, ...patch }).success, false);
+  assert.ok(assistantsRpc.pushSettingsSave.input.safeParse({ ...pushSave, quietHours: null, timezone: 'UTC' }).success);
+  assert.equal(valid('pushSettingsGet', { ...pushRead, recent: Array(11).fill(pushRead.recent[0]) }), false);
+  assert.equal(valid('pushSettingsGet', { ...pushRead, recent: [{ ...pushRead.recent[0], state: 'pending' }] }), false);
+  assert.ok(valid('pushStatus', { ...status, channels: { ...status.channels, mobile: { enabled: false, devices: null } } }));
+  assert.equal(valid('pushStatus', { ...status, hints: ['unknown'] }), false);
+  assert.equal(valid('pushStatus', { ...status, channels: { ...status.channels, mobile: { enabled: true, devices: -1 } } }), false);
+  assert.equal(valid('pushTest', { channels: ['sms'] }), false);
+});
 
 test('v4 contracts enforce limits, conditional fields, safe source links and strict composer ownership', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });

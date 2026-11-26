@@ -8,6 +8,7 @@ import { classifyThreadRole } from './thread-roles.ts';
 
 type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>;
 type Launch = {
+  result_item_id: string | null;
   request_id: string; assistant_id: string; inbox_item_id: string | null; kind: 'work-thread' | 'launched-thread';
   project_id: string; request_hash: string; state: 'reserved' | 'submitting' | 'linked' | 'failed'; thread_id: string | null;
 };
@@ -48,7 +49,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
       if (current?.thread_id === threadId) return;
       if (current?.state !== 'submitting') throw new WatchFault('CONFLICT');
       const now = Date.now();
-      db.prepare(`UPDATE assistant_work_launches SET state='linked', thread_id=?, updated_at=? WHERE request_id=?`)
+      db.prepare(`UPDATE assistant_work_launches SET state='linked', observe_state='linked', thread_id=?, updated_at=? WHERE request_id=?`)
         .run(threadId, now, launch.request_id);
       if (launch.inbox_item_id) {
         const updated = db.prepare(`UPDATE assistant_inbox_items SET work_thread_id=?, updated_at=?, revision=revision+1,
@@ -100,8 +101,8 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
     const previous = (item && byItem(item.id)) ?? exact;
     return { item, previous, threadId: item?.workThreadId ?? previous?.thread_id };
   }
-  async function linkedState(threadId: string) {
-    const base = { state: 'linked' as const, threadId };
+  async function linkedState(threadId: string, resultItemId: string | null) {
+    const base = { state: 'linked' as const, threadId, resultItemId };
     try {
       const thread = await bb.sdk.threads.get({ threadId });
       const availability = thread.deletedAt != null ? 'deleted' : thread.archivedAt != null ? 'archived' : 'active';
@@ -170,16 +171,19 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
     },
     async get(input: RpcInput<'workGet'>) {
       const item = 'itemId' in input ? readInboxItem(db, input.itemId) : undefined;
-      const launch = 'requestId' in input ? byRequest(input.requestId) : byItem(input.itemId);
+      const launch = 'requestId' in input ? byRequest(input.requestId)
+        : item?.kind === 'work_result'
+          ? db.prepare('SELECT * FROM assistant_work_launches WHERE result_item_id=?').get(input.itemId) as Launch | undefined
+          : byItem(input.itemId);
       const id = launch?.thread_id ?? item?.workThreadId;
-      if (id) return linkedState(id);
+      if (id) return linkedState(id, launch?.result_item_id ?? null);
       if (!launch || launch.state === 'reserved') return { state: 'ready' as const };
       if (launch.state === 'failed') return { state: 'failed' as const };
       if (running.has(launch.request_id)) return { state: 'submitting' as const };
       let found;
       try { found = await reconcile(launch); }
       catch { throw new WatchFault('UNAVAILABLE', 'Не удалось сверить журнал с тредами BB.'); }
-      if (found) return linkedState(found);
+      if (found) return linkedState(found, launch.result_item_id ?? null);
       return { state: 'uncertain' as const };
     },
   };

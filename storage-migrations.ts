@@ -1,0 +1,156 @@
+export const storageMigrations = [
+    `CREATE TABLE assistant_profiles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      instructions TEXT NOT NULL,
+      preferences_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )`,
+    `ALTER TABLE assistant_profiles ADD COLUMN avatar_json TEXT;
+     ALTER TABLE assistant_profiles ADD COLUMN updated_at INTEGER;`,
+    `ALTER TABLE assistant_profiles ADD COLUMN watch_project_id TEXT;
+ALTER TABLE assistant_profiles ADD COLUMN watch_automation_id TEXT;
+ALTER TABLE assistant_profiles ADD COLUMN watch_revision INTEGER NOT NULL DEFAULT 0;
+
+CREATE UNIQUE INDEX assistant_profiles_watch_target
+  ON assistant_profiles(watch_project_id, watch_automation_id)
+  WHERE watch_project_id IS NOT NULL AND watch_automation_id IS NOT NULL;`,
+    `ALTER TABLE assistant_profiles ADD COLUMN instructions_revision INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE assistant_profiles ADD COLUMN instructions_updated_at INTEGER;
+     ALTER TABLE assistant_profiles ADD COLUMN root_thread_id TEXT;
+     ALTER TABLE assistant_profiles ADD COLUMN root_start_nonce TEXT;
+     CREATE UNIQUE INDEX assistant_profiles_root ON assistant_profiles(root_thread_id) WHERE root_thread_id IS NOT NULL;
+
+     CREATE TABLE assistant_inbox_items (
+       id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+       source TEXT NOT NULL CHECK(source IN ('watch','assistant')),
+       kind TEXT NOT NULL CHECK(kind IN ('event','launch_proposal')),
+       dedupe_key TEXT NOT NULL, title TEXT NOT NULL, evidence TEXT NOT NULL, source_ref_json TEXT NOT NULL,
+       recommendation TEXT, importance TEXT NOT NULL CHECK(importance IN ('normal','urgent')),
+       status TEXT NOT NULL CHECK(status IN ('open','snoozed','resolved')), snoozed_until INTEGER, work_thread_id TEXT,
+       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
+       revision INTEGER NOT NULL CHECK(revision >= 0),
+       UNIQUE(assistant_id,source,dedupe_key), CHECK((status='snoozed')=(snoozed_until IS NOT NULL))
+     );
+     CREATE INDEX inbox_global ON assistant_inbox_items(status,importance,updated_at,id);
+     CREATE INDEX inbox_profile ON assistant_inbox_items(assistant_id,status,importance,updated_at,id);
+     CREATE INDEX inbox_wake ON assistant_inbox_items(snoozed_until) WHERE status='snoozed';
+     CREATE UNIQUE INDEX inbox_thread ON assistant_inbox_items(work_thread_id) WHERE work_thread_id IS NOT NULL;
+
+     CREATE TABLE assistant_memory_blocks (
+       id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+       key TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('user','assistant')),
+       pinned INTEGER NOT NULL CHECK(pinned IN (0,1)), active INTEGER NOT NULL CHECK(active IN (0,1)),
+       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL CHECK(revision >= 0),
+       UNIQUE(assistant_id,key)
+     );
+     CREATE INDEX memory_profile ON assistant_memory_blocks(assistant_id,active,pinned,updated_at,id);
+
+     CREATE TABLE assistant_work_launches (
+       request_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+       inbox_item_id TEXT REFERENCES assistant_inbox_items(id) ON DELETE CASCADE,
+       kind TEXT NOT NULL CHECK(kind IN ('work-thread','launched-thread')), project_id TEXT NOT NULL,
+       request_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','submitting','linked','failed')),
+       thread_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+     );
+     CREATE UNIQUE INDEX launch_item ON assistant_work_launches(inbox_item_id)
+       WHERE inbox_item_id IS NOT NULL AND state IN ('reserved','submitting','linked');
+     CREATE UNIQUE INDEX launch_thread ON assistant_work_launches(thread_id) WHERE thread_id IS NOT NULL;
+
+     CREATE TABLE assistant_watch_receipts (
+       batch_id TEXT PRIMARY KEY, payload_hash TEXT NOT NULL,
+       assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE, created_at INTEGER NOT NULL
+     );`,
+    `CREATE TABLE _m5_launches AS SELECT * FROM assistant_work_launches;
+CREATE TABLE _m5_inbox AS SELECT * FROM assistant_inbox_items;
+DROP TABLE assistant_work_launches;
+DROP TABLE assistant_inbox_items;
+
+CREATE TABLE assistant_inbox_items (
+  id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+  source TEXT NOT NULL CHECK(source IN ('watch','assistant','work')),
+  kind TEXT NOT NULL CHECK(kind IN ('event','launch_proposal','work_result')),
+  dedupe_key TEXT NOT NULL, title TEXT NOT NULL, evidence TEXT NOT NULL, source_ref_json TEXT NOT NULL,
+  recommendation TEXT, importance TEXT NOT NULL CHECK(importance IN ('normal','urgent')),
+  status TEXT NOT NULL CHECK(status IN ('open','snoozed','resolved')), snoozed_until INTEGER, work_thread_id TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
+  revision INTEGER NOT NULL CHECK(revision >= 0),
+  work_outcome TEXT CHECK(work_outcome IN ('done','blocked','needs_decision','needs_input','failed','settled')),
+  UNIQUE(assistant_id,source,dedupe_key), CHECK((status='snoozed')=(snoozed_until IS NOT NULL)),
+  CHECK((kind='work_result')=(source='work')), CHECK((kind='work_result')=(work_outcome IS NOT NULL)),
+  CHECK(kind<>'work_result' OR work_thread_id IS NOT NULL)
+);
+INSERT INTO assistant_inbox_items (id,assistant_id,source,kind,dedupe_key,title,evidence,source_ref_json,recommendation,
+  importance,status,snoozed_until,work_thread_id,created_at,updated_at,last_seen_at,revision)
+  SELECT id,assistant_id,source,kind,dedupe_key,title,evidence,source_ref_json,recommendation,
+  importance,status,snoozed_until,work_thread_id,created_at,updated_at,last_seen_at,revision FROM _m5_inbox;
+CREATE INDEX inbox_global ON assistant_inbox_items(status,importance,updated_at,id);
+CREATE INDEX inbox_profile ON assistant_inbox_items(assistant_id,status,importance,updated_at,id);
+CREATE INDEX inbox_wake ON assistant_inbox_items(snoozed_until) WHERE status='snoozed';
+CREATE UNIQUE INDEX inbox_thread ON assistant_inbox_items(work_thread_id) WHERE work_thread_id IS NOT NULL AND kind<>'work_result';
+CREATE UNIQUE INDEX inbox_work_result ON assistant_inbox_items(work_thread_id) WHERE kind='work_result';
+
+CREATE TABLE assistant_work_launches (
+  request_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+  inbox_item_id TEXT REFERENCES assistant_inbox_items(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('work-thread','launched-thread')), project_id TEXT NOT NULL,
+  request_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','submitting','linked','failed')),
+  thread_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  observe_state TEXT CHECK(observe_state IN ('linked','working','waiting','reported','settled_idle','failed','gone')),
+  observe_revision INTEGER NOT NULL DEFAULT 0 CHECK(observe_revision >= 0),
+  last_signal TEXT CHECK(last_signal IN ('thread.active','thread.idle','thread.failed','interaction.pending','turn.failed','reconcile','report')),
+  signal_at INTEGER, idle_due_at INTEGER, settled_at INTEGER,
+  report_count INTEGER NOT NULL DEFAULT 0 CHECK(report_count >= 0),
+  result_item_id TEXT REFERENCES assistant_inbox_items(id) ON DELETE SET NULL,
+  environment_id TEXT, failure_text TEXT, pr_json TEXT, pr_checked_at INTEGER,
+  CHECK((state='linked')=(observe_state IS NOT NULL)),
+  CHECK(idle_due_at IS NULL OR observe_state IN ('linked','working','waiting'))
+);
+INSERT INTO assistant_work_launches (request_id,assistant_id,inbox_item_id,kind,project_id,request_hash,state,thread_id,
+  created_at,updated_at,observe_state)
+  SELECT request_id,assistant_id,inbox_item_id,kind,project_id,request_hash,state,thread_id,created_at,updated_at,
+  CASE WHEN state='linked' THEN 'linked' END FROM _m5_launches;
+CREATE UNIQUE INDEX launch_item ON assistant_work_launches(inbox_item_id)
+  WHERE inbox_item_id IS NOT NULL AND state IN ('reserved','submitting','linked');
+CREATE UNIQUE INDEX launch_thread ON assistant_work_launches(thread_id) WHERE thread_id IS NOT NULL;
+CREATE UNIQUE INDEX launch_result ON assistant_work_launches(result_item_id) WHERE result_item_id IS NOT NULL;
+CREATE INDEX launch_observe ON assistant_work_launches(observe_state, idle_due_at) WHERE observe_state IS NOT NULL;
+DROP TABLE _m5_inbox;
+DROP TABLE _m5_launches;
+
+CREATE TABLE assistant_work_reports (
+  id TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL REFERENCES assistant_work_launches(request_id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL CHECK(seq >= 1),
+  status TEXT NOT NULL CHECK(status IN ('done','blocked','needs_decision')),
+  summary TEXT NOT NULL, artifacts_json TEXT NOT NULL, followups_json TEXT NOT NULL, memory_json TEXT NOT NULL,
+  payload_hash TEXT NOT NULL, created_at INTEGER NOT NULL,
+  UNIQUE(request_id,seq)
+);
+CREATE TABLE assistant_memory_accepts (
+  report_id TEXT NOT NULL REFERENCES assistant_work_reports(id) ON DELETE CASCADE,
+  candidate_index INTEGER NOT NULL CHECK(candidate_index BETWEEN 0 AND 4),
+  assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+  block_id TEXT NOT NULL, accepted_at INTEGER NOT NULL,
+  PRIMARY KEY(report_id,candidate_index)
+);
+CREATE TABLE assistant_push_deliveries (
+  item_id TEXT NOT NULL REFERENCES assistant_inbox_items(id) ON DELETE CASCADE,
+  item_revision INTEGER NOT NULL CHECK(item_revision >= 0),
+  assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL CHECK(reason IN ('urgent','blocked','needs_decision','failed')),
+  state TEXT NOT NULL CHECK(state IN ('sending','sent','not_delivered','suppressed','failed')),
+  detail TEXT, channels_json TEXT NOT NULL DEFAULT '[]', local_day TEXT NOT NULL,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(item_id,item_revision)
+);
+CREATE INDEX push_daily ON assistant_push_deliveries(assistant_id,local_day,state);
+
+ALTER TABLE assistant_profiles ADD COLUMN push_mode TEXT NOT NULL DEFAULT 'off' CHECK(push_mode IN ('off','urgent_only','blocked_and_urgent'));
+ALTER TABLE assistant_profiles ADD COLUMN push_quiet_start INTEGER CHECK(push_quiet_start BETWEEN 0 AND 1439);
+ALTER TABLE assistant_profiles ADD COLUMN push_quiet_end INTEGER CHECK(push_quiet_end BETWEEN 0 AND 1439);
+ALTER TABLE assistant_profiles ADD COLUMN push_timezone TEXT;
+ALTER TABLE assistant_profiles ADD COLUMN push_daily_limit INTEGER NOT NULL DEFAULT 10 CHECK(push_daily_limit BETWEEN 1 AND 50);
+ALTER TABLE assistant_profiles ADD COLUMN push_revision INTEGER NOT NULL DEFAULT 0 CHECK(push_revision >= 0);
+`,
+];

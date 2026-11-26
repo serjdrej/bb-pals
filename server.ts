@@ -1,3 +1,4 @@
+import { storageMigrations } from './storage-migrations.ts';
 import { randomUUID } from 'node:crypto';
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
 import type { StoredProfile } from './assistant-storage.ts';
@@ -51,70 +52,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   });
   const db = bb.storage.database();
   db.exec('PRAGMA foreign_keys = ON');
-  bb.storage.migrate(db, [
-    `CREATE TABLE assistant_profiles (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      instructions TEXT NOT NULL,
-      preferences_json TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    )`,
-    `ALTER TABLE assistant_profiles ADD COLUMN avatar_json TEXT;
-     ALTER TABLE assistant_profiles ADD COLUMN updated_at INTEGER;`,
-    `ALTER TABLE assistant_profiles ADD COLUMN watch_project_id TEXT;
-ALTER TABLE assistant_profiles ADD COLUMN watch_automation_id TEXT;
-ALTER TABLE assistant_profiles ADD COLUMN watch_revision INTEGER NOT NULL DEFAULT 0;
-
-CREATE UNIQUE INDEX assistant_profiles_watch_target
-  ON assistant_profiles(watch_project_id, watch_automation_id)
-  WHERE watch_project_id IS NOT NULL AND watch_automation_id IS NOT NULL;`,
-    `ALTER TABLE assistant_profiles ADD COLUMN instructions_revision INTEGER NOT NULL DEFAULT 0;
-     ALTER TABLE assistant_profiles ADD COLUMN instructions_updated_at INTEGER;
-     ALTER TABLE assistant_profiles ADD COLUMN root_thread_id TEXT;
-     ALTER TABLE assistant_profiles ADD COLUMN root_start_nonce TEXT;
-     CREATE UNIQUE INDEX assistant_profiles_root ON assistant_profiles(root_thread_id) WHERE root_thread_id IS NOT NULL;
-
-     CREATE TABLE assistant_inbox_items (
-       id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
-       source TEXT NOT NULL CHECK(source IN ('watch','assistant')),
-       kind TEXT NOT NULL CHECK(kind IN ('event','launch_proposal')),
-       dedupe_key TEXT NOT NULL, title TEXT NOT NULL, evidence TEXT NOT NULL, source_ref_json TEXT NOT NULL,
-       recommendation TEXT, importance TEXT NOT NULL CHECK(importance IN ('normal','urgent')),
-       status TEXT NOT NULL CHECK(status IN ('open','snoozed','resolved')), snoozed_until INTEGER, work_thread_id TEXT,
-       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
-       revision INTEGER NOT NULL CHECK(revision >= 0),
-       UNIQUE(assistant_id,source,dedupe_key), CHECK((status='snoozed')=(snoozed_until IS NOT NULL))
-     );
-     CREATE INDEX inbox_global ON assistant_inbox_items(status,importance,updated_at,id);
-     CREATE INDEX inbox_profile ON assistant_inbox_items(assistant_id,status,importance,updated_at,id);
-     CREATE INDEX inbox_wake ON assistant_inbox_items(snoozed_until) WHERE status='snoozed';
-     CREATE UNIQUE INDEX inbox_thread ON assistant_inbox_items(work_thread_id) WHERE work_thread_id IS NOT NULL;
-
-     CREATE TABLE assistant_memory_blocks (
-       id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
-       key TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('user','assistant')),
-       pinned INTEGER NOT NULL CHECK(pinned IN (0,1)), active INTEGER NOT NULL CHECK(active IN (0,1)),
-       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL CHECK(revision >= 0),
-       UNIQUE(assistant_id,key)
-     );
-     CREATE INDEX memory_profile ON assistant_memory_blocks(assistant_id,active,pinned,updated_at,id);
-
-     CREATE TABLE assistant_work_launches (
-       request_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
-       inbox_item_id TEXT REFERENCES assistant_inbox_items(id) ON DELETE CASCADE,
-       kind TEXT NOT NULL CHECK(kind IN ('work-thread','launched-thread')), project_id TEXT NOT NULL,
-       request_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','submitting','linked','failed')),
-       thread_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-     );
-     CREATE UNIQUE INDEX launch_item ON assistant_work_launches(inbox_item_id)
-       WHERE inbox_item_id IS NOT NULL AND state IN ('reserved','submitting','linked');
-     CREATE UNIQUE INDEX launch_thread ON assistant_work_launches(thread_id) WHERE thread_id IS NOT NULL;
-
-     CREATE TABLE assistant_watch_receipts (
-       batch_id TEXT PRIMARY KEY, payload_hash TEXT NOT NULL,
-       assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE, created_at INTEGER NOT NULL
-     );`,
-  ]);
+  bb.storage.migrate(db, storageMigrations);
 
   const readProfile = db.prepare('SELECT * FROM assistant_profiles WHERE id = ?');
   const readProfiles = db.prepare('SELECT * FROM assistant_profiles ORDER BY created_at, id');
@@ -489,7 +427,14 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     }
   });
 
+  const unavailable = () => failure(new WatchFault('UNAVAILABLE'));
   bb.rpc.register(assistantsRpc, {
+    workResultGet: unavailable,
+    workMemoryAccept: unavailable,
+    pushSettingsGet: unavailable,
+    pushSettingsSave: unavailable,
+    pushStatus: unavailable,
+    pushTest: unavailable,
     inboxList: input => result(() => inbox.list(input)),
     inboxGet: input => result(() => inbox.get(input)),
     inboxCounts: input => result(() => inbox.counts(input)),

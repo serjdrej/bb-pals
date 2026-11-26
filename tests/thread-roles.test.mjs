@@ -50,11 +50,13 @@ test('both local work ID indexes override an existing binding, empty metadata an
     const h = harness(t, { rows: [thread], importedId: thread.id });
     assert.equal((await h.call('list'))[0].threadId, thread.id);
     if (table === 'launch')
-      h.db.prepare("INSERT INTO assistant_work_launches VALUES ('r',?,NULL,'launched-thread','proj_a','h','linked',?,1,1)")
+      h.db.prepare(`INSERT INTO assistant_work_launches
+        (request_id,assistant_id,kind,project_id,request_hash,state,thread_id,created_at,updated_at,observe_state)
+        VALUES ('r',?,'launched-thread','proj_a','h','linked',?,1,1,'linked')`)
         .run(thread.id, thread.id);
     else
       h.db.prepare(`INSERT INTO assistant_inbox_items VALUES
-        ('i',?,'watch','event','k','t','e','{}',NULL,'urgent','open',NULL,?,1,1,1,0)`).run(thread.id, thread.id);
+        ('i',?,'watch','event','k','t','e','{}',NULL,'urgent','open',NULL,?,1,1,1,0,NULL)`).run(thread.id, thread.id);
     for (const meta of [{}, { assistantId: thread.id, kind: 'assistant-root' }])
       assert.deepEqual(h.configure({ thread, pluginMetadata: meta }), empty);
     assert.equal((await h.call('list'))[0].threadId, null);

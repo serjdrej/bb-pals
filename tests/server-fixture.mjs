@@ -19,22 +19,29 @@ const v1 = `CREATE TABLE assistant_profiles (
       created_at INTEGER NOT NULL
     )`;
 
-function migrate(db, migrations) {
-  db.exec('CREATE TABLE IF NOT EXISTS _bb_migrations (id INTEGER PRIMARY KEY, statement_hash TEXT NOT NULL)');
-  const read = db.prepare('SELECT statement_hash FROM _bb_migrations WHERE id = ?');
-  const record = db.prepare('INSERT INTO _bb_migrations (id, statement_hash) VALUES (?, ?)');
+// Match runPluginStorageMigrations in SDK 0.6.157 with node:sqlite's explicit transaction.
+export function migrate(db, migrations) {
+  db.exec('CREATE TABLE IF NOT EXISTS _bb_migrations (id INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL, statement_hash TEXT)');
+  if (!db.prepare('PRAGMA table_info(_bb_migrations)').all().some(column => column.name === 'statement_hash'))
+    db.exec('ALTER TABLE _bb_migrations ADD COLUMN statement_hash TEXT');
+  const applied = new Map(db.prepare('SELECT id, statement_hash FROM _bb_migrations ORDER BY id').all()
+    .map(row => [row.id, row.statement_hash]));
+  const hashes = migrations.map(sql => createHash('sha256').update(sql).digest('hex'));
+  hashes.forEach((hash, index) => {
+    if (applied.get(index) != null && applied.get(index) !== hash)
+      throw Error(`migration ${index} does not match the recorded statement`);
+  });
+  const adopt = db.prepare('UPDATE _bb_migrations SET statement_hash=? WHERE id=? AND statement_hash IS NULL');
+  const record = db.prepare('INSERT INTO _bb_migrations (id, applied_at, statement_hash) VALUES (?, ?, ?)');
   db.exec('BEGIN');
   try {
-    for (const [index, sql] of migrations.entries()) {
-      const hash = createHash('sha256').update(sql).digest('hex');
-      const applied = read.get(index);
-      if (applied) {
-        assert.equal(hash, applied.statement_hash, `Migration ${index} changed`);
-      } else {
-        db.exec(sql);
-        record.run(index, hash);
-      }
-    }
+    for (const [index, hash] of applied)
+      if (hash === null) adopt.run(hashes[index] ?? 'legacy-unknown', index);
+    migrations.forEach((sql, index) => {
+      if (applied.has(index)) return;
+      db.exec(sql);
+      record.run(index, Date.now(), hashes[index]);
+    });
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');

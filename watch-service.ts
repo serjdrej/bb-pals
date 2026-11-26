@@ -21,7 +21,7 @@ import {
 } from './automation/bb-watch.mjs';
 import type { Database } from './assistant-storage.ts';
 import { WatchFault, type Automation } from './automations-adapter.ts';
-import { writeInboxItem } from './inbox-service.ts';
+import { writeInboxItem, type OnInboxWrite } from './inbox-service.ts';
 import { sourceRef, type DryRunState, type WatchConfig, type WatchTarget } from './rpc.ts';
 
 export const legacySha = '70af879f91d25bb88fd9a5d97c54b1ce2003d1bc0053636fb2090024ab041c08';
@@ -183,7 +183,7 @@ function inboxEvent(event: WatchEvent, batchId: string) {
 }
 
 // Called inside the binding check's SQLite transaction.
-export function acceptWatchBatch(db: Database, assistantId: string, batch: WatchBatch) {
+export function acceptWatchBatch(db: Database, assistantId: string, batch: WatchBatch, onWrite?: OnInboxWrite) {
   const { batchId } = batch;
   const payloadHash = hash(JSON.stringify(batch));
   const receipt = db.prepare('SELECT payload_hash, assistant_id, created_at FROM assistant_watch_receipts WHERE batch_id=?')
@@ -192,7 +192,7 @@ export function acceptWatchBatch(db: Database, assistantId: string, batch: Watch
     throw new WatchFault('CONFLICT');
   const createdAt = receipt?.created_at ?? Date.now();
   if (!receipt) {
-    for (const event of batch.events) writeInboxItem(db, { assistantId, ...inboxEvent(event, batchId) }, createdAt);
+    for (const event of batch.events) writeInboxItem(db, { assistantId, ...inboxEvent(event, batchId) }, createdAt, onWrite);
     db.prepare('INSERT INTO assistant_watch_receipts (batch_id,payload_hash,assistant_id,created_at) VALUES (?,?,?,?)')
       .run(batchId, payloadHash, assistantId, createdAt);
   }

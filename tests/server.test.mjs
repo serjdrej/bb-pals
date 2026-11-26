@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { automaticAvatar, resolveAvatarDisplay } from '../avatars.ts';
 import { assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
-import { harness, makeThread } from './server-fixture.mjs';
+import { harness, makeThread, migrate } from './server-fixture.mjs';
+import { storageMigrations } from '../storage-migrations.ts';
+import { acceptWatchBatch } from '../watch-service.ts';
 
 const otherId = 'asst_86ad98cd-9d69-4553-9a85-062445b97bf7';
 
@@ -61,8 +64,9 @@ test('discardDraft cascades through all four tables and rolls back the whole del
   const tables = ['assistant_profiles', 'assistant_inbox_items', 'assistant_work_launches', 'assistant_memory_blocks', 'assistant_watch_receipts'];
   const counts = () => tables.map(table => db.prepare('SELECT count(*) AS n FROM ' + table).get().n);
   db.prepare(`INSERT INTO assistant_inbox_items VALUES
-    ('item',?,'watch','event','k','title','fact','{}',NULL,'normal','open',NULL,NULL,1,1,1,0)`).run(assistantId);
-  db.prepare("INSERT INTO assistant_work_launches VALUES ('req',?,'item','work-thread','proj_a','hash','reserved',NULL,1,1)").run(assistantId);
+    ('item',?,'watch','event','k','title','fact','{}',NULL,'normal','open',NULL,NULL,1,1,1,0,NULL)`).run(assistantId);
+  db.prepare(`INSERT INTO assistant_work_launches (request_id,assistant_id,inbox_item_id,kind,project_id,request_hash,state,created_at,updated_at)
+    VALUES ('req',?,'item','work-thread','proj_a','hash','reserved',1,1)`).run(assistantId);
   db.prepare("INSERT INTO assistant_memory_blocks VALUES ('block',?,'k','title','body','user',1,1,1,1,0)").run(assistantId);
   db.prepare("INSERT INTO assistant_watch_receipts VALUES ('batch','hash',?,1)").run(assistantId);
   db.exec("CREATE TRIGGER reject_delete BEFORE DELETE ON assistant_memory_blocks BEGIN SELECT RAISE(ABORT,'busy'); END");
@@ -77,28 +81,29 @@ test('v4 indexes scope dedupe by profile and keep a single active launch per ite
   const { db, call } = harness(t, { legacy: true });
   await call('save', { ...profileInput, id: otherId });
   const item = db.prepare(`INSERT INTO assistant_inbox_items VALUES
-    (?,?,'watch','event','same','title','fact','{}',NULL,'normal',?,?,?,1,1,1,0)`);
+    (?,?,'watch','event','same','title','fact','{}',NULL,'normal',?,?,?,1,1,1,0,NULL)`);
   item.run('a', assistantId, 'open', null, 'thr_work');
   assert.throws(() => item.run('b', assistantId, 'open', null, null), /UNIQUE/);
   assert.throws(() => item.run('b', otherId, 'open', null, 'thr_work'), /UNIQUE/);
   assert.throws(() => item.run('b', otherId, 'snoozed', null, null), /CHECK/);
   item.run('b', otherId, 'snoozed', 200, null);
 
-  const launch = db.prepare(`INSERT INTO assistant_work_launches VALUES
-    (?,?,?,'work-thread','proj_a','hash',?,?,1,1)`);
-  launch.run('old', assistantId, 'a', 'failed', null);
-  launch.run('current', assistantId, 'a', 'reserved', null);
+  const launch = db.prepare(`INSERT INTO assistant_work_launches
+    (request_id,assistant_id,inbox_item_id,kind,project_id,request_hash,state,thread_id,created_at,updated_at,observe_state)
+    VALUES (?,?,?,'work-thread','proj_a','hash',?,?,1,1,?)`);
+  launch.run('old', assistantId, 'a', 'failed', null, null);
+  launch.run('current', assistantId, 'a', 'reserved', null, null);
   for (const state of ['reserved', 'submitting', 'linked'])
-    assert.throws(() => launch.run('repeat', assistantId, 'a', state, null), /UNIQUE/);
-  db.exec("UPDATE assistant_work_launches SET state='linked',thread_id='thr_work' WHERE request_id='current'");
-  assert.throws(() => launch.run('another', otherId, 'b', 'linked', 'thr_work'), /UNIQUE/);
+    assert.throws(() => launch.run('repeat', assistantId, 'a', state, null, state === 'linked' ? state : null), /UNIQUE/);
+  db.exec("UPDATE assistant_work_launches SET state='linked',observe_state='linked',thread_id='thr_work' WHERE request_id='current'");
+  assert.throws(() => launch.run('another', otherId, 'b', 'linked', 'thr_work', 'linked'), /UNIQUE/);
   const block = db.prepare("INSERT INTO assistant_memory_blocks VALUES (?,?,'k','t','b','user',1,0,1,1,0)");
   block.run('first', assistantId);
   assert.throws(() => block.run('repeat', assistantId), /UNIQUE/);
   block.run('second', otherId);
 });
 
-test('migration v1 → v4 preserves the existing profile and is safe to reload', async t => {
+test('migration v1 → v5 preserves the profile and records the pinned SQL hashes', async t => {
   const { call, db, reload } = harness(t, { legacy: true });
   const expected = [{ ...profileInput, ...initialSop, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
   assert.deepEqual(await call('list'), expected);
@@ -107,16 +112,177 @@ test('migration v1 → v4 preserves the existing profile and is safe to reload',
     preferences_json: JSON.stringify(profileInput.preferences), watch_project_id: null, watch_automation_id: null, watch_revision: 0,
     created_at: 123, avatar_json: null, updated_at: null,
     root_thread_id: null, root_start_nonce: null, instructions_revision: 0, instructions_updated_at: null,
+    push_mode: 'off', push_quiet_start: null, push_quiet_end: null, push_timezone: null, push_daily_limit: 10, push_revision: 0,
   });
   reload();
   assert.deepEqual(await call('list'), expected);
   const hashes = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(r => r.statement_hash);
-  assert.equal(hashes.length, 4);
-  assert.deepEqual(hashes.slice(0, 3), [
+  assert.deepEqual(hashes, [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
     '2c38e821433f0c3d7c36d66a3bd5db66d223a7a2f7c6907035fd3c5a182dc356',
+    '7e27a0d9cedaa9fccae2b9e2e74f0dc020a4dcfd94126a39e1ff3ffd14632b48',
+    'bf37f803715004fd4e909696e9fa9d2844831d5f109a1e19b819bf83ab2f029f',
   ]);
+});
+
+test('v4 → v5 preserves every launch and inbox row with foreign keys enabled (H2)', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('PRAGMA foreign_keys=ON');
+  migrate(db, storageMigrations.slice(0, 4));
+  db.exec("INSERT INTO assistant_profiles (id,name,instructions,preferences_json,created_at) VALUES ('owner','Owner','','{}',1)");
+  const inbox = db.prepare(`INSERT INTO assistant_inbox_items VALUES
+    (?,'owner',?,?,?,'title','evidence','{"kind":"chat"}','recommendation','urgent','snoozed',500,?,1,2,3,4)`);
+  const launch = db.prepare("INSERT INTO assistant_work_launches VALUES (?,'owner',?,?,'project','hash',?,?,1,2)");
+  for (const state of ['reserved','submitting','linked','failed']) {
+    for (const kind of ['work-thread','launched-thread']) {
+      for (const withItem of [true, false]) {
+        const id = [state, kind, withItem].join('/');
+        const thread = state === 'linked' ? 'thread/' + id : null;
+        if (withItem) inbox.run(id, kind === 'work-thread' ? 'watch' : 'assistant',
+          kind === 'work-thread' ? 'event' : 'launch_proposal', id, thread);
+        launch.run(id, withItem ? id : null, kind, state, thread);
+      }
+    }
+  }
+  const rows = table => db.prepare('SELECT * FROM ' + table + ' ORDER BY 1').all();
+  const oldLaunches = rows('assistant_work_launches'), oldItems = rows('assistant_inbox_items');
+  assert.equal(oldLaunches.length, 16);
+  assert.equal(oldItems.length, 8);
+  const oldSchema = rows('sqlite_schema'), oldLedger = rows('_bb_migrations');
+  assert.throws(() => migrate(db, [...storageMigrations, 'SELECT * FROM missing_table']), /missing_table/);
+  assert.deepEqual(rows('sqlite_schema'), oldSchema);
+  assert.deepEqual(rows('_bb_migrations'), oldLedger);
+  assert.deepEqual(rows('assistant_work_launches'), oldLaunches);
+  assert.deepEqual(rows('assistant_inbox_items'), oldItems);
+
+  migrate(db, storageMigrations);
+  const newLedger = rows('_bb_migrations');
+  for (let pass = 0; pass < 2; pass++) {
+    // Select every pre-existing column to detect lost links or changes to user data as well as lost rows.
+    for (const [table, before] of [['assistant_work_launches', oldLaunches], ['assistant_inbox_items', oldItems]]) {
+      assert.deepEqual(db.prepare('SELECT ' + Object.keys(before[0]).join(',') + ' FROM ' + table + ' ORDER BY 1').all(), before);
+    }
+    for (const row of rows('assistant_work_launches')) {
+      assert.equal(row.observe_state, row.state === 'linked' ? 'linked' : null);
+      assert.equal(row.observe_revision, 0);
+      assert.equal(row.report_count, 0);
+    }
+    assert.ok(rows('assistant_inbox_items').every(row => row.work_outcome === null));
+    assert.deepEqual(rows('_bb_migrations'), newLedger);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB '_m5_*'").all(), []);
+    if (!pass) migrate(db, storageMigrations);
+  }
+});
+
+test('an orphan discovered while copying v4 launches rolls back both table rebuilds', t => {
+  const db = new DatabaseSync(':memory:', { enableForeignKeyConstraints: false });
+  t.after(() => db.close());
+  migrate(db, storageMigrations.slice(0, 4));
+  db.exec("INSERT INTO assistant_profiles (id,name,instructions,preferences_json,created_at) VALUES ('owner','Owner','','{}',1)");
+  db.exec("INSERT INTO assistant_work_launches VALUES ('request','owner','missing','work-thread','p','h','submitting',NULL,1,2)");
+  db.exec('PRAGMA foreign_keys=ON');
+  const before = db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
+  assert.throws(() => migrate(db, storageMigrations), /FOREIGN KEY/);
+  assert.deepEqual(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all(), before);
+  assert.equal(db.prepare('SELECT inbox_item_id FROM assistant_work_launches').get().inbox_item_id, 'missing');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM _bb_migrations').get().n, 4);
+});
+
+test('migration ledger adopts legacy hashes atomically and rejects a changed statement', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE _bb_migrations (id INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)');
+  db.exec('INSERT INTO _bb_migrations VALUES (0,123),(8,456)');
+  db.exec(storageMigrations[0]);
+  const ledger = () => db.prepare('SELECT * FROM _bb_migrations ORDER BY id').all();
+  assert.throws(() => migrate(db, [storageMigrations[0], 'invalid SQL']), /syntax error/);
+  assert.ok(ledger().every(row => row.statement_hash === null));
+  migrate(db, storageMigrations.slice(0, 1));
+  const before = ledger();
+  assert.equal(before[0].applied_at, 123);
+  assert.equal(before[0].statement_hash, '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6');
+  assert.equal(before[1].statement_hash, 'legacy-unknown');
+  assert.throws(() => migrate(db, [storageMigrations[0] + ' ']), /migration 0 does not match/);
+  assert.deepEqual(ledger(), before);
+});
+
+test('v5 checks, unique indexes and cascades protect work reports, accepts and push deliveries', t => {
+  const { db } = harness(t, { legacy: true });
+  const item = db.prepare(`INSERT INTO assistant_inbox_items
+    (id,assistant_id,source,kind,dedupe_key,title,evidence,source_ref_json,importance,status,work_thread_id,work_outcome,
+      created_at,updated_at,last_seen_at,revision) VALUES (?,?,?, ?,?,'title','evidence','{}','normal','open',?,?,1,1,1,0)`);
+  const put = (id, source, kind, thread, outcome) => item.run(id, assistantId, source, kind, id, thread, outcome);
+  put('event', 'watch', 'event', 'thread', null);
+  put('result', 'work', 'work_result', 'thread', 'blocked');
+  assert.throws(() => put('duplicate', 'work', 'work_result', 'thread', 'done'), /UNIQUE/);
+  for (const fields of [['watch','work_result','t','done'], ['work','event','t',null], ['work','work_result',null,'done'],
+    ['work','work_result','t',null], ['watch','event','t','done'], ['work','work_result','t','unknown']])
+    assert.throws(() => put('bad', ...fields), /CHECK/);
+  const launch = db.prepare(`INSERT INTO assistant_work_launches
+    (request_id,assistant_id,kind,project_id,request_hash,state,thread_id,observe_state,result_item_id,created_at,updated_at)
+    VALUES (?,?,'work-thread','p','h','linked',?,'linked','result',1,1)`);
+  launch.run('request', assistantId, 'thread');
+  assert.throws(() => launch.run('other', assistantId, 'different'), /UNIQUE/);
+  const rejects = (table, assignments) => {
+    for (const assignment of assignments)
+      assert.throws(() => db.exec('UPDATE ' + table + ' SET ' + assignment), /CHECK/, assignment);
+  };
+  rejects('assistant_work_launches', ['observe_state=NULL', "state='reserved'", "observe_state='other'",
+    "observe_state='reported', idle_due_at=2", 'observe_revision=-1', 'report_count=-1', "last_signal='other'"]);
+  rejects('assistant_profiles', ["push_mode='other'", 'push_quiet_start=-1', 'push_quiet_end=1440',
+    'push_daily_limit=0', 'push_daily_limit=51', 'push_revision=-1']);
+  const report = db.prepare("INSERT INTO assistant_work_reports VALUES (?,'request',1,'done','s','[]','[]','[]','hash',1)");
+  report.run('report');
+  assert.throws(() => report.run('other'), /UNIQUE/);
+  rejects('assistant_work_reports', ['seq=0', "status='settled'"]);
+  const accept = db.prepare("INSERT INTO assistant_memory_accepts VALUES ('report',0,?,'block',1)");
+  accept.run(assistantId);
+  assert.throws(() => accept.run(assistantId), /UNIQUE/);
+  rejects('assistant_memory_accepts', ['candidate_index=-1', 'candidate_index=5']);
+  const delivery = db.prepare("INSERT INTO assistant_push_deliveries VALUES ('result',0,?,'urgent','sent',NULL,'[]','day',1,1)");
+  delivery.run(assistantId);
+  assert.throws(() => delivery.run(assistantId), /UNIQUE/);
+  rejects('assistant_push_deliveries', ['item_revision=-1', "reason='done'", "state='lost'"]);
+  db.exec("DELETE FROM assistant_inbox_items WHERE id='result'");
+  assert.equal(db.prepare('SELECT result_item_id FROM assistant_work_launches').get().result_item_id, null);
+  db.prepare('DELETE FROM assistant_profiles WHERE id=?').run(assistantId);
+  for (const table of ['inbox_items','work_launches','work_reports','memory_accepts','push_deliveries'])
+    assert.equal(db.prepare('SELECT count(*) AS n FROM assistant_' + table).get().n, 0);
+});
+
+test('watch collector only receives changed cards and replay returns the original ACK bytes', t => {
+  const { db } = harness(t, { legacy: true });
+  const batch = { version: 1, batchId: 'batch', projectId: 'proj_test', automationId: 'auto_test', recipientThreadId: 'thr_root',
+    checkedAt: '2026-01-01T00:00:00Z', events: [{ kind: 'release', object: { repo: 'sample/repo',
+      url: 'https://github.com/sample/repo/releases/tag/v1' }, evidence: { tag: 'v1' } }] };
+  const writes = [];
+  const ingest = input => acceptWatchBatch(db, assistantId, input, item => writes.push(item));
+  const ack = ingest(batch);
+  assert.deepEqual(Object.keys(ack), ['ok','batchId','payloadHash','createdAt']);
+  assert.equal(JSON.stringify(ingest(batch)), JSON.stringify(ack));
+  ingest({ ...batch, batchId: 'second' });
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].source, 'watch');
+  assert.equal(writes[0].workOutcome, null);
+});
+
+test('all six foundation RPC handlers return a typed UNAVAILABLE failure', async t => {
+  const { call } = harness(t);
+  for (const [name, input] of [
+    ['workResultGet', { itemId: 'item' }],
+    ['workMemoryAccept', { itemId: 'item', reportId: 'report', candidateIndex: 0, expectedItemRevision: 0 }],
+    ['pushStatus', {}], ['pushTest', { assistantId }], ['pushSettingsGet', { assistantId }],
+    ['pushSettingsSave', { assistantId, expectedRevision: 0, mode: 'off', quietHours: null, timezone: 'UTC', dailyLimit: 10 }],
+  ]) {
+    const result = await call(name, input);
+    assert.equal(result.ok, false, name);
+    assert.equal(result.code, 'UNAVAILABLE', name);
+    assert.equal(result.retryable, true, name);
+  }
 });
 
 test('list treats malformed or unsupported avatar JSON as null', async t => {

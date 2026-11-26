@@ -231,13 +231,18 @@ export const sourceRef = z.discriminatedUnion('kind', [
       } catch { return false; }
     }),
 ]);
+export const workOutcome = z.enum(['done', 'blocked', 'needs_decision', 'needs_input', 'failed', 'settled']);
 const inboxItem = z.strictObject({
-  id: entityId, ...owner, source: z.enum(['watch', 'assistant']), kind: z.enum(['event', 'launch_proposal']),
+  id: entityId, ...owner, source: z.enum(['watch', 'assistant', 'work']), kind: z.enum(['event', 'launch_proposal', 'work_result']),
+  workOutcome: workOutcome.nullable(),
   dedupeKey: z.string().min(1).max(160), title: z.string().min(1).max(120), evidence: z.string().max(2000),
   sourceRef, recommendation: z.string().max(800).nullable(), importance: z.enum(['normal', 'urgent']),
   status: inboxStatus, snoozedUntil: ms.nullable(), workThreadId: entityId.nullable(),
   createdAt: ms, updatedAt: ms, lastSeenAt: ms, revision,
-}).refine(item => (item.status === 'snoozed') === (item.snoozedUntil !== null));
+}).refine(item => (item.status === 'snoozed') === (item.snoozedUntil !== null))
+  .refine(item => (item.kind === 'work_result') === (item.workOutcome !== null))
+  .refine(item => (item.kind === 'work_result') === (item.source === 'work'))
+  .refine(item => item.kind !== 'work_result' || item.workThreadId !== null);
 export type InboxItem = z.infer<typeof inboxItem>;
 const memoryFields = {
   ...owner, key: z.string().trim().min(1).max(64), title: z.string().trim().min(1).max(80),
@@ -310,9 +315,49 @@ const itemId = { itemId: entityId };
 const editBlock = { blockId: entityId, expectedRevision: revision };
 const workState = z.discriminatedUnion('state', [
   z.strictObject({ state: z.enum(['ready', 'submitting', 'uncertain', 'failed']) }),
-  z.strictObject({ state: z.literal('linked'), threadId: entityId,
+  z.strictObject({ state: z.literal('linked'), threadId: entityId, resultItemId: entityId.nullable().optional(),
     availability: z.enum(['active', 'archived', 'deleted', 'unavailable']), canSpawnChild: z.boolean().optional() }),
 ]);
+const observeState = z.enum(['linked', 'working', 'waiting', 'reported', 'settled_idle', 'failed', 'gone']);
+const prView = z.strictObject({
+  number: positiveInt, title: z.string().max(300), state: z.enum(['draft', 'open', 'merged', 'closed']),
+  url: z.string().max(2048), headRefName: z.string().max(256), checks: z.enum(['passing','failing','pending','no_checks','unknown']),
+  review: z.enum(['approved','changes_requested','review_required','review_requested','none']), attention: z.string().max(32),
+});
+const artifactUrl = z.string().max(2048).refine(value => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+      url.hostname.includes('.') && !/^[\d.]+$/.test(url.hostname) && !/[\s\\\p{Cc}]/u.test(value);
+  } catch { return false; }
+});
+const artifactLabel = z.string().min(1).max(120);
+export const artifactView = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('url'), label: artifactLabel, url: artifactUrl }),
+  z.strictObject({ kind: z.literal('pull_request'), label: artifactLabel.optional(),
+    url: artifactUrl.refine(value => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/[1-9]\d*$/.test(value)) }),
+  z.strictObject({ kind: z.literal('commit'), label: artifactLabel.optional(), sha: z.string().regex(/^[0-9a-f]{7,40}$/) }),
+  z.strictObject({ kind: z.literal('file'), label: artifactLabel.optional(),
+    path: z.string().min(1).max(512).refine(value => !value.startsWith('/') && !value.split('/').includes('..')) }),
+]);
+const candidateIndex = z.int().min(0).max(4);
+const reportView = z.strictObject({
+  id: entityId, seq: positiveInt, status: z.enum(['done','blocked','needs_decision']), summary: z.string().max(2000),
+  artifacts: z.array(artifactView).max(10), followups: z.array(z.string().max(300)).max(8),
+  memoryCandidates: z.array(z.strictObject({ index: candidateIndex, key: z.string().max(64), title: z.string().max(80),
+    body: z.string().max(1000), accepted: z.strictObject({ blockId: entityId, at: ms }).nullable() })).max(5),
+  createdAt: ms,
+});
+const pushMode = z.enum(['off','urgent_only','blocked_and_urgent']);
+const minute = z.int().min(0).max(1439);
+const quietHours = z.strictObject({ start: minute, end: minute });
+const dailyLimit = z.int().min(1).max(50);
+const channels = z.array(z.enum(['web','desktop','mobile']));
+const channelSettings = z.strictObject({ enabled: z.boolean() });
+const timezone = z.string().min(1).max(64).refine(value => {
+  if (/^[+-]/.test(value)) return false;
+  try { new Intl.DateTimeFormat('en', { timeZone: value }); return true; } catch { return false; }
+});
 const catalogOption = z.object({ id: z.string(), name: z.string() });
 export const assistantsRpc = defineRpcContract({
   list: { input: z.object({}), output: z.array(profile), tags: assistantTag },
@@ -366,6 +411,43 @@ export const assistantsRpc = defineRpcContract({
     input: z.union([z.strictObject({ requestId: uuid }), z.strictObject(itemId)]),
     output: resultSchema(workState),
   },
+  workResultGet: {
+    tags: ({ itemId }) => ['inbox', 'work:' + itemId], input: z.strictObject(itemId),
+    output: resultSchema(z.strictObject({ item: inboxItem,
+      launch: z.strictObject({ requestId: uuid, threadId: entityId, observeState, lastSignal: z.string().nullable(),
+        signalAt: ms.nullable(), settledAt: ms.nullable(), reportCount: revision, failureText: z.string().max(500).nullable() }),
+      report: reportView.nullable(), lastOutput: z.string().max(1200).nullable(),
+      pr: z.discriminatedUnion('outcome', [
+        z.strictObject({ outcome: z.literal('available'), pullRequest: prView }), z.strictObject({ outcome: z.literal('absent') }),
+      ]).nullable(), prCheckedAt: ms.nullable(),
+    })),
+  },
+  workMemoryAccept: {
+    input: z.strictObject({ ...itemId, expectedItemRevision: revision, reportId: entityId, candidateIndex }),
+    output: resultSchema(z.strictObject({ blockId: entityId, alreadyAccepted: z.boolean() })),
+  },
+  pushSettingsGet: {
+    tags: ({ assistantId }) => ['push', assistantId], input: z.strictObject(owner),
+    output: resultSchema(z.strictObject({ mode: pushMode, quietHours: quietHours.nullable(), timezone: z.string().max(64).nullable(),
+      dailyLimit, revision, sentToday: revision, recent: z.array(z.strictObject({
+        ...itemId, itemRevision: revision, reason: z.enum(['urgent','blocked','needs_decision','failed']),
+        state: z.enum(['sending','sent','not_delivered','suppressed','failed']), detail: z.string().max(64).nullable(), channels, at: ms,
+      })).max(10),
+    })),
+  },
+  pushSettingsSave: {
+    input: z.strictObject({ ...owner, expectedRevision: revision, mode: pushMode,
+      quietHours: quietHours.refine(q => q.start !== q.end).nullable(), timezone, dailyLimit }),
+    output: resultSchema(z.strictObject({ revision })),
+  },
+  pushStatus: {
+    tags: () => ['push-status'], input: z.strictObject({}),
+    output: resultSchema(z.strictObject({ plugin: z.enum(['ready','disabled','missing','unavailable']),
+      channels: z.strictObject({ mobile: channelSettings.extend({ devices: revision.nullable() }), web: channelSettings, desktop: channelSettings }),
+      reach: z.enum(['mobile','open_clients_only','none']), hints: z.array(z.enum(['register_mobile','enable_plugin','mobile_disabled','clients_only'])),
+    })),
+  },
+  pushTest: { input: z.strictObject(owner), output: resultSchema(z.strictObject({ channels })) },
   memoryList: {
     tags: ({ assistantId }) => ['memory', assistantId],
     input: z.strictObject(owner),

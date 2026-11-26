@@ -2,21 +2,27 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { WatchFault } from './automations-adapter.ts';
 import type { Database, Invalidate, Transaction } from './assistant-storage.ts';
-import { sourceRef, type InboxItem, type RpcInput } from './rpc.ts';
+import { sourceRef, workOutcome, type InboxItem, type RpcInput } from './rpc.ts';
 
 export const eventFields = {
   key: z.string().trim().min(1).max(160), title: z.string().trim().min(1).max(120),
   evidence: z.string().trim().min(1).max(2000), recommendation: z.string().trim().max(800).optional(),
   importance: z.enum(['normal', 'urgent']).optional(), sourceRef: sourceRef.optional(),
 };
-const writeInput = z.strictObject({
-  ...eventFields, assistantId: z.string().min(1), source: z.enum(['assistant', 'watch']),
-  kind: z.enum(['event', 'launch_proposal']),
-});
+const fields = { ...eventFields, assistantId: z.string().min(1) };
+const writeInput = z.discriminatedUnion('source', [
+  z.strictObject({ ...fields, source: z.enum(['assistant', 'watch']), kind: z.enum(['event', 'launch_proposal']) }),
+  z.strictObject({ ...fields, source: z.literal('work'), kind: z.literal('work_result'),
+    workThreadId: z.string().min(1).max(128), workOutcome, importance: z.literal('normal').optional(),
+    sourceRef: z.strictObject({ kind: z.literal('chat') }).optional() }),
+]);
 export type InboxWrite = z.input<typeof writeInput>;
+export type OnInboxWrite = (item: InboxItem) => void;
+
+const keyPrefixes = { event: 'event/', launch_proposal: 'launch/', work_result: 'work/' };
 
 function dedupeKey(kind: InboxItem['kind'], key: string) {
-  const prefix = kind === 'event' ? 'event/' : 'launch/';
+  const prefix = keyPrefixes[kind];
   const trimmed = key.normalize('NFC').trim();
   const value = trimmed.startsWith(prefix) ? trimmed : prefix + trimmed;
   if (value.length <= prefix.length || value.length > 160 || /[\p{Cc}]/u.test(value))
@@ -29,21 +35,24 @@ export function upsertInboxItem(previous: InboxItem | null, input: InboxWrite, n
   const parsed = writeInput.parse(input);
   const { assistantId, source, kind, title, evidence } = parsed;
   const key = dedupeKey(kind, parsed.key);
+  if (previous && parsed.source === 'work' && previous.workThreadId !== parsed.workThreadId)
+    throw new WatchFault('CONFLICT');
   if (previous && (previous.assistantId !== assistantId || previous.source !== source || previous.dedupeKey !== key))
     throw new WatchFault('CONFLICT');
   const ref = parsed.sourceRef ?? { kind: 'chat' as const };
   const normalizedRef = ref.kind === 'github'
     ? { ...ref, repo: ref.repo.toLowerCase(), url: new URL(ref.url).href } : ref;
   const facts = { title, evidence, sourceRef: normalizedRef, recommendation: parsed.recommendation ?? null,
-    importance: parsed.importance ?? 'normal' as const };
+    importance: parsed.importance ?? 'normal' as const, workOutcome: parsed.source === 'work' ? parsed.workOutcome : null };
   const changed = !previous || previous.title !== title || previous.evidence !== evidence
     || previous.importance !== facts.importance || previous.recommendation !== facts.recommendation
-    || JSON.stringify(previous.sourceRef) !== JSON.stringify(normalizedRef);
+    || previous.workOutcome !== facts.workOutcome || JSON.stringify(previous.sourceRef) !== JSON.stringify(normalizedRef);
   const identity = previous ?? {
     id: newId, assistantId, source, kind, dedupeKey: key, status: 'open' as const, snoozedUntil: null,
-    workThreadId: null, createdAt: now, updatedAt: now, revision: 0,
+    workThreadId: parsed.source === 'work' ? parsed.workThreadId : null, createdAt: now, updatedAt: now, revision: 0,
   };
   const item: InboxItem = { ...identity, ...facts, lastSeenAt: now,
+    ...(changed && source === 'work' ? { status: 'open' as const, snoozedUntil: null } : {}),
     revision: previous && changed ? previous.revision + 1 : identity.revision,
     updatedAt: changed ? now : identity.updatedAt,
   };
@@ -52,7 +61,7 @@ export function upsertInboxItem(previous: InboxItem | null, input: InboxWrite, n
 
 const columns = `id, assistant_id AS assistantId, source, kind, dedupe_key AS dedupeKey, title, evidence,
   source_ref_json AS sourceJson, recommendation, importance, status, snoozed_until AS snoozedUntil,
-  work_thread_id AS workThreadId, created_at AS createdAt, updated_at AS updatedAt,
+  work_thread_id AS workThreadId, work_outcome AS workOutcome, created_at AS createdAt, updated_at AS updatedAt,
   last_seen_at AS lastSeenAt, revision`;
 function decode(row: unknown): InboxItem {
   if (!row) throw new WatchFault('NOT_FOUND');
@@ -64,7 +73,7 @@ export function readInboxItem(db: Database, id: string) {
 }
 
 // Call inside the writer's BEGIN IMMEDIATE, including the watch receipt or agent rate check.
-export function writeInboxItem(db: Database, input: InboxWrite, now: number) {
+export function writeInboxItem(db: Database, input: InboxWrite, now: number, onWrite?: OnInboxWrite) {
   const key = dedupeKey(input.kind, input.key);
   const row = db.prepare(`SELECT ${columns} FROM assistant_inbox_items WHERE assistant_id=? AND source=? AND dedupe_key=?`)
     .get(input.assistantId, input.source, key);
@@ -78,16 +87,19 @@ export function writeInboxItem(db: Database, input: InboxWrite, now: number) {
   }
   if (!row) {
     db.prepare(`INSERT INTO assistant_inbox_items (id,assistant_id,source,kind,dedupe_key,title,evidence,
-      source_ref_json,recommendation,importance,status,created_at,updated_at,last_seen_at,revision)
-      VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,0)`).run(item.id, item.assistantId, item.source, item.kind,
-      key, item.title, item.evidence, JSON.stringify(item.sourceRef), item.recommendation, item.importance, now, now, now);
+      source_ref_json,recommendation,importance,status,work_thread_id,work_outcome,created_at,updated_at,last_seen_at,revision)
+      VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,0)`).run(item.id, item.assistantId, item.source, item.kind,
+      key, item.title, item.evidence, JSON.stringify(item.sourceRef), item.recommendation, item.importance,
+      item.workThreadId, item.workOutcome, now, now, now);
   } else if (merged.changed) {
     db.prepare(`UPDATE assistant_inbox_items SET title=?, evidence=?, source_ref_json=?, recommendation=?,
-      importance=?, updated_at=?, last_seen_at=?, revision=? WHERE id=?`).run(item.title, item.evidence,
-      JSON.stringify(item.sourceRef), item.recommendation, item.importance, now, now, item.revision, item.id);
+      importance=?, work_outcome=?, status=?, snoozed_until=?, updated_at=?, last_seen_at=?, revision=? WHERE id=?`).run(item.title, item.evidence,
+      JSON.stringify(item.sourceRef), item.recommendation, item.importance, item.workOutcome, item.status, item.snoozedUntil,
+      now, now, item.revision, item.id);
   } else {
     db.prepare('UPDATE assistant_inbox_items SET last_seen_at=? WHERE id=?').run(now, item.id);
   }
+  if (merged.changed) onWrite?.(item);
   return merged;
 }
 

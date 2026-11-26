@@ -256,8 +256,43 @@ test('work composer starts independent roots and preserves event decisions and p
   h.reload();
   for (const row of h.rows.filter(row => row.visibility === 'visible')) {
     const { requestId } = h.metadata.get(row.id);
-    assert.deepEqual(await h.rpc('workGet', { requestId }), { state: 'linked', threadId: row.id, availability: 'active', canSpawnChild: true });
+    assert.deepEqual(await h.rpc('workGet', { requestId }), { state: 'linked', threadId: row.id, availability: 'active', canSpawnChild: true, resultItemId: null });
   }
+});
+
+test('work result writes collect changed cards, preserve repeats and reuse the existing launch', async t => {
+  const h = await setup(t);
+  const { itemId } = await h.tool(0, event);
+  const requestId = randomUUID();
+  const { threadId } = await h.rpc('workStart', { ...owner, requestId, itemId, expectedItemRevision: 0, request: composerRequest });
+  const input = { ...owner, ...event, kind: 'work_result', source: 'work', key: requestId, workThreadId: threadId, workOutcome: 'done' };
+  const collected = [];
+  const write = (data, now) => writeInboxItem(h.db, data, now, item => collected.push(item));
+  const { item: result } = write(input, 1);
+  assert.equal(result.dedupeKey, 'work/' + requestId);
+  assert.deepEqual(result.sourceRef, { kind: 'chat' });
+  h.db.prepare('UPDATE assistant_work_launches SET result_item_id=? WHERE request_id=?').run(result.id, requestId);
+  for (const lookup of [{ requestId }, { itemId }, { itemId: result.id }])
+    assert.equal((await h.rpc('workGet', lookup)).resultItemId, result.id);
+  const prepare = await h.rpc('workPrepare', { ...owner, itemId: result.id });
+  assert.equal(prepare.existingThreadId, threadId);
+  const reuse = await h.rpc('workStart', { ...owner, itemId: result.id, expectedItemRevision: 0,
+    requestId: prepare.requestId, request: composerRequest });
+  assert.equal(reuse.reused, true);
+  assert.equal(reuse.threadId, threadId);
+  assert.equal(h.threads.spawn.mock.callCount(), 1);
+
+  const snoozed = await h.rpc('inboxSetState', { itemId: result.id, expectedRevision: 0, action: 'snooze', until: Date.now() + 60000 });
+  assert.equal(write(input, 2).changed, false);
+  assert.equal((await h.item(result.id)).status, 'snoozed');
+  const changed = write({ ...input, workOutcome: 'blocked' }, 3).item;
+  assert.equal(changed.revision, snoozed.revision + 1);
+  assert.equal(changed.status, 'open');
+  assert.equal(changed.snoozedUntil, null);
+  assert.equal(changed.workOutcome, 'blocked');
+  assert.deepEqual(await h.item(result.id), changed);
+  assert.throws(() => write({ ...input, workThreadId: 'different' }, 4), { code: 'CONFLICT' });
+  assert.deepEqual(collected, [result, changed]);
 });
 
 test('two clients, stale revision, committed submitting before SDK and repeated clicks', async t => {
@@ -321,7 +356,7 @@ test('lost ACK survives reload, rejects false matches and reconciles an archived
   assert.deepEqual(await h.rpc('workGet', { requestId }), { state: 'uncertain' });
   duplicate.deletedAt = 7;
   const linked = await h.rpc('workGet', { requestId });
-  assert.deepEqual(linked, { state: 'linked', availability: 'archived', threadId: real.id, canSpawnChild: true });
+  assert.deepEqual(linked, { state: 'linked', availability: 'archived', threadId: real.id, canSpawnChild: true, resultItemId: null });
   assert.equal((await h.item(itemId)).status, 'resolved');
   assert.equal((await h.item(itemId)).workThreadId, real.id);
   assert.equal((await h.rpc('workStart', input)).reused, true);

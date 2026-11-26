@@ -6,7 +6,8 @@ import { eventFields, writeInboxItem, type InboxWrite } from './inbox-service.ts
 import type { memoryService } from './memory-service.ts';
 import type { ThreadRoleInput, ThreadRole } from './thread-roles.ts';
 
-export const toolNames = ['bb_assistants_inbox_upsert', 'bb_assistants_propose_thread', 'bb_assistants_memory_suggest'] as const;
+import { rootToolNames } from './work-roles.ts';
+export { toolNames } from './work-roles.ts';
 type RoleOf = (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['pluginMetadata'], pluginOrigin: boolean) => ThreadRole;
 
 export function registerAssistantTools(bb: BbPluginApi, db: Database, transaction: Transaction, roleOf: RoleOf,
@@ -54,12 +55,12 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
       changed, tags: ['inbox', 'inbox-counts'] };
   }
   bb.agents.registerTool({
-    name: toolNames[0], description: 'Сохранить факты и рекомендацию во входящих помощника.',
+    name: rootToolNames[0], description: 'Сохранить факты и рекомендацию во входящих помощника.',
     parameters: z.strictObject(eventFields),
     execute: (params, ctx) => execute(ctx, (assistantId, now) => inbox({ ...params, assistantId, source: 'assistant', kind: 'event' }, now)),
   });
   bb.agents.registerTool({
-    name: toolNames[1], description: 'Предложить пользователю запуск самостоятельного треда по обсуждённой задаче.',
+    name: rootToolNames[1], description: 'Предложить пользователю запуск самостоятельного треда по обсуждённой задаче.',
     parameters: z.strictObject({ key: eventFields.key, title: eventFields.title, objective: eventFields.evidence,
       expectedResult: z.string().trim().min(1).max(800), sourceRef: eventFields.sourceRef }),
     execute: ({ objective, expectedResult, ...rest }, ctx) => execute(ctx, (assistantId, now) => inbox({
@@ -67,7 +68,7 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     }, now)),
   });
   bb.agents.registerTool({
-    name: toolNames[2], description: 'Предложить заметку личной памяти на проверку пользователю.',
+    name: rootToolNames[2], description: 'Предложить заметку личной памяти на проверку пользователю.',
     parameters: z.strictObject({ key: z.string().trim().min(1).max(64), title: z.string().trim().min(1).max(80),
       body: z.string().min(1).max(1000) }),
     execute: (params, ctx) => execute(ctx, assistantId => {
