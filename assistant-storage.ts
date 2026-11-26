@@ -28,6 +28,9 @@ export interface StoredProfile {
   preferences_json: string;
   root_thread_id: string | null;
   root_start_nonce: string | null;
+  profile_revision: number;
+  template_id: string | null;
+  onboarding_state: 'none' | 'offered' | 'closed';
 }
 
 export interface StoredRoutine {

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { mkdtempDisposableSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { automaticAvatar, resolveAvatarDisplay } from '../avatars.ts';
 import { assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
@@ -10,6 +13,7 @@ import { acceptWatchBatch } from '../watch-service.ts';
 const otherId = 'asst_86ad98cd-9d69-4553-9a85-062445b97bf7';
 
 const initialSop = { instructionsRevision: 0, instructionsUpdatedAt: null };
+const initialProfile = { profileRevision: 0, templateId: null, onboardingState: 'none' };
 
 test('v3 migration preserves the imported bb Watch binding, preferences and draft across reload', async t => {
   const id = 'thr_7bedxqe6rb';
@@ -25,9 +29,9 @@ test('v3 migration preserves the imported bb Watch binding, preferences and draf
   });
   const expected = [
     { id, name: 'bb Watch', instructions: 'pilot', preferences: prefs, avatar, updatedAt: 456,
-      ...initialSop, threadId: id, rootProjectId: 'proj_test', archived: true },
+      ...initialSop, ...initialProfile, threadId: id, rootProjectId: 'proj_test', archived: true },
     { id: otherId, name: 'Draft', instructions: '', preferences: prefs, avatar: null, updatedAt: 124,
-      ...initialSop, threadId: null, archived: false },
+      ...initialSop, ...initialProfile, threadId: null, archived: false },
   ];
   assert.deepEqual(await h.call('list'), expected);
   h.reload();
@@ -103,9 +107,9 @@ test('v4 indexes scope dedupe by profile and keep a single active launch per ite
   block.run('second', otherId);
 });
 
-test('migration v1 → v6 preserves the profile and records the pinned SQL hashes', async t => {
+test('migration v1 → v7 preserves the profile and records all seven pinned SQL hashes', async t => {
   const { call, db, reload } = harness(t, { legacy: true });
-  const expected = [{ ...profileInput, ...initialSop, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
+  const expected = [{ ...profileInput, ...initialSop, ...initialProfile, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
   assert.deepEqual(await call('list'), expected);
   assert.deepEqual({ ...db.prepare('SELECT * FROM assistant_profiles').get() }, {
     id: assistantId, name: profileInput.name, instructions: profileInput.instructions,
@@ -113,6 +117,7 @@ test('migration v1 → v6 preserves the profile and records the pinned SQL hashe
     created_at: 123, avatar_json: null, updated_at: null,
     root_thread_id: null, root_start_nonce: null, instructions_revision: 0, instructions_updated_at: null,
     push_mode: 'off', push_quiet_start: null, push_quiet_end: null, push_timezone: null, push_daily_limit: 10, push_revision: 0,
+    template_id: null, onboarding_state: 'none', profile_revision: 0,
   });
   reload();
   assert.deepEqual(await call('list'), expected);
@@ -124,6 +129,7 @@ test('migration v1 → v6 preserves the profile and records the pinned SQL hashe
     '7e27a0d9cedaa9fccae2b9e2e74f0dc020a4dcfd94126a39e1ff3ffd14632b48',
     'bf37f803715004fd4e909696e9fa9d2844831d5f109a1e19b819bf83ab2f029f',
     '988ab3088cc3c26d95625f7e872021d993eb6047b2b2190e5c592305e45d43a6',
+    '0d37b7e32556c07eddd8390b6160b90115ce8c8d88daca6fbf5ba70f2f13ac67',
   ]);
 });
 
@@ -142,7 +148,7 @@ test('migration v5 → v6 preserves old data and enforces routine, interview and
   profile.run('asst_other', null, null);
   const originalProfiles = rows('assistant_profiles');
   const v5 = rows('_bb_migrations');
-  migrate(db, storageMigrations);
+  migrate(db, storageMigrations.slice(0, 6));
   assert.deepEqual(rows('assistant_profiles'), originalProfiles);
   assert.deepEqual(rows('_bb_migrations').slice(0, 5), v5);
   assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
@@ -155,7 +161,7 @@ test('migration v5 → v6 preserves old data and enforces routine, interview and
   assert.deepEqual(missingProjects.map(r => [r.state, r.automation_id]), [['failed', null], ['failed', null]]);
   const migratedRoutines = rows('assistant_routines');
   const v6 = rows('_bb_migrations');
-  migrate(db, storageMigrations);
+  migrate(db, storageMigrations.slice(0, 6));
   assert.deepEqual(rows('assistant_routines'), migratedRoutines);
   assert.deepEqual(rows('_bb_migrations'), v6);
 
@@ -190,6 +196,119 @@ test('migration v5 → v6 preserves old data and enforces routine, interview and
   assert.equal(rows('assistant_blueprints').length, 1);
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('populated v6 → v7 rolls back on error, preserves old rows, and reopens cleanly with FK enabled', t => {
+  const directory = mkdtempDisposableSync(join(tmpdir(), 'assistants-v7-'));
+  const path = join(directory.path, 'fixture.db');
+  let db = new DatabaseSync(path);
+  t.after(() => {
+    try { db.close(); } finally { directory.remove(); }
+  });
+  const rows = table => db.prepare('SELECT * FROM ' + table + ' ORDER BY 1').all().map(row => ({ ...row }));
+  const v6 = storageMigrations.slice(0, 6);
+  assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+  migrate(db, v6);
+  db.exec(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,watch_revision)
+    VALUES ('a','Profile','SOP','{}',1,3),('b','Other','','{}',2,0);
+    INSERT INTO assistant_interviews(interview_id,request_id,request_hash,project_id,nonce,thread_id,state,created_at,updated_at)
+      VALUES ('i','request','hash','project','nonce','thread','open',10,11);
+    INSERT INTO assistant_blueprints(interview_id,blueprint_json) VALUES ('i','{}');
+    INSERT INTO assistant_routines(id,assistant_id,kind,project_id,state,created_at,updated_at)
+      VALUES ('r','a','ritual','project','draft',2,3);`);
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name);
+  const before = new Map(tables.map(table => [table, rows(table)]));
+  const structure = db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
+  assert.throws(() => migrate(db, [...v6, storageMigrations[6] + 'INSERT INTO absent_table VALUES (1);']), /no such table/);
+  assert.deepEqual(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all(), structure);
+  for (const [table, entries] of before) assert.deepEqual(rows(table), entries);
+
+  migrate(db, storageMigrations);
+  const journal = rows('_bb_migrations');
+  assert.equal(journal.length, 7);
+  db.close();
+  db = new DatabaseSync(path);
+  migrate(db, storageMigrations);
+  assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+  assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.deepEqual(rows('_bb_migrations'), journal);
+  for (const [table, entries] of before) {
+    const actual = rows(table).slice(0, entries.length);
+    assert.deepEqual(actual.map((row, index) =>
+      Object.fromEntries(Object.keys(entries[index]).map(key => [key, row[key]]))), entries, table);
+  }
+  assert.deepEqual({ ...db.prepare('SELECT template_id,onboarding_state,profile_revision FROM assistant_profiles WHERE id=?').get('a') },
+    { template_id: null, onboarding_state: 'none', profile_revision: 0 });
+});
+
+test('v7 enforces origin, UTF-8 object limits, revisions, and cascading targets independently of templates', async t => {
+  const { db, call } = harness(t, { legacy: true });
+  const template = db.prepare('INSERT INTO assistant_templates VALUES (?,?,?,1,1)');
+  for (const [id, json, revision] of [['builtin:x', '{}', 1], ['user:', '{}', 1], ['user:x', '[]', 1],
+    ['user:x', '{', 1], ['user:x', '{}', 0], ['user:x', '{}', 1.5], ['user:x', '{}', 'bad']])
+    assert.throws(() => template.run(id, json, revision), /CHECK/);
+  const largest = JSON.stringify({ text: 'я'.repeat(131066) + 'a' });
+  assert.equal(Buffer.byteLength(largest), 262144);
+  template.run('user:source', largest, 1);
+  assert.throws(() => template.run('user:x', largest.replace('a"', 'aa"'), 1), /CHECK/);
+
+  const update = db.prepare('UPDATE assistant_profiles SET template_id=?,onboarding_state=?,profile_revision=? WHERE id=?');
+  for (const [source, onboarding, revision] of [[null, 'offered', 0], [null, 'closed', 0], ['user:source', 'off', 0],
+    ['user:source', 'offered', -1]])
+    assert.throws(() => update.run(source, onboarding, revision, assistantId), /CHECK/);
+  update.run('user:source', 'offered', 0, assistantId);
+  assert.throws(() => db.exec('UPDATE assistant_profiles SET template_id=NULL'), /CHECK/);
+  db.exec("DELETE FROM assistant_templates WHERE id='user:source'");
+
+  const seed = db.prepare("INSERT INTO assistant_routine_seeds VALUES ('seed',?,?,?,1,1)");
+  assert.throws(() => seed.run(assistantId, 'null', 1), /CHECK/);
+  assert.throws(() => seed.run(assistantId, '{}', 0), /CHECK/);
+  assert.throws(() => seed.run('missing', '{}', 1), /FOREIGN KEY/);
+  seed.run(assistantId, '{}', 1);
+  const interview = db.prepare(`INSERT INTO assistant_interviews(interview_id,request_id,request_hash,project_id,nonce,
+    state,created_at,updated_at,target_assistant_id,base_digest,source_template_id,source_template_revision)
+    VALUES (?,?, 'hash','proj_test',?,'starting',1,1,?,?,?,?)`);
+  assert.throws(() => interview.run('a', 'a', 'a', 'missing', 'd', null, null), /FOREIGN KEY/);
+  assert.throws(() => interview.run('a', 'a', 'a', assistantId, null, null, null), /CHECK/);
+  assert.throws(() => interview.run('a', 'a', 'a', null, null, 'user:source', null), /CHECK/);
+  interview.run('a', 'a', 'a', assistantId, 'digest', null, null);
+  interview.run('b', 'b', 'b', null, null, 'user:source', 1);
+  const receipt = db.prepare("INSERT INTO assistant_template_receipts VALUES ('req','hash',?,1)");
+  assert.throws(() => receipt.run('null'), /CHECK/);
+  receipt.run('{}');
+  assert.throws(() => receipt.run('{}'), /UNIQUE/);
+  await call('discardDraft', { id: assistantId });
+  assert.deepEqual(db.prepare('SELECT * FROM assistant_routine_seeds').all(), []);
+  assert.equal(db.prepare('SELECT interview_id FROM assistant_interviews').get().interview_id, 'b');
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('profile CAS, legacy edits and root binding advance only the intended revisions and onboarding state', async t => {
+  const { db, call } = harness(t, { legacy: true });
+  const [initial] = await call('list');
+  assert.equal(initial.profileRevision, 0);
+  await call('save', { ...profileInput, expectedProfileRevision: 0 });
+  assert.equal((await call('list'))[0].profileRevision, 0);
+  await call('save', { ...profileInput, avatar, expectedProfileRevision: 0 });
+  const [edited] = await call('list');
+  assert.equal(edited.profileRevision, 1);
+  await assert.rejects(call('save', { ...profileInput, name: 'Stale', expectedProfileRevision: 0 }), { code: 'CONFLICT' });
+  assert.deepEqual((await call('list'))[0], edited);
+  await call('save', { ...profileInput, avatar: null, name: 'New name', instructions: 'New SOP',
+    preferences: { ...profileInput.preferences, hostId: 'host_other' } });
+  assert.equal((await call('list'))[0].profileRevision, 2);
+  assert.ok((await call('sopSave', { assistantId, text: 'Edited directly', expectedRevision: 1 })).ok);
+  assert.equal((await call('list'))[0].profileRevision, 3);
+  db.exec("UPDATE assistant_profiles SET template_id='user:removed',onboarding_state='offered'");
+  const [offered] = await call('list');
+  assert.equal(offered.onboardingState, 'offered');
+  assert.equal(offered.templateId, 'user:removed');
+  assert.equal(offered.profileRevision, 3);
+  const started = await call('start', { id: assistantId, request: composerRequest });
+  assert.deepEqual(await call('start', { id: assistantId, request: composerRequest }), started);
+  const [closed] = await call('list');
+  assert.deepEqual([closed.threadId, closed.onboardingState, closed.profileRevision], [started.threadId, 'closed', 3]);
 });
 
 test('v4 → v5 preserves every launch and inbox row with foreign keys enabled (H2)', t => {
@@ -353,10 +472,12 @@ test('work and push RPCs return NOT_FOUND for missing cards and profiles', async
 test('list treats malformed or unsupported avatar JSON as null', async t => {
   const { call, db } = harness(t, { legacy: true });
   const write = db.prepare('UPDATE assistant_profiles SET avatar_json = ? WHERE id = ?');
+  let profileRevision = 0;
   for (const json of ['{', '{"v":2,"kind":"initials","color":"blue"}', '{"v":1,"kind":"unknown"}', 'false']) {
     write.run(json, assistantId);
     const [profile] = await call('list');
-    assert.deepEqual(profile, { ...profileInput, ...initialSop, threadId: null, avatar: null, archived: false, updatedAt: 123 });
+    assert.deepEqual(profile, { ...profileInput, ...initialSop, ...initialProfile, profileRevision: ++profileRevision,
+      threadId: null, avatar: null, archived: false, updatedAt: 123 });
   }
 });
 
@@ -364,12 +485,12 @@ test('save creates a draft, then updates its fields and timestamp', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const { call, db, invalidate } = harness(t);
   assert.deepEqual(await call('save', profileInput), { id: assistantId });
-  assert.deepEqual(await call('list'), [{ ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: 1000, threadId: null, avatar: null, archived: false, updatedAt: 1000 }]);
+  assert.deepEqual(await call('list'), [{ ...profileInput, ...initialProfile, instructionsRevision: 0, instructionsUpdatedAt: 1000, threadId: null, avatar: null, archived: false, updatedAt: 1000 }]);
 
   t.mock.timers.setTime(2000);
   const edited = { ...profileInput, name: 'Release Watch', instructions: 'Only stable releases.', avatar };
   await call('save', edited);
-  assert.deepEqual(await call('list'), [{ ...edited, instructionsRevision: 1, instructionsUpdatedAt: 2000, threadId: null, archived: false, updatedAt: 2000 }]);
+  assert.deepEqual(await call('list'), [{ ...edited, ...initialProfile, profileRevision: 1, instructionsRevision: 1, instructionsUpdatedAt: 2000, threadId: null, archived: false, updatedAt: 2000 }]);
   const stored = db.prepare('SELECT created_at, updated_at, avatar_json FROM assistant_profiles').get();
   assert.equal(stored.created_at, 1000);
   assert.equal(stored.updated_at, 2000);
@@ -479,13 +600,13 @@ test('list imports the configured hidden chat, paginates, and skips children and
   await call('save', { ...profileInput, id: otherId });
   const profiles = new Map((await call('list')).map(row => [row.id, row]));
   assert.equal(profiles.size, 3);
-  assert.deepEqual(profiles.get(assistantId), { ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: 1000, threadId: active.id,
+  assert.deepEqual(profiles.get(assistantId), { ...profileInput, ...initialProfile, instructionsRevision: 0, instructionsUpdatedAt: 1000, threadId: active.id,
     rootProjectId: active.projectId, archived: false, avatar: null, updatedAt: 1600 });
-  assert.deepEqual(profiles.get(otherId), { ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: 1000, id: otherId,
+  assert.deepEqual(profiles.get(otherId), { ...profileInput, ...initialProfile, instructionsRevision: 0, instructionsUpdatedAt: 1000, id: otherId,
     threadId: archived.id, rootProjectId: archived.projectId, archived: true, avatar: null, updatedAt: 1000 });
   assert.deepEqual(profiles.get(imported.id), {
     id: imported.id, name: 'Legacy Watch', instructions: '', preferences: profileInput.preferences,
-    ...initialSop, threadId: imported.id, rootProjectId: imported.projectId, archived: true, avatar: null, updatedAt: 200,
+    ...initialSop, ...initialProfile, threadId: imported.id, rootProjectId: imported.projectId, archived: true, avatar: null, updatedAt: 200,
   });
   assert.deepEqual(threads.list.mock.calls.map(call => call.arguments[0]).filter(args => args.originPluginId && !args.archived)
     .map(({ limit, offset, includeHidden }) => ({ limit, offset, includeHidden })), [

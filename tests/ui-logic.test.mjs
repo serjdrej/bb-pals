@@ -3,10 +3,11 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
 import { assistantsRpc } from '../rpc.ts';
-import { rememberInterview, selectedInterview } from '../panel-session.ts';
+import { rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview } from '../panel-session.ts';
 import {
   appliedRoutineState, assistantRoute, attentionBadge, automationUrl, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
   builderInputs, editBlueprintProfile, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
+  interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
   rootStartInput, routineInputs, snoozeOptions, timeToMinutes, watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
 } from '../ui-logic.ts';
@@ -35,6 +36,41 @@ test('reopening the builder restores the selected interview or a fresh composer 
   }
 });
 
+test('the builder restores the manual execution selection before submit, scoped to its draft and route', t => {
+  const storage = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
+  } });
+  t.after(() => previous ? Object.defineProperty(globalThis, 'sessionStorage', previous) : delete globalThis.sessionStorage);
+  const draftKey = 'assistant-interview-test';
+  const manual = launchSelection({ ...composerRequest,
+    projectId: 'proj_test', environment: { type: 'reuse', environmentId: 'env_manual' },
+    model: 'anthropic/claude-opus-5-5', providerId: 'opencode2', reasoningLevel: 'medium',
+    permissionMode: 'accept-edits', serviceTier: 'fast',
+  });
+  const route = launchModelRoute(manual);
+  assert.deepEqual(route, { kind: 'environment', environmentId: 'env_manual' });
+  assert.equal(isInterviewComposer('bb.promptbox.contents-plugin-draft-' + draftKey + '-3', draftKey), true);
+  assert.equal(isInterviewComposer('bb.promptbox.contents-plugin-draft-' + draftKey + '-2-3', draftKey), false);
+  assert.ok(!Object.hasOwn(manual, 'input'));
+  rememberInterviewLaunch(draftKey, { selection: manual, manual: true });
+  assert.deepEqual(savedInterviewLaunch(draftKey), { selection: manual, manual: true });
+  assert.equal(savedInterviewLaunch('other-draft'), undefined);
+  const later = { ...manual, environment: { type: 'host', hostId: 'host_lm', workspace: { type: 'unmanaged', path: null } } };
+  rememberInterviewLaunch(draftKey, { selection: later, manual: false });
+  assert.deepEqual(savedInterviewLaunch(draftKey), { selection: later, manual: false });
+  assert.deepEqual(savedInterviewLaunch(draftKey, modelRouteKey(route)), { selection: manual, manual: true });
+  assert.equal(savedInterviewLaunch(draftKey, modelRouteKey(launchModelRoute(later))), undefined);
+  const seed = interviewComposerSeed(manual, manual, manual.permissionMode);
+  assert.deepEqual(z.json().parse(seed), {
+    defaultProjectId: 'proj_test', defaultEnvironment: manual.environment, defaultProviderId: 'opencode2',
+    defaultModel: manual.model, defaultReasoningLevel: 'medium', defaultServiceTier: 'fast', defaultPermissionMode: 'accept-edits',
+  });
+  const check = interviewModelCatalogInput(route, manual, true);
+  assert.deepEqual(assistantsRpc.modelCatalog.input.parse(z.json().parse(check)), check);
+});
+
 test('nested provider JSON retains array positions and omits absent object fields on the composer wire', () => {
   const environment = { type: 'provider', environmentProviderId: 'provider', inputs: { list: [undefined, , { a: undefined, b: 1 }] } };
   const request = { ...composerRequest, environment };
@@ -51,6 +87,7 @@ test('every builder UI call omits absent optional values before BB and strict RP
   const blueprint = structuredClone(architectBlueprint);
   blueprint.profile.preferences.model = { providerId: 'codex', model: 'test', reasoningLevel: 'high', serviceTier: undefined };
   const calls = {
+    modelCatalog: interviewModelCatalogInput({ kind: 'host', hostId: 'host_lm', projectId: undefined }),
     interviewActive: builderInputs.interviewActive(),
     interviewStart: builderInputs.interviewStart(requestId, request),
     interviewGet: builderInputs.interviewGet(interviewId),

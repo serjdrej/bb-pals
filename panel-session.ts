@@ -1,3 +1,6 @@
+import { interviewLaunchSelection, type InterviewLaunchSelection } from './rpc.ts';
+import { launchModelRoute, modelRouteKey } from './ui-logic.ts';
+
 export function sessionValue(key: string, value?: string | null) {
   try {
     if (value === null) sessionStorage.removeItem(key);
@@ -18,4 +21,23 @@ export function selectedInterview() {
 
 export function rememberInterview(selection: string | null | undefined) {
   sessionValue(selectionKey, selection === undefined ? null : selection ?? '');
+}
+type InterviewLaunch = { selection: InterviewLaunchSelection; manual: boolean };
+const launchKey = (draftKey: string, route?: string) => 'bb-assistants.interview.launch.' + draftKey + (route ? '.' + route : '');
+
+export function savedInterviewLaunch(draftKey: string, route?: string): InterviewLaunch | undefined {
+  try {
+    const raw = JSON.parse(sessionValue(launchKey(draftKey, route)) ?? 'null');
+    const selection = interviewLaunchSelection.safeParse(raw?.selection).data;
+    if (selection && typeof raw.manual === 'boolean' && (!route || modelRouteKey(launchModelRoute(selection)) === route))
+      return { selection, manual: raw.manual };
+  } catch { /* A malformed or superseded draft has no restorable selection. */ }
+}
+
+export function rememberInterviewLaunch(draftKey: string, launch: InterviewLaunch) {
+  const route = modelRouteKey(launchModelRoute(launch.selection));
+  if (!route) return;
+  const encoded = JSON.stringify(launch);
+  sessionValue(launchKey(draftKey), encoded);
+  if (launch.manual) sessionValue(launchKey(draftKey, route), encoded);
 }

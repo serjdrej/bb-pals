@@ -6,8 +6,14 @@ import { assistantsRpc, type AssistantPreferences, type AssistantProfile } from 
 import { rootStartInput } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 
+export function useComposerCatalog(enabled: boolean, withModelPlacement = false) {
+  return experimental_useRpcQuery({
+    contract: assistantsRpc, method: 'catalog', input: withModelPlacement ? { withModelPlacement: true } : {}, enabled,
+  });
+}
+
 export function useAssistantComposerDefaults({ hostId, projectId: selectedProject, model }: AssistantPreferences) {
-  const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {}, enabled: !!hostId });
+  const catalog = useComposerCatalog(!!hostId);
   const personalProjectId = catalog.data?.personalProjectId;
   const projectId = selectedProject ?? (hostId ? personalProjectId : undefined) ?? undefined;
   const environment: NewThreadRequest['environment'] | undefined = hostId && projectId

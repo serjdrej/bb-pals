@@ -22,6 +22,7 @@ import { automationsAdapter, failure, recipient, WatchFault, type Automation } f
 import { acceptWatchBatch, inboxUpgradeReason, inspectInstallation, pilotVersion, watchPilotTarget, watchService } from './watch-service.ts';
 import { routineService } from './routine-service.ts';
 import { attentionService } from './attention-service.ts';
+import { modelAdvisor, modelPlacements } from './model-advisor.ts';
 
 async function result<T>(action: () => Promise<T> | T): Promise<Result<T>> {
   try { return { ok: true, data: await action() }; } catch (error) { return failure(error); }
@@ -94,7 +95,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const workThread = db.prepare(`SELECT 1 FROM assistant_work_launches WHERE thread_id=?
     UNION ALL SELECT 1 FROM assistant_inbox_items WHERE work_thread_id=? LIMIT 1`);
   const rootOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
-  const bindRoot = db.prepare(`UPDATE assistant_profiles SET root_thread_id=?, root_start_nonce=NULL
+  const bindRoot = db.prepare(`UPDATE assistant_profiles SET root_thread_id=?, root_start_nonce=NULL,
+    onboarding_state=CASE WHEN onboarding_state='offered' THEN 'closed' ELSE onboarding_state END
     WHERE id=? AND root_thread_id IS NULL AND root_start_nonce IS ?`);
   function roleOf(thread: ThreadRoleInput['thread'], pluginMetadata: ThreadRoleInput['pluginMetadata'],
     pluginOrigin: boolean, historical = false, imported = false) {
@@ -537,7 +539,9 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     }
   });
 
+  const models = modelAdvisor(bb.sdk);
   bb.rpc.register(assistantsRpc, {
+    modelCatalog: input => result(() => models.page(input)),
     interviewStart: input => result(() => architect.start(input)),
     interviewGet: input => result(() => architect.get(input)),
     interviewActive: () => result(architect.active),
@@ -586,6 +590,9 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           instructions: row.instructions,
           instructionsRevision: row.instructions_revision,
           instructionsUpdatedAt: row.instructions_updated_at,
+          profileRevision: row.profile_revision,
+          templateId: row.template_id,
+          onboardingState: row.onboarding_state,
           preferences: preferences.parse(JSON.parse(row.preferences_json)),
           threadId: thread?.id ?? null,
           ...(thread ? { rootProjectId: thread.projectId } : {}),
@@ -595,21 +602,25 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         };
       });
     },
-    async catalog() {
-      const [projects, hosts] = await Promise.all([
+    async catalog({ withModelPlacement }) {
+      const [projects, hosts, config] = await Promise.all([
         bb.sdk.projects.list({ includePersonal: true }),
         bb.sdk.hosts.list(),
+        withModelPlacement ? bb.sdk.system.config().catch(() => null) : null,
       ]);
       return {
         projects: projects.map(project => ({ id: project.id, name: project.kind === 'personal' ? 'Без проекта' : project.name })),
         hosts: hosts.map(host => ({ id: host.id, name: host.name })),
         personalProjectId: projects.find(project => project.kind === 'personal')?.id ?? null,
+        ...(withModelPlacement ? { placement: modelPlacements(hosts, projects, config?.primaryHostId) } : {}),
       };
     },
-    async save({ id, name, instructions, preferences: selected, avatar, expectedInstructionsRevision }) {
+    async save({ id, name, instructions, preferences: selected, avatar, expectedInstructionsRevision, expectedProfileRevision }) {
       if (operations.has(id)) throw new Error('Подождите, пока откроется чат помощника.');
       const previous = transaction(() => {
         const row = readProfile.get(id) as ProfileRow | undefined;
+        if (expectedProfileRevision !== undefined && expectedProfileRevision !== (row?.profile_revision ?? 0))
+          throw new WatchFault('CONFLICT');
         if (expectedInstructionsRevision !== undefined && expectedInstructionsRevision !== (row?.instructions_revision ?? 0))
           throw new WatchFault('CONFLICT');
         writeProfile(id, name, instructions, selected,

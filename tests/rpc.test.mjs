@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { RE2 } from 're2-wasm';
 import {
   assistantAvatar, assistantsRpc, blueprintSchema, blueprintSet, dryReport, dryRunState, rpcFailure, runView,
   watchAlert, watchConfig, watchErrorCode, watchView,
@@ -12,6 +13,7 @@ import { harness } from './server-fixture.mjs';
 const save = assistantsRpc.save.input;
 const list = assistantsRpc.list.output;
 const start = assistantsRpc.start.input;
+const initialProfile = { profileRevision: 0, templateId: null, onboardingState: 'none' };
 
 test('save accepts legacy profiles and trims name and instructions', () => {
   assert.deepEqual(save.parse({ ...profileInput, name: ' bb Watch ', instructions: '\nCheck releases and pull requests. ' }), profileInput);
@@ -29,6 +31,29 @@ test('save rejects invalid profile IDs, names, instructions and preferences', ()
   for (const patch of invalid) {
     assert.equal(save.safeParse({ ...profileInput, ...patch }).success, false, JSON.stringify(patch));
   }
+  assert.equal(save.parse({ ...profileInput, expectedProfileRevision: 3 }).expectedProfileRevision, 3);
+  assert.equal(save.safeParse({ ...profileInput, expectedProfileRevision: -1 }).success, false);
+});
+
+test('modelCatalog has a strict, JSON-safe route union and coherently scoped manual inputs', () => {
+  const { input, output } = assistantsRpc.modelCatalog;
+  const host = { kind: 'host', hostId: 'host_lm', projectId: 'proj_test' };
+  const environment = { kind: 'environment', environmentId: 'env_test' };
+  const choice = { providerId: 'opencode2', selectedModel: 'openrouter/model:free', reasoningLevel: 'medium' };
+  for (const value of [{ route: host, tier: 'architect' }, { route: environment, tier: 'light', ...choice },
+    { route: host, tier: 'deep', ...choice, serviceTier: 'fast', refresh: true }]) {
+    assert.deepEqual(input.parse(z.json().parse(value)), value);
+    assert.deepEqual(input.parse(JSON.parse(JSON.stringify(value))), value);
+  }
+  for (const value of [
+    { route: { ...host, environmentId: 'env_test' } }, { route: { ...environment, projectId: 'proj_test' } },
+    { route: { ...host, projectId: undefined } }, { route: { kind: 'host' } }, { route: { ...host, hostId: 'u@domain.test' } },
+    { providerId: undefined }, { providerId: null }, { selectedModel: 'a' }, { reasoningLevel: 'medium' },
+    { providerId: 'codex', selectedModel: '/host/private' }, { cursor: 'unknown' }, { refresh: true },
+    { ...choice, refresh: true, cursor: 'a'.repeat(64) + '.25' }, { detail: 'secret' }, { tier: 'high' },
+  ]) assert.equal(input.safeParse({ route: environment, tier: 'architect', ...value }).success, false, JSON.stringify(value));
+  assert.equal(z.toJSONSchema(input, { io: 'input' }).type, 'object');
+  assert.doesNotThrow(() => z.toJSONSchema(output));
 });
 
 test('avatar v1 accepts preset, icon, emoji sequences and initials', () => {
@@ -56,12 +81,12 @@ test('avatar rejects unknown versions and kinds, invalid IDs, colors and lengths
   assert.equal(save.safeParse({ ...profileInput, avatar: invalid[0] }).success, false);
 });
 
-test('list requires the v0.4 fields and an integer nonnegative timestamp', () => {
+test('list requires revision and onboarding fields and an integer nonnegative timestamp', () => {
   const { avatar, ...remaining } = { ...profileInput, threadId: null, avatar: null, archived: false, updatedAt: 0 };
-  const profile = { ...remaining, avatar, instructionsRevision: 0, instructionsUpdatedAt: null };
+  const profile = { ...remaining, ...initialProfile, avatar, instructionsRevision: 0, instructionsUpdatedAt: null };
   assert.deepEqual(list.parse([profile]), [profile]);
   assert.equal(list.safeParse([remaining]).success, false);
-  for (const patch of [{ archived: 'false' }, { updatedAt: -1 }, { updatedAt: 0.5 }]) {
+  for (const patch of [{ archived: 'false' }, { updatedAt: -1 }, { updatedAt: 0.5 }, { profileRevision: -1 }, { onboardingState: 'invalid' }]) {
     assert.equal(list.safeParse([{ ...profile, ...patch }]).success, false);
   }
 });
@@ -82,7 +107,7 @@ test('start rejects invalid send times and missing or malformed composer input',
 
 test('legacy RPC inputs and outputs preserve their original shapes and unknown-key behavior', () => {
   const checks = [
-    ['list', {}, [{ ...profileInput, instructionsRevision: 0, instructionsUpdatedAt: null, threadId: 'thr_linked', avatar: null, archived: false, updatedAt: 2 }]],
+    ['list', {}, [{ ...profileInput, ...initialProfile, instructionsRevision: 0, instructionsUpdatedAt: null, threadId: 'thr_linked', avatar: null, archived: false, updatedAt: 2 }]],
     ['catalog', {}, { projects: [{ id: 'proj_one', name: 'Project' }], hosts: [{ id: 'host_one', name: 'Host' }], personalProjectId: null }],
     ['save', profileInput, { id: assistantId }],
     ['discardDraft', { id: 'thr_legacy' }, { discarded: false }],
@@ -504,7 +529,7 @@ test('native tool JSON Schema patterns avoid unsupported RE2 syntax and accept m
     for (const [key, value] of Object.entries(schema)) {
       const childPath = `${path}/${key}`;
       if (key === 'pattern' && typeof value === 'string') {
-        assert.doesNotMatch(value, /\(\?(?:[!=]|<[!=])|\\[1-9]/, childPath);
+        assert.doesNotThrow(() => new RE2(value, 'u'), childPath);
       }
       checkPatterns(value, childPath);
     }

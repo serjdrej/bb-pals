@@ -212,4 +212,49 @@ SELECT 'routine_' || lower(hex(randomblob(16))), id, 'legacy',
        watch_revision, created_at, coalesce(updated_at,created_at)
 FROM assistant_profiles WHERE watch_project_id IS NOT NULL OR watch_automation_id IS NOT NULL;
 `,
+    `CREATE TABLE assistant_templates (
+  id TEXT PRIMARY KEY NOT NULL CHECK(substr(id,1,5)='user:' AND length(id)>5),
+  definition_json TEXT NOT NULL CHECK(length(CAST(definition_json AS BLOB))<=262144 AND
+    CASE WHEN json_valid(definition_json) THEN json_type(definition_json)='object' ELSE 0 END),
+  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1),
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX assistant_templates_updated ON assistant_templates(updated_at DESC,id);
+
+ALTER TABLE assistant_profiles ADD COLUMN template_id TEXT;
+ALTER TABLE assistant_profiles ADD COLUMN onboarding_state TEXT NOT NULL DEFAULT 'none'
+  CHECK(onboarding_state IN ('none','offered','closed') AND (onboarding_state='none' OR template_id IS NOT NULL));
+ALTER TABLE assistant_profiles ADD COLUMN profile_revision INTEGER NOT NULL DEFAULT 0
+  CHECK(typeof(profile_revision)='integer' AND profile_revision>=0);
+CREATE TRIGGER profile_edit_revision AFTER UPDATE OF name,instructions,avatar_json,preferences_json ON assistant_profiles
+WHEN OLD.name IS NOT NEW.name OR OLD.instructions IS NOT NEW.instructions OR
+  OLD.avatar_json IS NOT NEW.avatar_json OR OLD.preferences_json IS NOT NEW.preferences_json
+BEGIN
+  UPDATE assistant_profiles SET profile_revision=OLD.profile_revision+1 WHERE id=NEW.id;
+END;
+
+ALTER TABLE assistant_interviews ADD COLUMN target_assistant_id TEXT REFERENCES assistant_profiles(id) ON DELETE CASCADE;
+ALTER TABLE assistant_interviews ADD COLUMN base_digest TEXT CHECK((base_digest IS NULL)=(target_assistant_id IS NULL));
+ALTER TABLE assistant_interviews ADD COLUMN source_template_id TEXT;
+ALTER TABLE assistant_interviews ADD COLUMN source_template_revision INTEGER CHECK(
+  (source_template_id IS NULL)=(source_template_revision IS NULL) AND
+  (source_template_revision IS NULL OR (typeof(source_template_revision)='integer' AND source_template_revision>=1)));
+CREATE INDEX assistant_interviews_target ON assistant_interviews(target_assistant_id,updated_at DESC)
+  WHERE target_assistant_id IS NOT NULL;
+
+CREATE TABLE assistant_routine_seeds (
+  id TEXT PRIMARY KEY NOT NULL,
+  assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+  definition_json TEXT NOT NULL CHECK(CASE WHEN json_valid(definition_json) THEN json_type(definition_json)='object' ELSE 0 END),
+  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1),
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX assistant_routine_seeds_owner ON assistant_routine_seeds(assistant_id,created_at,id);
+
+CREATE TABLE assistant_template_receipts (
+  request_id TEXT PRIMARY KEY NOT NULL, request_hash TEXT NOT NULL,
+  result_json TEXT NOT NULL CHECK(CASE WHEN json_valid(result_json) THEN json_type(result_json)='object' ELSE 0 END),
+  created_at INTEGER NOT NULL
+);
+`,
 ];

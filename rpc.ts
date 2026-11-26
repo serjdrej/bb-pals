@@ -40,6 +40,9 @@ const profileInput = z.object({
 const profile = profileInput.extend({
   instructionsRevision: z.int().nonnegative(),
   instructionsUpdatedAt: z.int().nonnegative().nullable(),
+  profileRevision: z.int().nonnegative(),
+  templateId: z.string().nullable(),
+  onboardingState: z.enum(['none', 'offered', 'closed']),
   threadId: z.string().nullable(),
   rootProjectId: z.string().optional(),
   avatar: assistantAvatar.nullable(),
@@ -313,6 +316,11 @@ const workRequest = z.strictObject({
     serviceTier: inputSource, permissionMode: inputSource }),
   environment, input: z.array(promptInput).min(1), sendAt: ms.optional(),
 });
+export const interviewLaunchSelection = workRequest.pick({
+  projectId: true, environment: true, providerId: true, model: true, reasoningLevel: true,
+  serviceTier: true, permissionMode: true,
+});
+export type InterviewLaunchSelection = z.infer<typeof interviewLaunchSelection>;
 const counts = { open: revision, urgent: revision };
 const workPreferences = preferences.strict().extend({ model: model.strict().nullable() });
 const wake = { serverNow: ms, nextWakeAt: ms.nullable() };
@@ -493,7 +501,50 @@ const blueprintTags = ({ interviewId }: { interviewId: string }) => ['blueprint'
 export const architectCatalogInput = z.strictObject({ after: profileId.optional(),
   target: z.strictObject({ projectId, repo: githubRepo, number: positiveInt.optional() }).optional() });
 
+export const catalogId = z.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/);
+export const catalogModelId = z.string().max(500).regex(/^@?[A-Za-z0-9][A-Za-z0-9_.+-]*(?:\/@?[A-Za-z0-9][A-Za-z0-9_.+-]*)*(?::[A-Za-z0-9_.+-]+)?$/);
+export const modelEffort = z.string().max(64).regex(/^[A-Za-z0-9_-]*$/);
+export const modelRoute = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('host'), hostId: catalogId, projectId: catalogId.optional() }),
+  z.strictObject({ kind: z.literal('environment'), environmentId: catalogId }),
+]);
+const modelTier = z.enum(['light', 'balanced', 'deep']);
+const recommendationTier = z.enum([...modelTier.options, 'architect']);
+const modelSelection = z.strictObject({ providerId: catalogId, model: catalogModelId, reasoningLevel: modelEffort,
+  serviceTier: catalogId.optional() });
+const catalogEntry = z.strictObject({ providerId: catalogId, model: catalogModelId, tier: modelTier,
+  confidence: z.enum(['family', 'fallback']), isDefault: z.boolean(), selectedOnly: z.boolean(),
+  reasoningDiscovery: z.enum(['known', 'unknown']), reasoningLevels: z.array(modelEffort).max(32),
+  serviceTiers: z.array(catalogId).max(32) });
+const modelProvider = z.strictObject({ id: catalogId, scope: z.enum(['host', 'workspace']),
+  status: z.enum(['ready', 'workspace_required', 'empty', 'missing_executable', 'auth_required', 'provider_unavailable', 'timeout', 'failed']) });
+const modelReason = z.strictObject({ code: z.enum(['manual', 'manual_unavailable', 'project_provider', 'global_provider',
+  'provider_order', 'fallback_provider', 'no_match']), message });
+const catalogPlacement = z.strictObject({ route: modelRoute, hostId: catalogId, hostName: z.string().max(128),
+  projectId: catalogId.nullable(), projectName: z.string().max(128).nullable() });
+const modelCatalogInput = z.strictObject({ route: modelRoute, tier: recommendationTier,
+  providerId: catalogId.optional(), selectedModel: catalogModelId.optional(), reasoningLevel: modelEffort.optional(),
+  serviceTier: catalogId.optional(), cursor: z.string().max(80).regex(/^[a-f0-9]{64}\.[1-9][0-9]*$/).optional(),
+  refresh: z.literal(true).optional() }).refine(input =>
+  (input.selectedModel === undefined || input.providerId !== undefined) &&
+  (input.reasoningLevel === undefined || input.selectedModel !== undefined) &&
+  (input.serviceTier === undefined || input.reasoningLevel !== undefined) &&
+  (!input.refresh || (input.reasoningLevel !== undefined && input.cursor === undefined)) && z.json().safeParse(input).success);
+const modelCatalogOutput = z.strictObject({ placement: catalogPlacement, providers: z.array(modelProvider).max(128),
+  models: z.array(catalogEntry).max(25), shortlist: z.array(catalogEntry).max(8),
+  recommendation: modelSelection.nullable(), reason: modelReason, manualReason: modelReason.nullable(),
+  automaticRecommendation: modelSelection.nullable(), automaticReason: modelReason,
+  nextCursor: z.string().max(80).nullable() });
+export type ModelRoute = z.infer<typeof modelRoute>;
+export type ModelPlacement = z.infer<typeof catalogPlacement>;
+export type ModelCatalogEntry = z.infer<typeof catalogEntry>;
+export type ModelProvider = z.infer<typeof modelProvider>;
+export type ModelSelection = z.infer<typeof modelSelection>;
+export type ModelRecommendationTier = z.infer<typeof recommendationTier>;
+export type ModelReason = z.infer<typeof modelReason>;
+
 export const assistantsRpc = defineRpcContract({
+  modelCatalog: { input: modelCatalogInput, output: resultSchema(modelCatalogOutput) },
   interviewStart: { input: z.strictObject({ requestId: uuid, request: workRequest.refine(request =>
     request.input.some(item => item.type === 'text' && item.text.trim().length > 0)) }), output: resultSchema(interviewView) },
   interviewGet: { input: z.strictObject(interviewKey), tags: interviewTags, output: resultSchema(interviewView) },
@@ -519,14 +570,19 @@ export const assistantsRpc = defineRpcContract({
   routineRetry: { input: z.strictObject({ ...routineKey, requestId: uuid }), output: routineResult },
   list: { input: z.object({}), output: z.array(profile), tags: assistantTag },
   catalog: {
-    input: z.object({}),
+    input: z.object({ withModelPlacement: z.literal(true).optional() }),
     output: z.object({
       projects: z.array(catalogOption),
       hosts: z.array(catalogOption),
       personalProjectId: z.string().nullable(),
+      placement: z.strictObject({ primaryHostId: catalogId.nullable(),
+        hosts: z.array(z.strictObject({ id: catalogId, name: z.string().max(128) })),
+        projects: z.array(z.strictObject({ id: catalogId, name: z.string().max(128), hostIds: z.array(catalogId) })),
+      }).optional(),
     }),
   },
-  save: { input: profileInput.extend({ avatar: assistantAvatar.nullable().optional(), expectedInstructionsRevision: revision.optional() }), output: z.object({ id: profileId }) },
+  save: { input: profileInput.extend({ avatar: assistantAvatar.nullable().optional(), expectedInstructionsRevision: revision.optional(),
+    expectedProfileRevision: revision.optional() }), output: z.object({ id: profileId }) },
   discardDraft: { input: z.object({ id: profileId }), output: z.object({ discarded: z.boolean() }) },
   start: {
     input: z.object({ id: profileId, request: composerRequest }),

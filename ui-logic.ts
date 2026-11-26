@@ -3,7 +3,8 @@ import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, t
   type Blueprint, type BlueprintApplyResult, type RoutineView, type RpcData, type RpcInput, type RunView,
   type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
-import { ghPull, httpsUrl, profileId } from './rpc.ts';
+import { ghPull, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
+  type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
 
 export const profileGroups = [
   ['active', 'Активные'],
@@ -142,6 +143,60 @@ export function omitUndefined<T>(value: T): T {
 }
 
 export const rootStartInput = (id: string, request: NewThreadRequest) => ({ id, request: omitUndefined(request) });
+
+export function launchSelection(value: Partial<InterviewLaunchSelection>): InterviewLaunchSelection | undefined {
+  return interviewLaunchSelection.safeParse(omitUndefined({
+    projectId: value.projectId, environment: value.environment, providerId: value.providerId, model: value.model,
+    reasoningLevel: value.reasoningLevel, serviceTier: value.serviceTier, permissionMode: value.permissionMode,
+  })).data;
+}
+
+export function launchModelRoute({ environment, projectId }: Pick<InterviewLaunchSelection, 'environment' | 'projectId'>) {
+  if (environment.type === 'reuse')
+    return modelRoute.safeParse({ kind: 'environment', environmentId: environment.environmentId }).data;
+  const hostId = environment.type === 'host' ? environment.hostId
+    : environment.type === 'provider' && environment.machine?.type === 'existing' ? environment.machine.hostId : undefined;
+  return hostId ? modelRoute.safeParse({ kind: 'host', hostId, projectId }).data : undefined;
+}
+
+export const modelRouteKey = (route: ModelRoute | undefined) => route?.kind === 'host'
+  ? JSON.stringify(['host', route.hostId, route.projectId ?? null])
+  : route ? JSON.stringify(['environment', route.environmentId]) : '';
+
+export function matchingModelCatalog(route: ModelRoute | undefined, data: RpcData<'modelCatalog'> | undefined) {
+  return data && modelRouteKey(data.placement.route) === modelRouteKey(route) ? data : undefined;
+}
+
+export function interviewModelCatalogInput(route: ModelRoute, selection?: ModelSelection, refresh = false): RpcInput<'modelCatalog'> {
+  return omitUndefined({
+    route, tier: 'architect',
+    ...(selection ? { providerId: selection.providerId, selectedModel: selection.model,
+      reasoningLevel: selection.reasoningLevel, serviceTier: selection.serviceTier } : {}),
+    ...(refresh ? { refresh: true as const } : {}),
+  });
+}
+
+export function interviewComposerSeed(
+  placement: Pick<InterviewLaunchSelection, 'projectId' | 'environment'>,
+  model: ModelSelection | null | undefined, permissionMode?: NewThreadRequest['permissionMode'],
+) {
+  return omitUndefined({
+    defaultProjectId: placement.projectId, defaultEnvironment: placement.environment,
+    defaultProviderId: model?.providerId, defaultModel: model?.model, defaultReasoningLevel: model?.reasoningLevel,
+    defaultServiceTier: model?.serviceTier, defaultPermissionMode: permissionMode,
+  });
+}
+
+// BB exposes the embedded composer's prompt-draft storage key as its handle key.
+export function isInterviewComposer(key: string, draftKey: string) {
+  const prefix = 'bb.promptbox.contents-plugin-draft-' + encodeURIComponent(draftKey) + '-';
+  return key.startsWith(prefix) && /^\d+$/.test(key.slice(prefix.length));
+}
+
+export function sameExecution(a: ModelSelection, b: ModelSelection | undefined | null) {
+  return !!b && a.providerId === b.providerId && a.model === b.model &&
+    a.reasoningLevel === b.reasoningLevel && (a.serviceTier ?? 'default') === (b.serviceTier ?? 'default');
+}
 
 export function workStartInput(owner: RpcInput<'workPrepare'>,
   { requestId, itemRevision }: Pick<RpcData<'workPrepare'>, 'requestId' | 'itemRevision'>,

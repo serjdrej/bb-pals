@@ -1,12 +1,12 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
-  experimental_NewThreadComposer as NewThreadComposer, experimental_useRpcQuery, ThreadChat, useRpc, type NewThreadRequest,
+  experimental_useRpcQuery, ThreadChat, useRpc, type NewThreadRequest,
 } from '@get-bb/plugin-sdk/app';
 import { rememberInterview, selectedInterview, sessionValue } from '../panel-session.ts';
 import { assistantsRpc, type AssistantPreferences, type AssistantProfile, type RpcData } from '../rpc.ts';
 import { builderInputs, type BuilderDraft } from '../ui-logic.ts';
 import { BlueprintEditor } from './BlueprintEditor.tsx';
-import { ComposerCatalogState, useAssistantComposerDefaults } from './FirstChat.tsx';
+import { InterviewComposer } from './InterviewComposer.tsx';
 import { defaultPreferences } from './ProfileEditor.tsx';
 
 type Interview = RpcData<'interviewGet'>;
@@ -62,7 +62,6 @@ export function AssistantBuilder({ mobile, profiles, manualForm, onOpen }: {
     activeInterview?.interviewId === interviewId ? activeInterview ?? undefined : undefined));
   const composing = selection === null || interview?.state === 'failed' || (!!reservation && interview?.state !== 'open') ||
     (selection === undefined && !reservation && active.data?.ok && active.data.data === null) || requestMissing;
-  const { props: composerProps, waitingForCatalog, catalog } = useAssistantComposerDefaults(preferences);
   const showChat = mode === 'interview' && (!mobile || tab === 'interview');
   const showDraft = mode === 'manual' || (!!interview && (!mobile || tab === 'blueprint'));
   const showTabs = mobile && mode === 'interview' && !!interview;
@@ -174,10 +173,10 @@ export function AssistantBuilder({ mobile, profiles, manualForm, onOpen }: {
       setUnknownStart(true);
       const response = await rpc.call('interviewStart', input);
       if (!response.ok) throw new BuilderActionError(response.message);
-      const { projectId, environment, providerId, model, reasoningLevel, serviceTier } = input.request;
+      const { projectId, environment } = input.request;
       latestPreferences.current = {
         projectId, hostId: environment.type === 'host' ? environment.hostId ?? null : null,
-        model: { providerId, model, reasoningLevel, ...(serviceTier === undefined ? {} : { serviceTier }) },
+        model: null,
       };
       record(response.data);
       if (response.data.state === 'failed') {
@@ -290,13 +289,8 @@ export function AssistantBuilder({ mobile, profiles, manualForm, onOpen }: {
           <ThreadChat key={interview.threadId} threadId={interview.threadId} variant="full" className="min-h-0 flex-1" />}
         <div className="assistants-main-scroll assistants-builder-intro"
           hidden={interview?.state === 'open' && !!interview.threadId && !verifyingStart}>
-          {composing && (waitingForCatalog
-            ? <ComposerCatalogState catalog={catalog} loadingLabel="Загрузка настроек интервью…" />
-            : <div inert={verifyingStart || busy}>
-              <NewThreadComposer key={composeKey} className="assistants-first-composer" layout="document"
-                draftKey={'assistant-interview-' + composeKey} placeholder="Какую задачу должен решать помощник?"
-                {...composerProps} onSubmit={start} />
-            </div>)}
+          {composing && <InterviewComposer key={composeKey} draftKey={'assistant-interview-' + composeKey}
+            preferences={preferences} disabled={verifyingStart || busy} onSubmit={start} />}
           {verifyingStart && <div className="assistants-item-inset">
             <p role="status">Проверяем, создан ли тред интервью.</p>
             <button type="button" className="assistants-button" disabled={busy} ref={recoveryButton} onClick={reconcile}>Сверить запуск</button>
