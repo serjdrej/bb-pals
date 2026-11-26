@@ -5,7 +5,7 @@ import {
 } from '@get-bb/plugin-sdk/app';
 import { sessionValue } from '../panel-session.ts';
 import { assistantsRpc, type AssistantProfile, type BlueprintApplyResult, type RoutineView } from '../rpc.ts';
-import { appliedRoutineState, blueprintResultRoute, omitUndefined, oneOffDestination, routineInputs, routineStatusLabels, type AppliedRoutine } from '../ui-logic.ts';
+import { appliedRoutineState, blueprintResultRoute, oneOffDestination, oneOffSpawnInput, routineInputs, routineStatusLabels, type AppliedRoutine } from '../ui-logic.ts';
 import { ComposerCatalogState, useAssistantComposerDefaults } from './FirstChat.tsx';
 import { useRoutineAction } from './RoutinesPanel.tsx';
 import { WorkLaunchPanel } from './WorkLaunchPanel.tsx';
@@ -76,7 +76,7 @@ function BbComposer({ seed }: { seed: ReturnType<typeof oneOffDestination> }) {
 
   function submit(request: NewThreadRequest) {
     if (submission.current) return submission.current;
-    submission.current = sdk.threads.spawn({ ...omitUndefined(request), visibility: 'visible' })
+    submission.current = sdk.threads.spawn(oneOffSpawnInput(request))
       .then(thread => {
         sessionValue(key, thread.id);
         setThreadId(thread.id);

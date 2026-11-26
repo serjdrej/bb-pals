@@ -134,7 +134,7 @@ export function workPrepareInput(assistantId: string, itemId?: string): RpcInput
 
 // The SDK may include absent optional values in nested composer and picker objects.
 export function omitUndefined<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(omitUndefined) as T;
+  if (Array.isArray(value)) return Array.from(value, field => field === undefined ? null : omitUndefined(field)) as T;
   if (value === null || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value)
     .filter(([, field]) => field !== undefined)
@@ -189,6 +189,10 @@ export function blueprintResultRoute(result: Exclude<BlueprintApplyResult, { out
 
 export function oneOffDestination(result: Extract<BlueprintApplyResult, { outcome: 'one_off' }>, interviewId: string) {
   return { initialPrompt: result.initialPrompt, preferences: result.preferences, draftKey: 'assistant-one-off-' + interviewId };
+}
+
+export function oneOffSpawnInput(request: NewThreadRequest) {
+  return { ...omitUndefined(request), visibility: 'visible' as const, pluginMetadata: { kind: 'assistant-one-off' } };
 }
 
 type CreatedAssistant = Extract<BlueprintApplyResult, { outcome: 'new_assistant' }>;

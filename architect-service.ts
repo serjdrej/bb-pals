@@ -218,12 +218,13 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
       throw new WatchFault('UNAVAILABLE', 'Не удалось проверить каскад архивации.');
     });
     const cascade = preview.threads.find(entry => entry.threadId === threadId);
-    // The cascade API describes visible threads. Check descendants separately
-    // when it omits the hidden interview root.
-    const dependents = cascade ? cascade.cascadeThreadIds.filter(id => id !== threadId) :
-      await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeHidden: true })
-        .then(reply => reply.threads.find(entry => entry.threadId === threadId)?.descendantIds)
-        .catch(() => undefined);
+    const hasVisibleDependents = cascade?.cascadeThreadIds.some(id => id !== threadId);
+    if (hasVisibleDependents)
+      throw new WatchFault('CONFLICT', 'У интервью есть зависимые треды. Сначала разберите их.', row.revision);
+    // Even a returned cascade entry omits hidden descendants.
+    const dependents = await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeHidden: true })
+      .then(reply => reply.threads.find(entry => entry.threadId === threadId)?.descendantIds)
+      .catch(() => undefined);
     if (!dependents) throw new WatchFault('UNAVAILABLE', 'Не удалось проверить зависимые треды интервью.');
     if (dependents.length)
       throw new WatchFault('CONFLICT', 'У интервью есть зависимые треды. Сначала разберите их.', row.revision);
@@ -313,7 +314,7 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
         throw new WatchFault('UNAVAILABLE', 'Выбранная машина сейчас недоступна.');
     }
     if (!model) return;
-    const options = { projectId: projectId ?? undefined, providerId: model.providerId };
+    const options = { ...(projectId ? { projectId } : {}), providerId: model.providerId };
     const catalog = await bb.sdk.providers.models(hostId ? { ...options, hostId } : options).catch(() => {
       throw new WatchFault('UNAVAILABLE', 'Не удалось проверить доступные модели.');
     });

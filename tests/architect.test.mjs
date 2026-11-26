@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { architectToolNames } from '../work-roles.ts';
+import { oneOffSpawnInput } from '../ui-logic.ts';
 import { architectBlueprint, architectRitual, architectWatcher, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 import { flush, harness, makeThread } from './server-fixture.mjs';
 
@@ -103,6 +104,7 @@ test('a lost interviewStart response is recoverable by the original request ID a
   assert.notEqual(second.threadId, first.threadId);
   assert.equal((await h.rpc('interviewGet', { interviewId: first.interviewId })).state, 'open');
   h.threads.experimental_listCascade = async () => ({ threads: [{ threadId: first.threadId, cascadeThreadIds: [first.threadId] }] });
+  h.threads.experimental_listDescendants = async () => ({ threads: [{ threadId: first.threadId, descendantIds: [] }] });
   h.threads.archive = async ({ threadId }) => {
     assert.equal(threadId, first.threadId);
     h.rows.find(row => row.id === threadId).archivedAt = Date.now();
@@ -425,6 +427,11 @@ test('apply validates the project, machine and model before writing local data',
   assert.deepEqual(options.mock.calls.map(call => call.arguments[0]), [{ projectId, hostId: 'host_test', providerId: 'codex' }]);
   options.mock.mockImplementation(async () => ({ models: [{ id: model.model, model: model.model }], modelLoadError: null }));
   assert.deepEqual((await h.rpc('blueprintApply', { ...input, expectedRevision: 3 })).preferences, selected);
+  const next = await h.launch();
+  const projectless = { projectId: null, hostId: null, model };
+  await h.rpc('blueprintEdit', { interviewId: next.interviewId, expectedRevision: 0, blueprint: { ...oneOff, preferences: projectless } });
+  await h.rpc('blueprintApply', { interviewId: next.interviewId, expectedRevision: 1, requestId: randomUUID() });
+  assert.deepEqual(options.mock.calls.at(-1).arguments[0], { providerId: 'codex' });
 });
 
 test('add_routine uses the selected owner and one_off prepares work without sending', async t => {
@@ -446,6 +453,15 @@ test('add_routine uses the selected owner and one_off prepares work without send
   assert.deepEqual(await h.rpc('blueprintApply', { ...idempotency, requestId: randomUUID(), interviewId: work.interviewId }), transition);
   assert.deepEqual(h.counts(), { profiles: 1, memory_blocks: 0, routines: 1, routine_ops: 1 });
   assert.equal(h.threads.spawn.mock.callCount(), 2);
+});
+
+test('a confirmed one-off BB chat stays out of assistant imports, including a fresh scan', async t => {
+  const input = oneOffSpawnInput(composerRequest);
+  const thread = makeThread('thr_once', { visibility: input.visibility });
+  const h = fixture(t, { rows: [thread], importedId: thread.id, metadata: new Map([[thread.id, input.pluginMetadata]]) });
+  assert.equal(input.visibility, 'visible');
+  assert.deepEqual(await h.call('list'), []);
+  assert.deepEqual(h.configureThread(thread), empty);
 });
 
 test('archive revokes tools before BB settles, reconciles a lost reply and blocks a cascade', async t => {
@@ -477,6 +493,14 @@ test('archive revokes tools before BB settles, reconciles a lost reply and block
   assert.equal(h.threads.archive.mock.callCount(), 1);
   assert.equal(other.thread.archivedAt, null);
   assert.deepEqual(h.configureThread(other.thread), empty);
+  h.threads.experimental_listCascade.mock.mockImplementation(async () => ({
+    threads: [{ threadId: other.thread.id, cascadeThreadIds: [other.thread.id] }],
+  }));
+  h.threads.experimental_listDescendants.mock.mockImplementation(async () => ({
+    threads: [{ threadId: other.thread.id, descendantIds: ['thr_hidden'] }],
+  }));
+  assert.equal((await h.call('interviewArchive', { ...archive, interviewId: other.interviewId })).code, 'CONFLICT');
+  assert.equal(h.threads.archive.mock.callCount(), 1);
 });
 
 test('live tool checks reject metadata changes, external archive and conflicting local bindings', async t => {

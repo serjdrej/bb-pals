@@ -442,7 +442,7 @@ export function automationsAdapter(sdk: BbPluginApi['sdk']) {
       return active.trigger;
     },
     async setEnabled(k: WatchTarget, enabled: boolean) {
-      checkPair(await rpc(enabled ? 'automations_resume' : 'automations_pause', k, automation), k);
+      checkPair(await rpc(enabled ? 'automations_resume' : 'automations_pause', k, z.union([detail, automation]), true), k);
     },
     async run(k: WatchTarget, requestId: string, recognized: boolean) {
       const result = await rpc(

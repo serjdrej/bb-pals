@@ -3,16 +3,45 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
 import { assistantsRpc } from '../rpc.ts';
+import { rememberInterview, selectedInterview } from '../panel-session.ts';
 import {
   appliedRoutineState, assistantRoute, attentionBadge, automationUrl, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
   builderInputs, editBlueprintProfile, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
-  routineInputs, snoozeOptions, timeToMinutes, watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
+  rootStartInput, routineInputs, snoozeOptions, timeToMinutes, watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
 const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+
+test('reopening the builder restores the selected interview or a fresh composer in this session', () => {
+  const storage = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
+  } });
+  try {
+    assert.equal(selectedInterview(), undefined);
+    rememberInterview(interviewId);
+    assert.equal(selectedInterview(), interviewId);
+    rememberInterview(null);
+    assert.equal(selectedInterview(), null);
+    rememberInterview(undefined);
+    assert.equal(selectedInterview(), undefined);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous);
+    else delete globalThis.sessionStorage;
+  }
+});
+
+test('nested provider JSON retains array positions and omits absent object fields on the composer wire', () => {
+  const environment = { type: 'provider', environmentProviderId: 'provider', inputs: { list: [undefined, , { a: undefined, b: 1 }] } };
+  const request = { ...composerRequest, environment };
+  for (const input of [rootStartInput(assistantId, request), builderInputs.interviewStart(requestId, request)]) {
+    assert.deepEqual(z.json().parse(input).request.environment.inputs, { list: [null, null, { b: 1 }] });
+  }
+});
 
 test('every builder UI call omits absent optional values before BB and strict RPC validation', () => {
   const request = { ...composerRequest, serviceTier: undefined, sendAt: undefined,

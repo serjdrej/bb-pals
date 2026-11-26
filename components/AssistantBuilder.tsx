@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type Reac
 import {
   experimental_NewThreadComposer as NewThreadComposer, experimental_useRpcQuery, ThreadChat, useRpc, type NewThreadRequest,
 } from '@get-bb/plugin-sdk/app';
-import { sessionValue } from '../panel-session.ts';
+import { rememberInterview, selectedInterview, sessionValue } from '../panel-session.ts';
 import { assistantsRpc, type AssistantPreferences, type AssistantProfile, type RpcData } from '../rpc.ts';
 import { builderInputs, type BuilderDraft } from '../ui-logic.ts';
 import { BlueprintEditor } from './BlueprintEditor.tsx';
@@ -33,7 +33,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, onOpen }: {
 }) {
   const rpc = useRpc<typeof assistantsRpc>();
   const active = experimental_useRpcQuery({ contract: assistantsRpc, method: 'interviewActive', input: builderInputs.interviewActive() });
-  const [selection, setSelection] = useState<string | null>();
+  const [selection, setSelection] = useState<string | null | undefined>(() => selectedInterview());
   const [reservation, setReservation] = useState(() => sessionValue(pendingKey));
   const [history, setHistory] = useState(() => (sessionValue(historyKey) ?? '').split(',')
     .filter(interviewId => assistantsRpc.interviewGet.input.safeParse(builderInputs.interviewGet(interviewId)).success));
@@ -105,6 +105,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, onOpen }: {
     if (!reservation || pending.current || unknownStart || interview?.interviewId !== reservation ||
       interview.state === 'starting' || interview.state === 'uncertain') return;
     setSelection(interview.interviewId);
+    rememberInterview(interview.interviewId);
     sessionValue(pendingKey, null);
     setReservation(undefined);
     if (interview.state === 'failed') startId.current = undefined;
@@ -120,6 +121,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, onOpen }: {
     }
     startId.current = next === reservation ? reservation : undefined;
     setSelection(next);
+    rememberInterview(next);
     setError('');
     setUnknownStart(false);
     setRequestMissing(false);
@@ -134,6 +136,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, onOpen }: {
   function record(view: Interview) {
     setObserved(view);
     setSelection(view.interviewId);
+    rememberInterview(view.state === 'archived' ? undefined : view.interviewId);
     remember(view.interviewId);
     setUnknownStart(false);
     setRequestMissing(false);
@@ -212,6 +215,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, onOpen }: {
     if (stored !== undefined) input.expectedRevision = Number(stored);
     void run(async () => {
       setSelection(interview.interviewId);
+      rememberInterview(interview.interviewId);
       remember(interview.interviewId);
       sessionValue(archiveKey, String(input.expectedRevision));
       setArchiveRetry(interview.interviewId);

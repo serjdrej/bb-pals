@@ -109,7 +109,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
 
   type Thread = Awaited<ReturnType<typeof bb.sdk.threads.list>>[number];
-  async function withMetadata(page: Thread[]) {
+  async function withMetadata<T extends { id: string }>(page: T[]) {
     if (!page.length) return [];
     // A successful batch omits absent namespaces. A rejected batch aborts the
     // scan, so it cannot grant a binding or advance the reconciliation marker.
@@ -154,7 +154,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     const [{ threadId }, marker] = await Promise.all([settings.get(), bb.storage.kv.get<HistoricalClaim[]>(markerKey)]);
     const importedId = threadId.trim();
     const profiles = readProfiles.all() as ProfileRow[];
-    const entries = new Map<string, Awaited<ReturnType<typeof withMetadata>>[number]>();
+    const entries = new Map<string, Awaited<ReturnType<typeof withMetadata<Thread>>>[number]>();
     if (!marker || profiles.some(p => p.root_start_nonce)) {
       for (const page of await Promise.all([ownedThreads(false), ownedThreads(true)]))
         for (const entry of page) entries.set(entry.thread.id, entry);
@@ -176,7 +176,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       .filter(p => p.id.startsWith('thr_') && !p.root_thread_id && !entries.has(p.id)
         && (!marker || previousClaims.get(p.id) === p.id))
       .map(p => ({ threadId: p.id, assistantId: p.id }));
-    let boundRoot = false;
+    const newlyBound: string[] = [];
     transaction(() => {
       const candidates = new Map<string, { thread: Thread; nonce: string | null }[]>();
       for (const { thread, pluginMetadata } of entries.values()) {
@@ -205,11 +205,14 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           importProfile.run(id, thread.title || thread.titleFallback || 'Помощник', JSON.stringify(emptyPreferences), thread.createdAt);
         if (bindRoot.run(thread.id, id, nonce).changes) {
           threads.set(id, thread);
-          boundRoot = true;
+          newlyBound.push(id);
         }
       }
     });
-    if (boundRoot) refresh();
+    if (newlyBound.length) {
+      refresh();
+      for (const id of newlyBound) if (threads.get(id)?.archivedAt == null) resumeAfterBinding(id);
+    }
     disputedRoots = conflicts;
     if (!marker || JSON.stringify(marker) !== JSON.stringify(retry)) await bb.storage.kv.set(markerKey, retry);
     return { threads, conflicts };
@@ -388,10 +391,16 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   push.recoverInterruptedSending((options.now ?? Date.now)(), true);
   void push.drainWatchQueue();
   const routines = routineService(bb, db, transaction, adapter, invalidate, {
-    github: options.routineGithub, legacyBusy: id => operations.has(id),
+    github: options.routineGithub, legacyBusy: id => operations.has(id), confirmedRoots,
     onWatcherCommit: () => { void push.drainWatchQueue(); },
   });
   bb.onDispose(routines.dispose);
+  function resumeAfterBinding(id: string) {
+    // start releases its profile lock in finally. A later configure or scan
+    // can discover the root independently after a lost spawn response.
+    if (!operations.has(id))
+      void routines.resumeWaiting(id).catch(() => bb.log.warn('Не удалось восстановить ожидающие ритуалы.'));
+  }
   const prRefresh = prEnrichment(bb, db);
   const observer = workObserver(bb, db, transaction, prRefresh, push, options);
   const startupScan = scan();
@@ -462,8 +471,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     },
   }));
   const inbox = inboxService(db, transaction, invalidate);
-  async function confirmedRoots(page: Thread[]) {
-    const roots = new Map<string, Thread>();
+  async function confirmedRoots<T extends ThreadRoleInput['thread'] & { originPluginId: string | null }>(page: T[]) {
+    const roots = new Map<string, T>();
     for (const { thread, pluginMetadata } of await withMetadata(page)) {
       const role = roleOf(thread, pluginMetadata, thread.originPluginId === bb.pluginId);
       if (role.role === 'root') roots.set(role.assistantId, thread);
@@ -519,6 +528,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         if (disputedRoots.has(role.assistantId) || !bindRoot.run(thread.id, role.assistantId, role.nonce).changes)
           return { tools: [], skills: [] };
         refresh();
+        resumeAfterBinding(role.assistantId);
       }
       return { tools: [...rootToolNames], skills: [], instructions: memory.instructions(grant.assistantId) };
     } catch (error) {
@@ -676,7 +686,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       } finally {
         operations.delete(id);
         if ((readProfile.get(id) as ProfileRow | undefined)?.root_thread_id)
-          void routines.resumeWaiting(id).catch(() => bb.log.warn('Не удалось восстановить ожидающие ритуалы.'));
+          resumeAfterBinding(id);
       }
     },
     watchGet: ({ id }) => result(() => watchView(id)),

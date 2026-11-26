@@ -15,6 +15,7 @@ import { collect, compare, parseConfig, parseSnapshot, snapshotReleases } from '
 import { pilotVersion, runWatchGh, watchInboxEvent } from './watch-service.ts';
 
 type Adapter = ReturnType<typeof automationsAdapter>;
+type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>;
 type Key = RpcInput<'routineGet'>;
 type Cas = RpcInput<'routineDetach'>;
 type Draft = Pick<Cas, 'assistantId' | 'requestId'>;
@@ -88,8 +89,9 @@ function expose<T>(value: T) {
 }
 
 export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, adapter: Adapter, invalidate: Invalidate, {
-  github = runWatchGh, now = Date.now, legacyBusy = (_id: string) => false, onWatcherCommit,
-}: { github?: typeof runWatchGh; now?: () => number; legacyBusy?: (id: string) => boolean; onWatcherCommit?: () => void } = {}) {
+  github = runWatchGh, now = Date.now, legacyBusy = (_id: string) => false, onWatcherCommit, confirmedRoots,
+}: { github?: typeof runWatchGh; now?: () => number; legacyBusy?: (id: string) => boolean; onWatcherCommit?: () => void;
+  confirmedRoots: (threads: Thread[]) => Promise<Map<string, Thread>> }) {
   const active = new Set<string>();
   const dry = new Map<string, DryJob>();
   const readOp = db.prepare('SELECT * FROM assistant_routine_ops WHERE request_id=?');
@@ -140,6 +142,9 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       thread.parentThreadId != null || thread.sourceThreadId != null)
       throw new WatchFault('TARGET_CHANGED');
     if (thread.archivedAt != null) throw new WatchFault('FORBIDDEN', 'Помощник в архиве.');
+    const owners = await confirmedRoots([thread]).catch(() => { throw new WatchFault('UNAVAILABLE'); });
+    if (owners.get(assistantId)?.id !== id || profile(assistantId).root_thread_id !== id)
+      throw new WatchFault('TARGET_CHANGED');
     return thread;
   }
 
@@ -301,9 +306,15 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     db.prepare(`UPDATE assistant_routines SET state=?,automation_id=?,external_fingerprint=?,
       desired_config_json=?,revision=revision+1,updated_at=? WHERE id=?`)
       .run(state, a?.id ?? null, a ? fingerprint(a) : null, serial, now(), row.id);
-    if ((state === 'detached' || state === 'deleted') && row.kind === 'legacy' && row.automation_id) {
+    if ((state === 'detached' || state === 'deleted') && row.kind === 'legacy') {
+      // v6 represents a partial v5 pair without an external ID. Failed attach
+      // attempts are separate rows and must never clear the v5 binding.
       db.prepare(`UPDATE assistant_profiles SET watch_project_id=NULL,watch_automation_id=NULL,watch_revision=watch_revision+1
-        WHERE id=? AND watch_project_id=? AND watch_automation_id=?`).run(row.assistant_id, row.project_id, row.automation_id);
+        WHERE id=? AND (watch_project_id IS NOT NULL OR watch_automation_id IS NOT NULL)
+          AND coalesce(watch_project_id,'')=? AND (CASE WHEN watch_project_id IS NOT NULL THEN watch_automation_id END) IS ?
+          AND (? IS NOT NULL OR NOT EXISTS (
+          SELECT 1 FROM assistant_routine_ops WHERE routine_id=? AND action='attach'
+        ))`).run(row.assistant_id, row.project_id, row.automation_id, row.automation_id, row.id);
     }
     // Compute the view with the operation already settled, in the same commit.
     const result = view(readRoutine(db, row.id)!, a, null, false);
@@ -397,7 +408,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const name = spec.name === marker ? marker + ' (paused)' : marker;
     let target = pair(row);
     if (!intent.issued) {
-      if (spec.kind === 'ritual' && (row.state === 'waiting_root' || row.state === 'draft')) {
+      if (spec.kind === 'ritual' && ['waiting_root', 'draft', 'failed'].includes(row.state)) {
         const thread = await root(row.assistant_id);
         if (thread && thread.projectId !== row.project_id) {
           spec = intent.spec = { ...spec, projectId: thread.projectId };

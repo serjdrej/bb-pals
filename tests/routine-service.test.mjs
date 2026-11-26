@@ -173,6 +173,12 @@ test('Automations writes send the exact wire variants and distinguish validation
   await a.update(target, { script: { script: 'echo new', scriptFile: 'custom.sh', env: {} } });
   assert.deepEqual(calls.at(-1).input.script, { script: 'echo new', scriptFile: 'custom.sh', env: {} });
   await a.update(target, { execution: { mode: 'script', scriptFile: 'saved.sh' } });
+  const scriptDetail = external(scriptCreate);
+  const detailAdapter = automationsAdapter({ plugins: {
+    callRpc: async ({ outputSchema }) => outputSchema.parse(scriptDetail),
+  } });
+  await detailAdapter.setEnabled(target, false);
+  await detailAdapter.setEnabled(target, true);
   const beforeInvalid = calls.length;
   for (const patch of [{}, { enabled: false }, { script: {} }, { script: { scriptFile: 'new.sh' } },
     { execution: script, agent: { prompt: 'both' } }, { trigger: { ...trigger, cron: '0 25 * * *' } },
@@ -319,7 +325,8 @@ test('ritual waits for a root then uses the actual root environment and executio
 });
 
 test('expired once and unavailable ritual provider leave no external Automation', async t => {
-  const h = await fixture(t);
+  const actualProject = 'proj_actual';
+  const h = await fixture(t, { extraProjects: [actualProject] });
   const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger: { triggerType: 'once', runAt: Date.now() + 30000 },
     enabled: true, prompt: 'Summarize updates.' };
   const row = unwrap(await h.create(ritual));
@@ -338,11 +345,60 @@ test('expired once and unavailable ritual provider leave no external Automation'
     thread.providerId = 'missing-provider';
     return thread;
   };
-  await h.call('start', { id: assistantId, request: composerRequest });
+  await h.call('start', { id: assistantId, request: { ...composerRequest, projectId: actualProject } });
   const unavailable = await h.call('routineRetry', { ...key(corrected), requestId: rid() });
   assert.equal(unavailable.code, 'UNAVAILABLE');
   assert.match(unavailable.message, /Провайдер/);
   assert.equal(h.records.size, 0);
+  (await h.threads.get({ threadId: 'thr_spawned' })).providerId = 'codex';
+  const ready = unwrap(await h.call('routineRetry', { ...key(corrected), requestId: rid() }));
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.projectId, actualProject);
+});
+
+test('late first-root reconciliation activates a waiting ritual after a lost spawn reply', async t => {
+  const h = await fixture(t);
+  const waiting = unwrap(await h.create({ kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summary' }));
+  const spawn = h.threads.spawn;
+  h.threads.spawn = async input => {
+    const thread = await spawn(input);
+    Object.assign(thread, { providerId: 'codex', environmentId: 'env_late' });
+    throw timeout();
+  };
+  await assert.rejects(h.call('start', { id: assistantId, request: composerRequest }), { name: 'TimeoutError' });
+  assert.equal(h.records.size, 0);
+  await h.call('list');
+  await flush();
+  assert.equal(unwrap(await h.call('routineGet', key(waiting))).state, 'ready');
+  assert.equal(h.records.size, 1);
+});
+
+test('a bound service thread cannot receive a ritual meant for an assistant root', async t => {
+  const h = await fixture(t, { root: true });
+  h.threads.experimental_listPluginMetadata.mock.mockImplementation(async () => ({
+    threads: [{ threadId: h.thread.id, metadata: { kind: 'assistant-architect' } }],
+  }));
+  const result = await h.create({ kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summary' });
+  assert.equal(result.code, 'TARGET_CHANGED');
+  assert.equal(h.records.size, 0);
+});
+
+test('removing an incomplete migrated v5 binding clears only its local pair', async t => {
+  const h = harness(t, { initV3(db) {
+    const insert = db.prepare(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,
+      watch_project_id,watch_automation_id) VALUES (?,'Watch','','{}',0,?,?)`);
+    insert.run(assistantId, null, 'auto_missing_project');
+    insert.run('thr_project_only', projectId, null);
+  } });
+  for (const owner of [assistantId, 'thr_project_only']) {
+    const [row] = unwrap(await h.call('routineList', { assistantId: owner }));
+    assert.equal(row.state, 'failed');
+    unwrap(await h.call('routineDelete', { ...cas(row), assistantId: owner, confirm: true }));
+    const profile = h.db.prepare('SELECT * FROM assistant_profiles WHERE id=?').get(owner);
+    assert.deepEqual([profile.watch_project_id, profile.watch_automation_id, profile.watch_revision], [null, null, 1]);
+  }
+  assert.equal((await h.call('discardDraft', { id: assistantId })).discarded, true);
+  assert.equal(h.plugins.callRpc.mock.callCount(), 0);
 });
 
 test('owned watcher pauses on detach, a legacy binding leaves the schedule running, and delete reconciles absence', async t => {
