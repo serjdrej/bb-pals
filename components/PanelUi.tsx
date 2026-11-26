@@ -1,5 +1,5 @@
-import { useEffect, useState, type CSSProperties, type RefObject } from 'react';
-import { experimental_ThreadStatusGlyph as ThreadStatusGlyph } from '@get-bb/plugin-sdk/app';
+import { useEffect, useState, type ComponentProps, type CSSProperties, type RefObject } from 'react';
+import { experimental_ThreadStatusGlyph as ThreadStatusGlyph, experimental_usePluginId, useBbNavigate } from '@get-bb/plugin-sdk/app';
 import type { profileStatus } from '../ui-logic.ts';
 
 const icons = {
@@ -16,6 +16,7 @@ const icons = {
   alert: <path d="m12 3 10 17H2zM12 8v5m0 2v1" />,
   chat: <path d="M4 4h16v12H9l-5 4z" />,
   inbox: <path d="M3 13 6 5h12l3 8v6H3zm0 0h6l1 3h4l1-3h6" />,
+  external: <path d="M14 4h6v6m0-6-9 9m7 0v7H4V6h7" />,
   more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
 };
 
@@ -26,6 +27,21 @@ export function PanelIcon({ name, size = 16 }: { name: keyof typeof icons; size?
       {icons[name]}
     </svg>
   );
+}
+
+export function PanelLink({ subPath, onNavigate, ...props }: Omit<ComponentProps<'a'>, 'href' | 'onClick'> & {
+  subPath: string;
+  onNavigate?(): void;
+}) {
+  const pluginId = experimental_usePluginId();
+  const navigate = useBbNavigate();
+  const href = '/plugins/' + encodeURIComponent(pluginId) + '/assistants/' + subPath.split('/').map(encodeURIComponent).join('/');
+  return <a {...props} href={href} onClick={event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (onNavigate) onNavigate();
+    else navigate.toPluginPanel('assistants', { subPath });
+  }} />;
 }
 
 export function StatusGlyph({ status }: { status: ReturnType<typeof profileStatus> }) {

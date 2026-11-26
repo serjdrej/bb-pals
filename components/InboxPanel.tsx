@@ -1,10 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { experimental_usePluginId, experimental_useRpcQuery, useBbNavigate, useRpc, type PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type InboxItem, type RpcInput } from '../rpc.ts';
 import { fullTime, inboxTabs, relativeTime, snoozeOptions, workThreadStatus } from '../ui-logic.ts';
-import { useInboxWakeup } from '../use-visible-polling.ts';
+import { useInboxWakeup, useVisiblePolling } from '../use-visible-polling.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
-import { PanelIcon } from './PanelUi.tsx';
+import { PanelIcon, PanelLink } from './PanelUi.tsx';
+import { WorkOutcome, WorkPrChip, WorkResultDetails } from './WorkResult.tsx';
 
 type Status = InboxItem['status'];
 type Threads = ReadonlyMap<string, PluginSidebarThread>;
@@ -32,23 +33,28 @@ export function InboxFilter({ profiles, assistantId, onFilter }: {
   );
 }
 
-function LinkedWork({ itemId, threadId, thread }: {
+function LinkedWork({ itemId, threadId, thread, onResult }: {
   itemId: string;
   threadId: string;
   thread?: PluginSidebarThread;
+  onResult?(itemId: string): void;
 }) {
   const navigate = useBbNavigate();
-  const read = experimental_useRpcQuery({ contract: assistantsRpc, method: 'workGet', input: { itemId }, enabled: !thread });
-  useInboxWakeup(read.refetch, undefined, !thread);
+  const enabled = !thread || !!onResult;
+  const read = experimental_useRpcQuery({ contract: assistantsRpc, method: 'workGet', input: { itemId }, enabled });
+  useInboxWakeup(read.refetch, undefined, enabled);
   const linked = read.data?.ok && read.data.data.state === 'linked' && read.data.data.threadId === threadId
     ? read.data.data : undefined;
   const availability = thread ? undefined : linked?.availability;
   const status = workThreadStatus(thread, availability);
+  const resultItemId = linked?.resultItemId;
   return (
     <>
       <button type="button" className="assistants-button assistants-primary" disabled={availability === 'deleted'}
         onClick={() => navigate.toThread(threadId)}>Открыть рабочий тред</button>
       <span role="status" className="assistants-hint">{status.label}</span>
+      {onResult && resultItemId && <PanelLink className="assistants-watch-link assistants-result-link"
+        subPath={'inbox/item/' + resultItemId} onNavigate={() => onResult(resultItemId)}>Итог работы →</PanelLink>}
       {!thread && (availability === 'unavailable' || read.error || read.data?.ok === false) &&
         <button type="button" className="assistants-button assistants-quiet" disabled={read.isFetching}
           onClick={() => void read.refetch()}>Уточнить статус</button>}
@@ -56,12 +62,19 @@ function LinkedWork({ itemId, threadId, thread }: {
   );
 }
 
-function InboxCard({ item, profile, thread, now, detail, onItem, onWork, onChanged }: {
+function WorkResultPreview({ itemId }: { itemId: string }) {
+  const read = experimental_useRpcQuery({ contract: assistantsRpc, method: 'workResultGet', input: { itemId } });
+  return read.data?.ok ? <WorkPrChip pr={read.data.data.pr} /> : null;
+}
+
+function InboxCard({ item, profile, thread, now, detail, workDetails, showEvidence = true, onItem, onWork, onChanged }: {
   item: InboxItem;
   profile?: AssistantProfile;
   thread?: PluginSidebarThread;
   now: number;
   detail?: boolean;
+  workDetails?: ReactNode;
+  showEvidence?: boolean;
   onItem(id: string): void;
   onWork(id: string): void;
   onChanged(changed: boolean): Promise<void>;
@@ -78,8 +91,9 @@ function InboxCard({ item, profile, thread, now, detail, onItem, onWork, onChang
   const snoozeOpener = useRef<HTMLButtonElement>(null);
   const snoozeField = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const sourceThread = item.sourceRef.kind === 'chat' ? profile?.threadId : null;
-  const sourceUrl = item.sourceRef.kind === 'github' ? item.sourceRef.url :
+  const workResult = item.kind === 'work_result';
+  const sourceThread = !workResult && item.sourceRef.kind === 'chat' ? profile?.threadId : null;
+  const sourceUrl = !workResult && item.sourceRef.kind === 'github' ? item.sourceRef.url :
     sourceThread && '/plugins/' + encodeURIComponent(pluginId) + '/assistants/' + encodeURIComponent(item.assistantId);
   const stateAction = item.status === 'snoozed' ? 'unsnooze' : item.status === 'resolved' ? 'reopen' : 'resolve';
   const stateLabel = { resolve: 'Закрыть', unsnooze: 'Вернуть сейчас', reopen: 'Открыть снова' }[stateAction];
@@ -124,7 +138,8 @@ function InboxCard({ item, profile, thread, now, detail, onItem, onWork, onChang
       <div className="assistants-item-meta">
         <AssistantAvatar profileId={item.assistantId} avatar={profile?.avatar ?? null} size={24} />
         <span className="assistants-item-owner">{profile?.name ?? 'Помощник'}</span>
-        <span>{item.source === 'watch' ? 'Наблюдение' : 'Помощник'}</span>
+        <span>{workResult ? 'Рабочий тред' : item.source === 'watch' ? 'Наблюдение' : 'Помощник'}</span>
+        {workResult && item.workOutcome && <WorkOutcome outcome={item.workOutcome} />}
         <time title={fullTime(item.createdAt)} dateTime={new Date(item.createdAt).toISOString()}>{relativeTime(item.createdAt, now)}</time>
         {item.importance === 'urgent' && <span className="assistants-urgent">Срочно</span>}
       </div>
@@ -133,12 +148,14 @@ function InboxCard({ item, profile, thread, now, detail, onItem, onWork, onChang
           <button type="button" className="assistants-item-title" data-assistants-focus={'item:' + item.id}
             onClick={() => onItem(item.id)}>{item.title}</button>}
       </h3>
-      {item.evidence && <p className="assistants-evidence">{item.evidence}</p>}
+      {showEvidence && item.evidence && <p className={workResult && detail ? 'assistants-note-body' : 'assistants-evidence'}>{item.evidence}</p>}
       {item.recommendation && <p className="assistants-recommendation">{item.recommendation}</p>}
+      {workResult && !detail && <WorkResultPreview itemId={item.id} />}
       {item.snoozedUntil !== null && <p className="assistants-hint">Отложено до {fullTime(item.snoozedUntil)}</p>}
       {detail && item.status === 'resolved' && <p className="assistants-hint">Закрыта</p>}
       <div className="assistants-actions">
-        {item.workThreadId ? <LinkedWork itemId={item.id} threadId={item.workThreadId} thread={thread} /> :
+        {item.workThreadId ? <LinkedWork itemId={item.id} threadId={item.workThreadId} thread={thread}
+          onResult={workResult ? undefined : onItem} /> :
           <button type="button" className="assistants-button assistants-primary"
             data-assistants-focus={'work:' + item.id} onClick={() => onWork(item.id)}>
             {item.kind === 'event' ? 'Разобрать в рабочем треде' : 'Проверить и запустить'}
@@ -183,6 +200,7 @@ function InboxCard({ item, profile, thread, now, detail, onItem, onWork, onChang
         </fieldset>
       )}
       {error && <p className="assistants-error" role="alert">{error}</p>}
+      {workDetails}
     </article>
   );
 }
@@ -266,16 +284,37 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
 
 export function InboxItemScreen({ itemId, profiles, threads, now, onItem, onWork }: CardListProps & { itemId: string }) {
   const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxGet', input: { itemId } });
-  const item = result.data?.ok ? result.data.data : undefined;
+  const inboxItem = result.data?.ok ? result.data.data : undefined;
   const error = result.data?.ok === false ? (result.data.code === 'NOT_FOUND' ? 'Карточка не найдена' : result.data.message) :
     result.error ? 'Не удалось загрузить карточку.' : undefined;
+  const isResult = inboxItem?.kind === 'work_result';
+  const work = experimental_useRpcQuery({ contract: assistantsRpc, method: 'workResultGet', input: { itemId }, enabled: isResult });
+  useVisiblePolling({ enabled: isResult, interval: 15_000, refreshKey: itemId, read: work.refetch, immediate: false });
+  const view = isResult && work.data?.ok ? work.data.data : undefined;
+  const workError = work.data?.ok === false ? work.data.message : work.error ? 'Не удалось загрузить итог работы.' : undefined;
+  const item = view && inboxItem && view.item.revision >= inboxItem.revision ? view.item : inboxItem;
+  const profile = item && profiles.find(profile => profile.id === item.assistantId);
+  const outcome = item?.workOutcome;
+  const detailText = outcome === 'settled' ? view?.lastOutput : outcome === 'failed' ? view?.launch.failureText :
+    view?.report?.status === outcome ? view?.report?.summary : undefined;
+  const workDetails = isResult && <>
+    {workError && <InboxReadState error={workError} fetching={work.isFetching} retry={work.refetch} />}
+    {!view && !workError && <p role="status" className="assistants-hint">Загрузка итога работы…</p>}
+    {view && <>
+      <WorkPrChip pr={view.pr} />
+      <WorkResultDetails view={view} name={profile?.name ?? 'Помощник'} refetch={work.refetch} />
+    </>}
+  </>;
   return (
     <div className="assistants-main-scroll">
       <section className="assistants-records" aria-label="Карточка входящих">
         {(!item || error) && <InboxReadState error={error} fetching={result.isFetching} retry={result.refetch} />}
-        {item && <InboxCard item={item} profile={profiles.find(profile => profile.id === item.assistantId)}
+        {item && <InboxCard item={item} profile={profile}
           thread={item.workThreadId ? threads.get(item.workThreadId) : undefined}
-          now={now} detail onItem={onItem} onWork={onWork} onChanged={result.refetch} />}
+          now={now} detail workDetails={workDetails} showEvidence={!detailText}
+          onItem={onItem} onWork={onWork} onChanged={async () => {
+            await Promise.all([result.refetch(), isResult && work.refetch()]);
+          }} />}
       </section>
     </div>
   );

@@ -2,10 +2,93 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
 import {
-  assistantRoute, automationUrl, awaitingRunHistory, fullTime, groupProfiles, inboxBadge, inboxPath, profilePresets, profileStatus,
-  relativeTime, resolveProfile, runDuration, runOutcome, snoozeOptions, watchBadge, watchRuns, watchSchedule, watchTime, workThreadStatus,
+  assistantRoute, automationUrl, awaitingRunHistory, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, minutesToTime,
+  prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
+  snoozeOptions, timeToMinutes, watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
 } from '../ui-logic.ts';
 import { assistantId, profileInput } from './fixtures.mjs';
+
+test('all work outcomes have both a visible label and a lens finish', () => {
+  for (const [outcome, label, tone] of [
+    ['done', 'Готово', 'jade'], ['needs_decision', 'Нужно решение', 'amber'],
+    ['needs_input', 'Ждёт ответа', 'amber-ring'], ['blocked', 'Блокер', 'coral'],
+    ['failed', 'Сбой', 'coral-struck'], ['settled', 'Ход завершён без отчёта', 'muted'],
+  ]) {
+    assert.equal(workOutcomeLabel(outcome), label);
+    assert.equal(workOutcomeTone(outcome), tone);
+  }
+});
+
+test('PR chips present the BB snapshot and omit absent or invalid links', () => {
+  const url = 'https://github.com/team/project/pull/123';
+  const pullRequest = { number: 123, state: 'open', checks: 'passing', attention: 'none', url };
+  const chip = (changes = {}) => prChip({ outcome: 'available', pullRequest: { ...pullRequest, ...changes } });
+  assert.deepEqual(chip(), { label: '#123 · open · ✓ checks', url, attention: undefined });
+  assert.deepEqual(chip({ checks: 'failing', attention: 'checks_failed' }), {
+    label: '#123 · open · ✕ checks', url, attention: 'Проверки завершились с ошибкой',
+  });
+  assert.equal(chip({ checks: 'pending', state: 'draft' }).label, '#123 · draft · … checks');
+  assert.equal(chip({ checks: 'no_checks', state: 'merged' }).label, '#123 · merged · нет проверок');
+  assert.equal(chip({ checks: 'unknown', attention: '__proto__', state: 'closed' }).label, '#123 · closed · статус проверок неизвестен');
+  assert.equal(chip({ attention: '__proto__' }).attention, undefined);
+  assert.equal(chip({ url: 'https://github.com.example.org/team/project/pull/123' }), null);
+  assert.equal(chip({ url: 'javascript:alert(1)' }), null);
+  assert.equal(prChip(null), null);
+  assert.equal(prChip({ outcome: 'absent' }), null);
+});
+
+test('artifact hosts use the visible HTTPS destination', () => {
+  assert.equal(hostOf('https://Docs.Example.com/page?a=1#section'), 'docs.example.com');
+  assert.equal(hostOf('https://пример.рф/'), 'xn--e1afmkfd.xn--p1ai');
+  for (const url of ['http://example.com/', 'https://trusted.example@other.example/', 'https://example.com:8443/',
+    'https://127.0.0.1/', 'https://example.com\\path', 'javascript:alert(1)', '//example.com', 'broken']) {
+    assert.equal(hostOf(url), null, url);
+  }
+});
+
+test('clock inputs round trip every minute and reject invalid values', () => {
+  assert.equal(minutesToTime(0), '00:00');
+  assert.equal(minutesToTime(425), '07:05');
+  assert.equal(minutesToTime(1439), '23:59');
+  for (let minute = 0; minute < 1440; minute++) assert.equal(timeToMinutes(minutesToTime(minute)), minute);
+  for (const minutes of [-1, 1440, 1.5, NaN, Infinity]) assert.equal(minutesToTime(minutes), '');
+  for (const time of ['', '7:05', '24:00', '17:60', '07:05:00', ' 07:05', '07:05\n']) assert.equal(timeToMinutes(time), null);
+});
+
+test('quiet hours use local time, end exclusively and cross midnight and DST', () => {
+  const summary = (iso, q, tz = 'America/New_York') => quietHoursSummary(q, tz, Date.parse(iso));
+  const overnight = { start: 22 * 60, end: 7 * 60 };
+  const active = ' · тихие часы действуют';
+  assert.equal(summary('2026-03-08T03:00Z', overnight), 'сейчас 22:00 по этой зоне' + active);
+  assert.equal(summary('2026-03-08T07:00Z', overnight), 'сейчас 03:00 по этой зоне' + active);
+  assert.equal(summary('2026-03-08T11:00Z', overnight), 'сейчас 07:00 по этой зоне');
+  assert.equal(summary('2026-11-01T05:30Z', overnight), 'сейчас 01:30 по этой зоне' + active);
+  assert.equal(summary('2026-11-01T06:30Z', overnight), 'сейчас 01:30 по этой зоне' + active);
+  assert.equal(summary('2026-07-01T00:00Z', null, 'UTC'), 'сейчас 00:00 по этой зоне');
+  assert.equal(summary('2026-07-01T12:00Z', { start: 720, end: 780 }, 'UTC'), 'сейчас 12:00 по этой зоне' + active);
+  assert.equal(summary('2026-07-01T13:00Z', { start: 720, end: 780 }, 'UTC'), 'сейчас 13:00 по этой зоне');
+  assert.equal(summary('2026-07-01T13:00Z', null, 'Invalid/Zone'), 'Время для этой зоны недоступно');
+});
+
+test('push reach describes registration, plugin state and uncertainty', () => {
+  const base = {
+    plugin: 'ready', reach: 'mobile', hints: [],
+    channels: { mobile: { enabled: true, devices: 1 }, web: { enabled: true }, desktop: { enabled: false } },
+  };
+  const text = override => pushReachText({ ...base, ...override });
+  assert.equal(text({}), 'Мобильный канал доступен');
+  assert.equal(text({ plugin: 'disabled', hints: ['register_mobile'] }), 'Плагин push-notifications выключен');
+  assert.equal(text({ plugin: 'missing' }), 'Плагин push-notifications не установлен');
+  assert.equal(text({ reach: 'open_clients_only', hints: ['register_mobile', 'clients_only'] }),
+    'На телефон уведомления не придут: устройство не зарегистрировано');
+  assert.equal(text({ reach: 'open_clients_only', hints: ['mobile_disabled'] }), 'Мобильный канал выключен');
+  assert.equal(text({ reach: 'open_clients_only' }), 'Доставка доступна в открытых клиентах bb');
+  assert.equal(text({ reach: 'none' }), 'Нет доступных каналов доставки');
+  assert.equal(text({ plugin: 'unavailable', reach: 'none' }), 'Доступность каналов неизвестна');
+  assert.equal(text({ plugin: 'unavailable', reach: 'open_clients_only', channels: {
+    ...base.channels, mobile: { enabled: true, devices: null },
+  } }), 'Доступность мобильного канала неизвестна');
+});
 
 test('lens finishes match the linear sRGB reference colors', () => {
   for (const [color, base, hi, shade] of [

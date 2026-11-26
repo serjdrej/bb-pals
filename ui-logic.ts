@@ -1,7 +1,7 @@
 import type { ExperimentalBadge, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
-import type { AssistantAvatar, AssistantProfile, InboxItem, RunView, WatchTarget, WatchTrigger, WatchView } from './rpc.ts';
+import type { AssistantAvatar, AssistantProfile, InboxItem, RpcData, RpcInput, RunView, WatchTarget, WatchTrigger, WatchView } from './rpc.ts';
 
-import { profileId } from './rpc.ts';
+import { ghPull, httpsUrl, profileId } from './rpc.ts';
 
 export const profileGroups = [
   ['active', 'Активные'],
@@ -133,6 +133,81 @@ export function workThreadStatus(thread?: PluginSidebarThread, availability?: Wo
   if (availability === 'deleted') return { label: 'Тред удалён' };
   if (thread) return threadStatus(thread);
   return { label: availability === 'unavailable' ? 'Тред недоступен' : 'Статус уточняется' };
+}
+
+type WorkOutcome = NonNullable<InboxItem['workOutcome']>;
+const workOutcomes = {
+  done: ['Готово', 'jade'],
+  needs_decision: ['Нужно решение', 'amber'],
+  needs_input: ['Ждёт ответа', 'amber-ring'],
+  blocked: ['Блокер', 'coral'],
+  failed: ['Сбой', 'coral-struck'],
+  settled: ['Ход завершён без отчёта', 'muted'],
+} as const satisfies Record<WorkOutcome, readonly [string, string]>;
+
+export function workOutcomeLabel(outcome: WorkOutcome) {
+  return workOutcomes[outcome][0];
+}
+
+export function workOutcomeTone(outcome: WorkOutcome) {
+  return workOutcomes[outcome][1];
+}
+
+const prAttention = new Map(Object.entries({
+  checks_failed: 'Проверки завершились с ошибкой', checks_pending: 'Проверки выполняются',
+  changes_requested: 'Запрошены изменения', review_requested: 'Запрошено ревью',
+  conflicts: 'Есть конфликты слияния', blocked: 'Слияние заблокировано', draft: 'Черновик',
+  queued: 'В очереди на слияние', ready_to_merge: 'Готов к слиянию', merged: 'Слит', closed: 'Закрыт',
+}));
+
+export function prChip(pr: RpcData<'workResultGet'>['pr']) {
+  if (pr?.outcome !== 'available') return null;
+  const { number, state, checks, url, attention } = pr.pullRequest;
+  if (!ghPull.safeParse(url).success) return null;
+  const checksLabel = {
+    passing: '✓ checks', failing: '✕ checks', pending: '… checks', no_checks: 'нет проверок', unknown: 'статус проверок неизвестен',
+  }[checks];
+  return { label: `#${number} · ${state} · ${checksLabel}`, url, attention: prAttention.get(attention) };
+}
+
+export function hostOf(url: string) {
+  return httpsUrl.safeParse(url).success ? new URL(url).hostname : null;
+}
+
+export function minutesToTime(minutes: number) {
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes >= 24 * 60) return '';
+  const hour = Math.floor(minutes / 60);
+  return `${String(hour).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+export function timeToMinutes(time: string) {
+  const parts = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
+  return parts ? Number(parts[1]) * 60 + Number(parts[2]) : null;
+}
+
+export function quietHoursSummary(q: RpcInput<'pushSettingsSave'>['quietHours'], tz: string, now: number) {
+  try {
+    const time = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).format(now);
+    const minutes = timeToMinutes(time);
+    const active = q && minutes !== null && (q.start <= q.end
+      ? minutes >= q.start && minutes < q.end : minutes >= q.start || minutes < q.end);
+    return `сейчас ${time} по этой зоне${active ? ' · тихие часы действуют' : ''}`;
+  } catch {
+    return 'Время для этой зоны недоступно';
+  }
+}
+
+export function pushReachText(status: RpcData<'pushStatus'>) {
+  if (status.plugin === 'disabled') return 'Плагин push-notifications выключен';
+  if (status.plugin === 'missing') return 'Плагин push-notifications не установлен';
+  if (status.hints.includes('register_mobile')) return 'На телефон уведомления не придут: устройство не зарегистрировано';
+  if (status.hints.includes('mobile_disabled')) return 'Мобильный канал выключен';
+  if (status.reach === 'mobile') return 'Мобильный канал доступен';
+  if (status.channels.mobile.enabled && status.channels.mobile.devices === null) return 'Доступность мобильного канала неизвестна';
+  if (status.reach === 'open_clients_only') return 'Доставка доступна в открытых клиентах bb';
+  return status.plugin === 'unavailable' ? 'Доступность каналов неизвестна' : 'Нет доступных каналов доставки';
 }
 
 export function snoozeOptions(now: number) {

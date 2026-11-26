@@ -24,12 +24,13 @@ export function useInboxWakeup(refetch: () => Promise<void>, wake?: { serverNow:
 }
 
 export function useVisiblePolling({
-  enabled, interval, refreshKey, read,
+  enabled, interval, refreshKey, read, immediate = true,
 }: {
   enabled: boolean;
   interval: number;
   refreshKey: string | number;
   read(signal: AbortSignal): Promise<void>;
+  immediate?: boolean;
 }) {
   const latest = useRef(read);
   useLayoutEffect(() => { latest.current = read; }, [read]);
@@ -64,11 +65,12 @@ export function useVisiblePolling({
 
     document.addEventListener('visibilitychange', refresh);
     window.addEventListener('focus', onFocus);
-    void refresh();
+    if (immediate) void refresh();
+    else if (!document.hidden) timer = window.setTimeout(refresh, interval);
     return () => {
       stop();
       document.removeEventListener('visibilitychange', refresh);
       window.removeEventListener('focus', onFocus);
     };
-  }, [enabled, interval, refreshKey]);
+  }, [enabled, interval, refreshKey, immediate]);
 }

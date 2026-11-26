@@ -6,6 +6,7 @@ import { assistantsRpc, type AssistantAvatar, type AssistantPreferences, type As
 import { fullTime, profilePresets } from '../ui-logic.ts';
 import { AssistantAvatar as Avatar } from './AssistantAvatar.tsx';
 import { AvatarPicker } from './AvatarPicker.tsx';
+import { PushSettings } from './PushSettings.tsx';
 
 const defaultPreferences: AssistantPreferences = { projectId: null, hostId: null, model: null };
 const defaultLabel = 'По умолчанию в BB';
@@ -94,8 +95,9 @@ const archiveWatchLabels = {
   unknown: 'Состояние связанного расписания неизвестно.',
 };
 
-export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onWatch }: {
+export function ProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onWatch }: {
   profile?: AssistantProfile;
+  now: number;
   onSaved(id: string): Promise<void>;
   onCancel(): void;
   onDiscarded(id: string): Promise<void>;
@@ -426,6 +428,7 @@ export function ProfileEditor({ profile, onSaved, onCancel, onDiscarded, onRefre
           )}
         </div>}
       </form>
+      {profile && <PushSettings assistantId={profile.id} now={now} />}
     </div>
   );
 }

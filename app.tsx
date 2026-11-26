@@ -371,7 +371,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   if (editing) {
     body = <>
       <PanelHeader title="Профиль" onBack={cancelEdit} />
-      <ProfileEditor key={selectedId ?? 'new'} profile={selected}
+      <ProfileEditor key={selectedId ?? 'new'} profile={selected} now={now}
         onCancel={cancelEdit}
         onSaved={async id => {
           await list.refetch();

@@ -534,3 +534,4 @@ export const assistantsRpc = defineRpcContract({
 });
 
 export type RpcInput<K extends keyof typeof assistantsRpc> = z.output<(typeof assistantsRpc)[K]["input"]>;
+export type RpcData<K extends keyof typeof assistantsRpc> = Extract<z.output<(typeof assistantsRpc)[K]['output']>, { ok: true }>['data'];
