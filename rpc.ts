@@ -65,6 +65,7 @@ export const watchErrorCode = z.enum([
   'NOT_FOUND', 'NO_THREAD', 'UNBOUND', 'ALREADY_BOUND', 'CONFLICT', 'BUSY', 'UNAVAILABLE',
   'INCOMPATIBLE', 'FORBIDDEN', 'TARGET_CHANGED', 'UNSUPPORTED', 'INVALID_CONFIG',
   'INVALID_SNAPSHOT', 'GITHUB', 'TIMEOUT', 'EXPIRED', 'INTERNAL', 'LIMIT_REACHED', 'LAUNCH_UNCERTAIN',
+  'INVALID_AUTOMATION', 'ROUTINE_UNCERTAIN',
 ]);
 export type WatchErrorCode = z.infer<typeof watchErrorCode>;
 
@@ -364,7 +365,88 @@ const timezone = z.string().min(1).max(64).refine(value => {
   try { new Intl.DateTimeFormat('en', { timeZone: value }); return true; } catch { return false; }
 });
 const catalogOption = z.object({ id: z.string(), name: z.string() });
+
+const cron = z.string().trim().min(1).max(100).refine(value => {
+  const fields = value.toUpperCase().split(/\s+/);
+  if (fields.length !== 5) return false;
+  const bounds = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
+  const names = [
+    [], [], [], 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' '),
+    'SUN MON TUE WED THU FRI SAT'.split(' '),
+  ];
+  return fields.every((field, index) => {
+    const [min, max] = bounds[index];
+    const number = (part: string) => /^\d+$/.test(part) ? Number(part) : names[index].indexOf(part) + 1 - Number(index === 4);
+    const valid = (part: string) => number(part) >= min && number(part) <= max && (/^\d+$/.test(part) || names[index].includes(part));
+    return field.split(',').every(part => {
+      if ((index === 2 && /^(?:L|[1-9]\d?W)$/.test(part)) ||
+          (index === 4 && /^(?:[0-7]|[A-Z]{3})(?:L|#[1-5])$/.test(part)))
+        return part === 'L' || valid(part.replace(/(?:W|L|#[1-5])$/, ''));
+      const match = /^(\*|\?|[A-Z]{3}|\d+)(?:-([A-Z]{3}|\d+))?(?:\/(\d+))?$/.exec(part);
+      if (!match) return false;
+      const [, start, end, step] = match;
+      if (step && (Number(step) < 1 || Number(step) > max)) return false;
+      return start === '*' || start === '?' ? !end : valid(start) && (!end || valid(end) && number(start) <= number(end));
+    });
+  });
+}, 'Invalid five-field cron expression');
+export const routineTrigger = z.discriminatedUnion('triggerType', [
+  z.strictObject({ triggerType: z.literal('schedule'), cron, timezone: z.string().min(1).max(100).refine(value => {
+    try { new Intl.DateTimeFormat('en', { timeZone: value }); return !/^[+-]/.test(value); } catch { return false; }
+  }) }),
+  z.strictObject({ triggerType: z.literal('once'), runAt: positiveInt }),
+]);
+const routineName = reportLine(200);
+const ritualPrompt = z.string().trim().min(1).max(3500).refine(value => !unsafeChars.test(value));
+const routineSpecBase = { projectId, name: routineName, trigger: routineTrigger, enabled: z.boolean() };
+export const routineSpec = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('watcher'), ...routineSpecBase, watchConfig }),
+  z.strictObject({ kind: z.literal('ritual'), ...routineSpecBase, prompt: ritualPrompt }),
+]);
+export type RoutineSpec = z.infer<typeof routineSpec>;
+export const routineId = z.string().regex(/^routine_[a-f0-9]{32}$/);
+const routineKey = { ...owner, routineId };
+const routineCas = { ...routineKey, expectedRevision: revision, requestId: uuid };
+const routinePatch = z.strictObject({
+  name: routineName.optional(), trigger: routineTrigger.optional(), watchConfig: watchConfig.optional(),
+  prompt: ritualPrompt.optional(),
+}).refine(patch => Object.values(patch).some(value => value !== undefined));
+export const routineView = z.strictObject({
+  ...routineKey, projectId: projectId.nullable(), automationId: automationId.nullable(),
+  kind: z.enum(['watcher', 'ritual', 'legacy']), revision,
+  state: z.enum(['draft', 'pending', 'waiting_root', 'ready', 'uncertain', 'failed', 'detached', 'deleted']),
+  spec: routineSpec.nullable(),
+  automation: z.strictObject({ name: z.string(), enabled: z.boolean(), trigger: watchTrigger,
+    nextRunAt: ms.nullable(), lastRunStatus: runView.shape.status.nullable() }).nullable(),
+  health: watchErrorCode.nullable(),
+  actions: z.array(z.enum(['open_root', 'update', 'set_enabled', 'run', 'dry_run', 'detach', 'delete', 'retry'])),
+  pendingRequestId: uuid.nullable(),
+});
+export type RoutineView = z.infer<typeof routineView>;
+const routineResult = resultSchema(routineView);
+const routineTags = ({ assistantId }: { assistantId: string }) => ['routines', assistantId];
+const routineDryState = z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('running') }),
+  z.strictObject({ state: z.literal('failed'), ...failure }),
+  z.strictObject({ state: z.literal('done'), report: dryReport.safeExtend({
+    alerts: z.array(watchAlert.safeExtend({ importance: z.enum(['normal', 'urgent']) })),
+  }) }),
+]);
 export const assistantsRpc = defineRpcContract({
+  routineList: { tags: routineTags, input: z.strictObject(owner), output: resultSchema(z.array(routineView)) },
+  routineGet: { tags: routineTags, input: z.strictObject(routineKey), output: routineResult },
+  routineCreate: { input: z.strictObject({ ...owner, requestId: uuid, spec: routineSpec }), output: routineResult },
+  routineAttach: { input: z.strictObject({ ...owner, requestId: uuid, target: watchTarget }), output: routineResult },
+  routineUpdate: { input: z.strictObject({ ...routineCas, patch: routinePatch }), output: routineResult },
+  routineSetEnabled: { input: z.strictObject({ ...routineCas, enabled: z.boolean() }), output: routineResult },
+  routineRunNow: { input: z.strictObject(routineCas), output: resultSchema(z.strictObject({ run: runView })) },
+  routineHistory: { tags: routineTags, input: z.strictObject({ ...routineKey, cursor: cursor.optional() }),
+    output: resultSchema(z.strictObject({ runs: z.array(runView), nextCursor: cursor.nullable() })) },
+  routineDryStart: { input: z.strictObject(routineCas), output: resultSchema(z.strictObject({ jobId: uuid })) },
+  routineDryGet: { input: z.strictObject({ ...routineKey, jobId: uuid }), output: resultSchema(routineDryState) },
+  routineDetach: { input: z.strictObject(routineCas), output: routineResult },
+  routineDelete: { input: z.strictObject({ ...routineCas, confirm: z.literal(true) }), output: routineResult },
+  routineRetry: { input: z.strictObject({ ...routineKey, requestId: uuid }), output: routineResult },
   list: { input: z.object({}), output: z.array(profile), tags: assistantTag },
   catalog: {
     input: z.object({}),
@@ -529,7 +611,8 @@ export const assistantsRpc = defineRpcContract({
   },
   setArchived: {
     input: z.strictObject({ ...idInput, expectedThreadId: z.string(), archived: z.boolean(), confirmCascade: z.boolean() }),
-    output: resultSchema(z.strictObject({ ...idInput, archived: z.boolean(), affectedThreadIds: z.array(z.string()) })),
+    output: resultSchema(z.strictObject({ ...idInput, archived: z.boolean(), affectedThreadIds: z.array(z.string()),
+      routineFailures: z.array(z.strictObject({ routineId, code: watchErrorCode })).optional() })),
   },
 });
 

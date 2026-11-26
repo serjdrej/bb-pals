@@ -103,7 +103,7 @@ test('v4 indexes scope dedupe by profile and keep a single active launch per ite
   block.run('second', otherId);
 });
 
-test('migration v1 → v5 preserves the profile and records the pinned SQL hashes', async t => {
+test('migration v1 → v6 preserves the profile and records the pinned SQL hashes', async t => {
   const { call, db, reload } = harness(t, { legacy: true });
   const expected = [{ ...profileInput, ...initialSop, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
   assert.deepEqual(await call('list'), expected);
@@ -123,7 +123,73 @@ test('migration v1 → v5 preserves the profile and records the pinned SQL hashe
     '2c38e821433f0c3d7c36d66a3bd5db66d223a7a2f7c6907035fd3c5a182dc356',
     '7e27a0d9cedaa9fccae2b9e2e74f0dc020a4dcfd94126a39e1ff3ffd14632b48',
     'bf37f803715004fd4e909696e9fa9d2844831d5f109a1e19b819bf83ab2f029f',
+    '988ab3088cc3c26d95625f7e872021d993eb6047b2b2190e5c592305e45d43a6',
   ]);
+});
+
+test('migration v5 → v6 preserves old data and enforces routine, interview and blueprint invariants', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const rows = table => db.prepare(`SELECT * FROM ${table} ORDER BY 1`).all();
+  migrate(db, storageMigrations.slice(0, 5));
+  const profile = db.prepare(`INSERT INTO assistant_profiles
+    (id,name,instructions,preferences_json,created_at,watch_project_id,watch_automation_id,watch_revision)
+    VALUES (?,'Assistant','','{}',1,?,?,7)`);
+  profile.run('asst_bound', 'proj_test', 'auto_old');
+  profile.run('asst_repair', 'proj_test', null);
+  profile.run('asst_missing_project', null, 'auto_partial');
+  profile.run('asst_missing_project2', null, 'auto_partial');
+  profile.run('asst_other', null, null);
+  const originalProfiles = rows('assistant_profiles');
+  const v5 = rows('_bb_migrations');
+  migrate(db, storageMigrations);
+  assert.deepEqual(rows('assistant_profiles'), originalProfiles);
+  assert.deepEqual(rows('_bb_migrations').slice(0, 5), v5);
+  assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+  const legacy = db.prepare('SELECT * FROM assistant_routines WHERE assistant_id=?').get('asst_bound');
+  assert.match(legacy.id, /^routine_[a-f\d]{32}$/);
+  assert.deepEqual([legacy.kind, legacy.project_id, legacy.automation_id, legacy.state, legacy.revision],
+    ['legacy', 'proj_test', 'auto_old', 'ready', 7]);
+  assert.equal(db.prepare('SELECT state FROM assistant_routines WHERE assistant_id=?').get('asst_repair').state, 'failed');
+  const missingProjects = db.prepare("SELECT state,automation_id FROM assistant_routines WHERE assistant_id LIKE 'asst_missing_project%'").all();
+  assert.deepEqual(missingProjects.map(r => [r.state, r.automation_id]), [['failed', null], ['failed', null]]);
+  const migratedRoutines = rows('assistant_routines');
+  const v6 = rows('_bb_migrations');
+  migrate(db, storageMigrations);
+  assert.deepEqual(rows('assistant_routines'), migratedRoutines);
+  assert.deepEqual(rows('_bb_migrations'), v6);
+
+  const add = db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,automation_id,state,created_at,updated_at)
+    VALUES (?,?,'watcher','proj_test',?,'ready',1,1)`);
+  add.run('routine_new', 'asst_bound', 'auto_new');
+  add.run('routine_local', 'asst_bound', null);
+  add.run('routine_local2', 'asst_bound', null);
+  assert.throws(() => add.run('routine_duplicate', 'asst_other', 'auto_old'), /UNIQUE/);
+  assert.throws(() => db.exec("DELETE FROM assistant_profiles WHERE id='asst_bound'"), /FOREIGN KEY/);
+  const addOp = db.prepare(`INSERT INTO assistant_routine_ops(request_id,routine_id,action,input_hash,intent_json,state,
+    result_json,created_at,updated_at) VALUES (?,'routine_new','update','hash','{}',?,?,1,1)`);
+  addOp.run('first', 'pending', null);
+  assert.throws(() => addOp.run('second', 'uncertain', null), /UNIQUE/);
+  addOp.run('tick', 'done', '{}');
+  db.exec("UPDATE assistant_routine_ops SET state='done',result_json='{}' WHERE request_id='first'");
+  addOp.run('second', 'pending', null);
+  const interview = db.prepare(`INSERT INTO assistant_interviews(interview_id,request_id,request_hash,project_id,nonce,
+    thread_id,state,created_at,updated_at) VALUES (?,?,'hash','proj_test',?,?,?,1,1)`);
+  assert.throws(() => interview.run('a', 'r1', 'n1', null, 'open'), /CHECK/);
+  interview.run('a', 'r1', 'n1', 'thr_a', 'open');
+  assert.throws(() => interview.run('b', 'r2', 'n1', null, 'starting'), /UNIQUE/);
+  assert.throws(() => interview.run('b', 'r2', 'n2', 'thr_a', 'open'), /UNIQUE/);
+  interview.run('b', 'r2', 'n2', null, 'starting');
+  db.exec("INSERT INTO assistant_blueprints(interview_id,blueprint_json) VALUES ('a','{}'),('b','{}')");
+  assert.throws(() => db.exec("UPDATE assistant_blueprints SET apply_hash='hash' WHERE interview_id='a'"), /CHECK/);
+  const apply = db.prepare(`UPDATE assistant_blueprints SET apply_request_id='app',apply_hash='hash',
+    apply_result_json='{}',applied_at=1 WHERE interview_id=?`);
+  apply.run('a');
+  assert.throws(() => apply.run('b'), /UNIQUE/);
+  db.exec("DELETE FROM assistant_interviews WHERE interview_id='a'");
+  assert.equal(rows('assistant_blueprints').length, 1);
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
 test('v4 → v5 preserves every launch and inbox row with foreign keys enabled (H2)', t => {

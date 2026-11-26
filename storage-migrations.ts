@@ -153,4 +153,63 @@ ALTER TABLE assistant_profiles ADD COLUMN push_timezone TEXT;
 ALTER TABLE assistant_profiles ADD COLUMN push_daily_limit INTEGER NOT NULL DEFAULT 10 CHECK(push_daily_limit BETWEEN 1 AND 50);
 ALTER TABLE assistant_profiles ADD COLUMN push_revision INTEGER NOT NULL DEFAULT 0 CHECK(push_revision >= 0);
 `,
+    `CREATE TABLE assistant_routines (
+  id TEXT PRIMARY KEY NOT NULL,
+  assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE RESTRICT,
+  kind TEXT NOT NULL CHECK(kind IN ('watcher','ritual','legacy')),
+  project_id TEXT NOT NULL, automation_id TEXT,
+  state TEXT NOT NULL CHECK(state IN ('draft','pending','waiting_root','ready','uncertain','failed','detached','deleted')),
+  revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0),
+  desired_config_json TEXT, external_fingerprint TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  CHECK(state NOT IN ('detached','deleted') OR automation_id IS NULL)
+);
+CREATE UNIQUE INDEX routine_automation ON assistant_routines(project_id,automation_id) WHERE automation_id IS NOT NULL;
+CREATE INDEX routine_owner ON assistant_routines(assistant_id,state,id);
+
+CREATE TABLE assistant_watcher_state (
+  routine_id TEXT PRIMARY KEY NOT NULL REFERENCES assistant_routines(id) ON DELETE CASCADE,
+  snapshot_json TEXT, snapshot_revision INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_revision >= 0),
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE assistant_routine_ops (
+  request_id TEXT PRIMARY KEY NOT NULL,
+  routine_id TEXT NOT NULL REFERENCES assistant_routines(id) ON DELETE CASCADE,
+  action TEXT NOT NULL, input_hash TEXT NOT NULL, intent_json TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending','uncertain','done')),
+  result_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  CHECK((state='done')=(result_json IS NOT NULL))
+);
+CREATE UNIQUE INDEX routine_pending_op ON assistant_routine_ops(routine_id) WHERE state IN ('pending','uncertain');
+
+CREATE TABLE assistant_watch_push_queue (
+  item_id TEXT NOT NULL REFERENCES assistant_inbox_items(id) ON DELETE CASCADE,
+  item_revision INTEGER NOT NULL CHECK(item_revision >= 0),
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(item_id,item_revision)
+);
+CREATE TABLE assistant_interviews (
+  interview_id TEXT PRIMARY KEY NOT NULL, request_id TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL,
+  project_id TEXT NOT NULL, nonce TEXT NOT NULL UNIQUE, thread_id TEXT UNIQUE,
+  state TEXT NOT NULL CHECK(state IN ('starting','open','archived','uncertain','failed')),
+  revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0),
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  CHECK(state <> 'open' OR thread_id IS NOT NULL)
+);
+CREATE TABLE assistant_blueprints (
+  interview_id TEXT PRIMARY KEY NOT NULL REFERENCES assistant_interviews(interview_id) ON DELETE CASCADE,
+  blueprint_json TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0),
+  apply_request_id TEXT UNIQUE, apply_hash TEXT, apply_result_json TEXT, applied_at INTEGER,
+  CHECK((apply_request_id IS NULL)=(apply_hash IS NULL) AND
+        (apply_request_id IS NULL)=(apply_result_json IS NULL) AND
+        (apply_request_id IS NULL)=(applied_at IS NULL))
+);
+
+INSERT INTO assistant_routines (id,assistant_id,kind,project_id,automation_id,state,revision,created_at,updated_at)
+SELECT 'routine_' || lower(hex(randomblob(16))), id, 'legacy',
+       coalesce(watch_project_id,''), CASE WHEN watch_project_id IS NOT NULL THEN watch_automation_id END,
+       CASE WHEN watch_project_id IS NOT NULL AND watch_automation_id IS NOT NULL THEN 'ready' ELSE 'failed' END,
+       watch_revision, created_at, coalesce(updated_at,created_at)
+FROM assistant_profiles WHERE watch_project_id IS NOT NULL OR watch_automation_id IS NOT NULL;
+`,
 ];

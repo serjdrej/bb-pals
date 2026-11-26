@@ -147,7 +147,7 @@ function clipped(value: string, limit: number) {
   return value.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
 }
 
-function inboxEvent(event: WatchEvent, batchId: string) {
+export function watchInboxEvent(event: WatchEvent, transitionId: string) {
   const { kind, object } = event;
   const { repo, url } = object;
   const ref = sourceRef.safeParse({ kind: 'github', repo, url });
@@ -167,12 +167,12 @@ function inboxEvent(event: WatchEvent, batchId: string) {
     }
     case 'changes_requested': {
       const ids = [...event.evidence.reviewIds].sort();
-      identity.push(ids.length ? ids : batchId);
+      identity.push(ids.length ? ids : transitionId);
       evidence = ids.length ? `Новые ревью: ${ids.join(', ')}` : 'Решение ревью изменилось на CHANGES_REQUESTED.';
       break;
     }
     default:
-      identity.push(batchId);
+      identity.push(transitionId);
       evidence = `Состояние PR: ${event.evidence.from} → ${event.evidence.to}`;
   }
   const target = 'number' in object ? `${repo}#${object.number}` : repo;
@@ -192,7 +192,7 @@ export function acceptWatchBatch(db: Database, assistantId: string, batch: Watch
     throw new WatchFault('CONFLICT');
   const createdAt = receipt?.created_at ?? Date.now();
   if (!receipt) {
-    for (const event of batch.events) writeInboxItem(db, { assistantId, ...inboxEvent(event, batchId) }, createdAt, onWrite);
+    for (const event of batch.events) writeInboxItem(db, { assistantId, ...watchInboxEvent(event, batchId) }, createdAt, onWrite);
     db.prepare('INSERT INTO assistant_watch_receipts (batch_id,payload_hash,assistant_id,created_at) VALUES (?,?,?,?)')
       .run(batchId, payloadHash, assistantId, createdAt);
   }
@@ -217,7 +217,7 @@ function installedGh() {
   throw new WatchFault('GITHUB');
 }
 
-const runGh: DryRunDependencies['runGh'] = async (args, { signal, timeoutMs }) => {
+export const runWatchGh: DryRunDependencies['runGh'] = async (args, { signal, timeoutMs }) => {
   const executable = installedGh();
   const env: NodeJS.ProcessEnv = {
     PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
@@ -277,7 +277,7 @@ type Job = {
 };
 
 // Dependencies are fixed by the server at startup. Tests use an isolated directory and runner.
-export function watchService(directory = pilot.directory, github = runGh, deadlineMs = 110000) {
+export function watchService(directory = pilot.directory, github = runWatchGh, deadlineMs = 110000) {
   const jobs = new Map<string, Job>();
   function readConfig(version: Installation) {
     return version.configWrite ? readOptional(directory, configName, 32 * 1024) : null;

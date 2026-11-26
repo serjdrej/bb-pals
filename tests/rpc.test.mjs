@@ -307,6 +307,7 @@ test('Result failures have the complete vocabulary and bounded safe message shap
     'NOT_FOUND', 'NO_THREAD', 'UNBOUND', 'ALREADY_BOUND', 'CONFLICT', 'BUSY', 'UNAVAILABLE',
     'INCOMPATIBLE', 'FORBIDDEN', 'TARGET_CHANGED', 'UNSUPPORTED', 'INVALID_CONFIG', 'INVALID_SNAPSHOT',
     'GITHUB', 'TIMEOUT', 'EXPIRED', 'INTERNAL', 'LIMIT_REACHED', 'LAUNCH_UNCERTAIN',
+    'INVALID_AUTOMATION', 'ROUTINE_UNCERTAIN',
   ];
   assert.deepEqual(watchErrorCode.options, codes);
   for (const code of codes) assert.equal(rpcFailure.parse({ ...unavailable, code }).code, code);

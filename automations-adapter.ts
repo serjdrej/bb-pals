@@ -1,8 +1,10 @@
-import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import type { BbPluginApi, JsonValue } from '@get-bb/plugin-sdk';
+import { posix, win32 } from 'node:path';
 import { z } from 'zod';
 import {
   watchTarget,
   watchTrigger,
+  routineTrigger,
   type Candidate,
   type RpcFailure,
   type RunView,
@@ -30,6 +32,8 @@ const messages: Record<WatchErrorCode, string> = {
   INTERNAL: 'Не удалось выполнить операцию.',
   LIMIT_REACHED: 'Достигнут лимит.',
   LAUNCH_UNCERTAIN: 'Пока не удалось подтвердить создание треда.',
+  INVALID_AUTOMATION: 'Automations отклонил параметры расписания или исполнения.',
+  ROUTINE_UNCERTAIN: 'Пока не удалось подтвердить изменение автоматизации.',
 };
 
 export class WatchFault extends Error {
@@ -41,10 +45,10 @@ export class WatchFault extends Error {
 }
 export function failure(error: unknown): RpcFailure {
   const { code, message } = error instanceof WatchFault ? error : new WatchFault('INTERNAL');
-  return { ok: false, code, message, retryable: ['BUSY', 'UNAVAILABLE', 'TIMEOUT', 'GITHUB'].includes(code) };
+  return { ok: false, code, message, retryable: ['BUSY', 'UNAVAILABLE', 'TIMEOUT', 'GITHUB', 'ROUTINE_UNCERTAIN'].includes(code) };
 }
 
-function externalFault(error: unknown) {
+function externalFault(error: unknown, write: boolean) {
   const { name, status, code, cause } = (error ?? {}) as {
     name?: string;
     status?: number;
@@ -53,6 +57,8 @@ function externalFault(error: unknown) {
   };
   if (status === 403 || status === 401) return new WatchFault('FORBIDDEN');
   if (status === 409) return new WatchFault('CONFLICT');
+  if (write && (code === 'invalid_input' || ((status === 400 || status === 422) && !code)))
+    return new WatchFault('INVALID_AUTOMATION');
   if (
     name === 'ZodError' ||
     name === 'SyntaxError' ||
@@ -84,7 +90,10 @@ const workspace = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('unmanaged'),
     path: nonempty.nullable(),
-    branch: z.strictObject({ kind: z.enum(['existing', 'new']), name: nonempty }).optional(),
+    branch: z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('existing'), name: nonempty }),
+      z.strictObject({ kind: z.literal('new'), baseBranch: nonempty }),
+    ]).optional(),
   }),
   z.strictObject({
     type: z.literal('managed-worktree'),
@@ -148,6 +157,46 @@ const detail = automation.extend({
     script.extend({ resolvedWorkingDirectory: nonempty.nullable() }),
   ]),
 });
+export type AutomationDetail = z.infer<typeof detail>;
+const scriptFields = {
+  ...script.pick({ interpreter: true, script: true, env: true }).shape,
+  scriptFile: nonempty.max(200).optional(),
+  timeoutMs: script.shape.timeoutMs.optional(),
+  workingDirectory: script.shape.workingDirectory.refine(directory => directory.type !== 'path' ||
+    (directory.path.length <= 4096 && !/\p{Cc}/u.test(directory.path) &&
+      (posix.isAbsolute(directory.path) || win32.isAbsolute(directory.path)))).optional(),
+};
+const agentWrite = agent.extend({ reasoningLevel: nonempty.optional() });
+const scriptWrite = z.strictObject({ mode: z.literal('script'), ...scriptFields })
+  .refine(value => Boolean(value.script) !== Boolean(value.scriptFile));
+const execution = z.discriminatedUnion('mode', [agentWrite, scriptWrite]);
+export type AutomationExecution = z.infer<typeof execution>;
+const automationName = nonempty.max(200);
+const createInput = z.strictObject({
+  projectId: watchTarget.shape.projectId, name: automationName, enabled: z.boolean().optional(),
+  trigger: routineTrigger, execution,
+});
+const nonemptyPatch = (value: Record<string, unknown>) => Object.values(value).some(field => field !== undefined);
+const agentPatch = agentWrite.pick({
+  prompt: true, providerId: true, model: true, reasoningLevel: true, serviceTier: true, permissionMode: true,
+}).partial().extend({
+  serviceTier: nonempty.nullable().optional(),
+  target: z.discriminatedUnion('type', [
+    z.strictObject({ type: z.literal('target-thread'), threadId: nonempty }),
+    z.strictObject({ type: z.literal('environment'), environment: agent.shape.environment }),
+  ]).optional(),
+}).refine(nonemptyPatch);
+const scriptPatch = z.strictObject(scriptFields).refine(value => nonemptyPatch(value) && (!value.scriptFile || !!value.script));
+const updateInput = watchTarget.extend({
+  name: automationName.optional(), trigger: routineTrigger.optional(), execution: execution.optional(),
+  agent: agentPatch.optional(), script: scriptPatch.optional(),
+}).refine(({ projectId, automationId, ...patch }) => nonemptyPatch(patch) &&
+  [patch.execution, patch.agent, patch.script].filter(Boolean).length <= 1);
+export type AutomationUpdate = Omit<z.infer<typeof updateInput>, keyof WatchTarget>;
+export function validateFutureTrigger(trigger: z.infer<typeof routineTrigger>, now = Date.now()) {
+  if (trigger.triggerType === 'once' && trigger.runAt <= now)
+    throw new WatchFault('INVALID_AUTOMATION', 'Дата однократного запуска должна быть в будущем.');
+}
 const problem = z.discriminatedUnion('problem', [
   z.strictObject({ ...identity, problem: z.literal('invalid-stored-data') }),
   automation.extend({
@@ -204,7 +253,7 @@ export function runView(r: Run, recognized: boolean): RunView {
             : 'Раннер пропустил выполнение. Подробности в Automations.';
   }
   if (recognized && r.runMode === 'script' && r.status === 'succeeded' && r.exitCode === 0) {
-    const match = /^bb watch: ([1-9]\d*) actionable changes sent(?:\r?\n)?(?![\s\S])/.exec(r.output ?? '');
+    const match = /^bb watch: ([1-9]\d*) actionable changes(?: sent)?(?:\r?\n)?(?![\s\S])/.exec(r.output ?? '');
     if (match && Number.isSafeInteger(Number(match[1]))) {
       outcome = 'events';
       count = Number(match[1]);
@@ -224,7 +273,7 @@ export function runView(r: Run, recognized: boolean): RunView {
 }
 
 export function automationsAdapter(sdk: BbPluginApi['sdk']) {
-  async function rpc<T>(method: string, input: Record<string, string | number>, outputSchema: z.ZodType<T>) {
+  async function rpc<T>(method: string, input: JsonValue, outputSchema: z.ZodType<T>, write = false) {
     try {
       return await sdk.plugins.callRpc({
         pluginId: 'automations',
@@ -234,7 +283,7 @@ export function automationsAdapter(sdk: BbPluginApi['sdk']) {
         signal: AbortSignal.timeout(15000),
       });
     } catch (error) {
-      throw externalFault(error);
+      throw externalFault(error, write);
     }
   }
   function list(input: { projectId: string } | { targetThreadId: string }) {
@@ -352,11 +401,43 @@ export function automationsAdapter(sdk: BbPluginApi['sdk']) {
   }
   return {
     get,
+    list,
     candidates,
     history,
     host,
     badges,
     invalidate: (projectId: string) => cache.delete(projectId),
+    async create(input: z.infer<typeof createInput>) {
+      const parsed = createInput.safeParse(input);
+      if (!parsed.success) throw new WatchFault('INVALID_AUTOMATION');
+      validateFutureTrigger(parsed.data.trigger);
+      const response = await rpc('automations_create', { ...parsed.data, origin: 'app' }, z.union([detail, automation]), true);
+      if (response.projectId !== input.projectId) throw new WatchFault('TARGET_CHANGED');
+      return response;
+    },
+    async update(k: WatchTarget, patch: AutomationUpdate) {
+      const parsed = updateInput.safeParse({ ...k, ...patch });
+      if (!parsed.success) throw new WatchFault('INVALID_AUTOMATION');
+      if (parsed.data.trigger) validateFutureTrigger(parsed.data.trigger);
+      checkPair(await rpc('automations_update', parsed.data, z.union([detail, automation]), true), k);
+    },
+    async delete(k: WatchTarget) {
+      await rpc('automations_delete', k, z.strictObject({ ok: z.literal(true) }), true);
+    },
+    async runs(k: WatchTarget, recognized: boolean, cursor?: string) {
+      const records = await rpc('automations_runs', { ...k, limit: 50, ...(cursor ? { cursor } : {}) }, page);
+      return { runs: records.runs.map(r => {
+        if (r.automationId !== k.automationId) throw new WatchFault('TARGET_CHANGED');
+        return runView(r, recognized);
+      }), nextCursor: records.nextCursor };
+    },
+    async requireActiveScriptRun(k: WatchTarget, runId: string) {
+      const records = await rpc('automations_runs', { ...k, limit: 50 }, page);
+      const active = records.runs.find(run => run.id === runId && run.automationId === k.automationId &&
+        run.runMode === 'script' && run.status === 'running');
+      if (!active) throw new WatchFault('TARGET_CHANGED');
+      return active.trigger;
+    },
     async setEnabled(k: WatchTarget, enabled: boolean) {
       checkPair(await rpc(enabled ? 'automations_resume' : 'automations_pause', k, automation), k);
     },

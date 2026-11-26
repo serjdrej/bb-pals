@@ -1,0 +1,763 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import {
+  insertRoutine, insertRoutineOperation, readRoutine,
+  type Database, type Invalidate, type StoredRoutine, type Transaction,
+} from './assistant-storage.ts';
+import {
+  type AutomationDetail, type AutomationExecution, type AutomationUpdate, type automationsAdapter,
+  failure, recipient, validateFutureTrigger, WatchFault,
+} from './automations-adapter.ts';
+import { writeInboxItem } from './inbox-service.ts';
+import { routineId, routineSpec, watchTarget,
+  type RoutineSpec, type RoutineView, type RpcData, type RpcFailure, type RpcInput, type WatchTarget } from './rpc.ts';
+import { collect, compare, parseConfig, parseSnapshot, snapshotReleases } from './watcher-engine.ts';
+import { pilotVersion, runWatchGh, watchInboxEvent } from './watch-service.ts';
+
+type Adapter = ReturnType<typeof automationsAdapter>;
+type Key = RpcInput<'routineGet'>;
+type Cas = RpcInput<'routineDetach'>;
+type Draft = Pick<Cas, 'assistantId' | 'requestId'>;
+type Mutation = { type: 'update'; patch: AutomationUpdate } | { type: 'enable'; enabled: boolean } | { type: 'delete' };
+type Step = { before: string; after: string | null; mutation: Mutation };
+class RejectedMutation extends WatchFault {}
+type Intent =
+  | { action: 'create'; spec: RoutineSpec; issued?: AutomationExecution; steps?: Step[] }
+  | { action: 'attach'; target: WatchTarget }
+  | { action: 'update'; patch: RpcInput<'routineUpdate'>['patch']; steps?: Step[]; spec?: RoutineSpec }
+  | { action: 'enable'; enabled: boolean; steps?: Step[]; spec?: RoutineSpec }
+  | { action: 'detach' | 'delete'; steps?: Step[] }
+  | { action: 'run' };
+type Operation = {
+  request_id: string; routine_id: string; action: string; input_hash: string;
+  intent_json: string; state: 'pending' | 'uncertain' | 'done'; result_json: string | null;
+};
+type WatchState = { snapshot_json: string | null; snapshot_revision: number };
+type Tick = { count: number; state: 'quiet' | 'changed' | 'stale' };
+type DryJob = {
+  key: Key; revision: number; snapshotRevision: number; requestId: string; jobId: string; hash: string; expires: number;
+  controller: AbortController; state: RpcData<'routineDryGet'>;
+};
+
+const newRoutineId = () => 'routine_' + randomUUID().replaceAll('-', '');
+const finished = (row: StoredRoutine) => row.state === 'detached' || row.state === 'deleted';
+const pair = (row: StoredRoutine) => row.automation_id
+  ? { projectId: row.project_id, automationId: row.automation_id } : null;
+const samePair = (a: WatchTarget | null, b: WatchTarget) => a?.projectId === b.projectId && a.automationId === b.automationId;
+const specOf = (row: StoredRoutine) => row.desired_config_json ? routineSpec.parse(JSON.parse(row.desired_config_json)) : null;
+
+function hash(value: unknown) {
+  const canonical = JSON.stringify(value, (_key, field) => field && typeof field === 'object' && !Array.isArray(field)
+    ? Object.fromEntries(Object.keys(field).sort().map(key => [key, field[key]])) : field);
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+export function watcherCommand(id: string) {
+  if (!routineId.safeParse(id).success) throw new WatchFault('INVALID_CONFIG');
+  return 'exec "${BB_CLI:-bb}" assistants watch run ' + id +
+    ' --project "$BB_PROJECT_ID" --automation "$BB_AUTOMATION_ID" --run "$BB_AUTOMATION_RUN_ID"';
+}
+
+function executionConfig(execution: AutomationDetail['execution'] | AutomationExecution) {
+  if (execution.mode === 'agent') return { ...execution, reasoningLevel: execution.reasoningLevel ?? 'medium' };
+  return { mode: execution.mode, script: execution.script, scriptFile: execution.scriptFile,
+    interpreter: execution.interpreter, timeoutMs: execution.timeoutMs ?? 120000, env: execution.env ?? {},
+    workingDirectory: execution.workingDirectory ?? { type: 'automation-storage' } };
+}
+
+type ExternalConfig = Pick<AutomationDetail, 'name' | 'enabled' | 'trigger' | 'execution'>;
+function fingerprint({ name, enabled, trigger, execution }: ExternalConfig) {
+  return hash({ name, enabled, trigger, execution: executionConfig(execution) });
+}
+
+function ownedScript(a: AutomationDetail, id: string) {
+  return a.execution.mode === 'script' && a.execution.interpreter === 'sh' &&
+    a.execution.script === watcherCommand(id);
+}
+
+function creationMatches(a: AutomationDetail, name: string, spec: RoutineSpec, execution: AutomationExecution) {
+  if (a.name !== name || a.enabled || a.origin !== 'app' || a.createdByThreadId !== null ||
+    hash(a.trigger) !== hash(spec.trigger)) return false;
+  // The host supplies the filename when it persists an inline script.
+  const actual = a.execution.mode === 'script' ? { ...a.execution, scriptFile: undefined } : a.execution;
+  return hash(executionConfig(actual)) === hash(executionConfig(execution));
+}
+
+function expose<T>(value: T) {
+  return { ok: true as const, data: value };
+}
+
+export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, adapter: Adapter, invalidate: Invalidate, {
+  github = runWatchGh, now = Date.now, legacyBusy = (_id: string) => false,
+}: { github?: typeof runWatchGh; now?: () => number; legacyBusy?: (id: string) => boolean } = {}) {
+  const active = new Set<string>();
+  const dry = new Map<string, DryJob>();
+  const readOp = db.prepare('SELECT * FROM assistant_routine_ops WHERE request_id=?');
+  const pending = db.prepare("SELECT * FROM assistant_routine_ops WHERE routine_id=? AND state<>'done'");
+  const snapshots = db.prepare('SELECT * FROM assistant_watcher_state WHERE routine_id=?');
+  const readProfile = db.prepare('SELECT root_thread_id, watch_project_id, watch_automation_id FROM assistant_profiles WHERE id=?');
+  const ownerOfPair = db.prepare('SELECT id, assistant_id FROM assistant_routines WHERE project_id=? AND automation_id=?');
+  const oldOwner = db.prepare('SELECT id FROM assistant_profiles WHERE watch_project_id=? AND watch_automation_id=?');
+  const notify = (id: string) => invalidate(['routines', id]);
+  const operation = (id: string) => readOp.get(id) as Operation | undefined;
+  const unfinished = (id: string) => pending.get(id) as Operation | undefined;
+  const watcherState = (id: string) => snapshots.get(id) as WatchState;
+
+  function profile(id: string) {
+    const row = readProfile.get(id) as { root_thread_id: string | null; watch_project_id: string | null;
+      watch_automation_id: string | null } | undefined;
+    if (!row) throw new WatchFault('NOT_FOUND');
+    return row;
+  }
+
+  function owned(key: Key) {
+    const row = readRoutine(db, key.routineId);
+    if (!row || row.assistant_id !== key.assistantId) throw new WatchFault('NOT_FOUND');
+    return row;
+  }
+
+  function current(input: Key & { expectedRevision: number }) {
+    const row = owned(input);
+    if (row.revision !== input.expectedRevision) throw new WatchFault('CONFLICT');
+    if (finished(row)) throw new WatchFault('UNBOUND');
+    return row;
+  }
+
+  function assertFree(target: WatchTarget, row: StoredRoutine) {
+    const existing = ownerOfPair.get(target.projectId, target.automationId) as { id: string } | undefined;
+    const old = oldOwner.get(target.projectId, target.automationId) as { id: string } | undefined;
+    if ((existing && existing.id !== row.id) || (old && (old.id !== row.assistant_id || row.kind !== 'legacy')))
+      throw new WatchFault('ALREADY_BOUND');
+  }
+
+  async function root(assistantId: string) {
+    const id = profile(assistantId).root_thread_id;
+    if (!id) return null;
+    let thread;
+    try { thread = await bb.sdk.threads.get({ threadId: id }); }
+    catch { throw new WatchFault('UNAVAILABLE', 'Исходный чат недоступен.'); }
+    if (profile(assistantId).root_thread_id !== id || thread.id !== id || thread.deletedAt != null ||
+      thread.parentThreadId != null || thread.sourceThreadId != null)
+      throw new WatchFault('TARGET_CHANGED');
+    if (thread.archivedAt != null) throw new WatchFault('FORBIDDEN', 'Помощник в архиве.');
+    return thread;
+  }
+
+  async function accessibleProject(projectId: string) {
+    const projects = await bb.sdk.projects.list({ includePersonal: true }).catch(() => {
+      throw new WatchFault('UNAVAILABLE');
+    });
+    if (!projects.some(project => project.id === projectId)) throw new WatchFault('NOT_FOUND');
+  }
+
+  async function getAutomation(target: WatchTarget) {
+    const automation = await adapter.get(target);
+    if ('problem' in automation) throw new WatchFault('INCOMPATIBLE', 'Повреждена запись автоматизации.');
+    return automation;
+  }
+
+  async function findAutomation(target: WatchTarget) {
+    try {
+      return await getAutomation(target);
+    } catch (error) {
+      if (!(error instanceof WatchFault) || !['NOT_FOUND', 'UNAVAILABLE', 'INTERNAL'].includes(error.code)) throw error;
+      await accessibleProject(target.projectId);
+      const list = await adapter.list({ projectId: target.projectId });
+      if (list.some(a => a.projectId === target.projectId && a.id === target.automationId)) throw error;
+      return null;
+    }
+  }
+
+  function view(row: StoredRoutine, a: AutomationDetail | null = null,
+    health: RoutineView['health'] = null, showPending = true): RoutineView {
+    const op = showPending ? unfinished(row.id) : undefined;
+    const spec = specOf(row);
+    const actions: RoutineView['actions'] = [];
+    if (op) actions.push('retry');
+    else if (!finished(row)) {
+      if (row.state === 'waiting_root') actions.push('open_root', 'retry');
+      if (spec && (row.state === 'draft' || (row.state === 'failed' && !row.automation_id))) actions.push('retry');
+      if (spec && (!health || !row.automation_id)) actions.push('update', 'set_enabled');
+      if (a && !health && row.state === 'ready') {
+        if (!spec) actions.push('update', 'set_enabled');
+        actions.push('run');
+      }
+      if (row.kind === 'watcher') actions.push('dry_run');
+      actions.push('detach', 'delete');
+    }
+    const lastFailure = row.state === 'failed' ? db.prepare(`SELECT result_json FROM assistant_routine_ops WHERE routine_id=?
+      AND state='done' AND action IN ('create','attach') ORDER BY updated_at DESC,rowid DESC LIMIT 1`)
+      .get(row.id) as { result_json: string } | undefined : undefined;
+    return {
+      assistantId: row.assistant_id, routineId: row.id, kind: row.kind, state: row.state, revision: row.revision,
+      projectId: row.project_id || null, automationId: row.automation_id, spec,
+      automation: a ? { name: a.name, enabled: a.enabled, trigger: a.trigger, nextRunAt: a.nextRunAt,
+        lastRunStatus: a.lastRunStatus } : null,
+      health: health ?? (op?.state === 'uncertain' || row.state === 'uncertain' ? 'ROUTINE_UNCERTAIN'
+        : spec?.trigger.triggerType === 'once' && spec.trigger.runAt <= now() && !a ? 'INVALID_AUTOMATION'
+        : row.state === 'failed' ? (lastFailure && (JSON.parse(lastFailure.result_json) as RpcFailure).code) || 'UNBOUND' : null),
+      actions, pendingRequestId: op?.request_id ?? null,
+    };
+  }
+
+  async function refreshView(row: StoredRoutine) {
+    const target = pair(row);
+    if (!target || !row.project_id || row.state !== 'ready') return view(row);
+    const latest = () => owned({ assistantId: row.assistant_id, routineId: row.id });
+    try {
+      const a = await findAutomation(target);
+      const current = latest();
+      if (current.revision !== row.revision || current.state !== row.state) return view(current);
+      if (!a) return view(current, null, 'NOT_FOUND');
+      return view(row, a, row.external_fingerprint && row.external_fingerprint !== fingerprint(a) ? 'CONFLICT' : null);
+    } catch (error) {
+      return view(latest(), null, failure(error).code);
+    }
+  }
+
+  function completed<T>(op: Operation): T {
+    const result = JSON.parse(op.result_json!) as { ok: true; data: T } | RpcFailure;
+    if (!result.ok) throw new WatchFault(result.code, result.message);
+    return result.data;
+  }
+
+  function reserve(input: Draft | Cas, intent: Intent, payload: unknown, insideArchive: boolean): Operation {
+    const previous = operation(input.requestId);
+    const inputHash = hash([intent.action, payload]);
+    if (previous) {
+      const row = readRoutine(db, previous.routine_id);
+      if (previous.input_hash !== inputHash || row?.assistant_id !== input.assistantId ||
+        ('routineId' in input && row.id !== input.routineId)) throw new WatchFault('CONFLICT');
+      return previous;
+    }
+    if ([...dry.values()].some(job => job.expires > now() && job.requestId === input.requestId))
+      throw new WatchFault('CONFLICT');
+    if (!insideArchive && legacyBusy(input.assistantId)) throw new WatchFault('BUSY');
+    profile(input.assistantId);
+    let id: string;
+    if ('routineId' in input) {
+      id = current(input).id;
+      if (unfinished(id)) throw new WatchFault('BUSY');
+    } else {
+      id = newRoutineId();
+      if (intent.action === 'create') {
+        validateFutureTrigger(intent.spec.trigger, now());
+        insertRoutine(db, { id, assistantId: input.assistantId, projectId: intent.spec.projectId,
+          kind: intent.spec.kind, spec: intent.spec }, now());
+      } else if (intent.action === 'attach') {
+        insertRoutine(db, { id, assistantId: input.assistantId, projectId: intent.target.projectId, kind: 'legacy' }, now());
+        assertFree(intent.target, readRoutine(db, id)!);
+      } else throw new WatchFault('INTERNAL');
+    }
+    insertRoutineOperation(db, { requestId: input.requestId, routineId: id, action: intent.action, inputHash, intent }, now());
+    return operation(input.requestId)!;
+  }
+
+  function saveIntent(op: Operation, intent: Intent) {
+    const json = JSON.stringify(intent);
+    const saved = db.prepare(`UPDATE assistant_routine_ops SET intent_json=?,updated_at=?
+      WHERE request_id=? AND state<>'done' AND intent_json=?`).run(json, now(), op.request_id, op.intent_json);
+    if (!saved.changes) throw new WatchFault('BUSY');
+    op.intent_json = json;
+  }
+
+  function markDone(op: Operation, result: unknown) {
+    const saved = db.prepare(`UPDATE assistant_routine_ops SET state='done',result_json=?,updated_at=?
+      WHERE request_id=? AND state<>'done'`).run(JSON.stringify(result), now(), op.request_id);
+    if (!saved.changes) throw new WatchFault('BUSY');
+  }
+
+  function dropRemovedTargets(row: StoredRoutine, spec: RoutineSpec) {
+    const old = specOf(row);
+    if (spec.kind !== 'watcher' || old?.kind !== 'watcher') return;
+    const releaseTargets = new Set(spec.watchConfig.releases.map(repo => repo.toLowerCase()));
+    const pullTargets = new Set(spec.watchConfig.pulls.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`));
+    if (old.watchConfig.releases.every(repo => releaseTargets.has(repo.toLowerCase())) &&
+      old.watchConfig.pulls.every(({ repo, number }) => pullTargets.has(`${repo.toLowerCase()}#${number}`))) return;
+    let sample;
+    try { sample = parseSnapshot(watcherState(row.id).snapshot_json); }
+    catch { return; } // Keep a corrupt snapshot available for diagnosis.
+    if (!sample) return;
+    const releases = snapshotReleases(sample);
+    delete sample.release;
+    sample.releases = Object.fromEntries(Object.entries(releases).filter(([key]) => releaseTargets.has(key.toLowerCase())));
+    sample.pulls = Object.fromEntries(Object.entries(sample.pulls).filter(([key]) => pullTargets.has(key.toLowerCase())));
+    db.prepare(`UPDATE assistant_watcher_state SET snapshot_json=?,snapshot_revision=snapshot_revision+1,updated_at=?
+      WHERE routine_id=?`).run(JSON.stringify(sample), now(), row.id);
+  }
+
+  function finish(op: Operation, state: StoredRoutine['state'], a: AutomationDetail | null, spec?: RoutineSpec,
+    beforeWrite?: () => void) {
+    return tx(() => {
+      const latest = operation(op.request_id)!;
+      if (latest.state === 'done') return completed<RoutineView>(latest);
+      beforeWrite?.();
+      const row = readRoutine(db, op.routine_id)!;
+      if (spec) dropRemovedTargets(row, spec);
+      const serial = spec ? JSON.stringify(spec) : row.desired_config_json;
+      db.prepare(`UPDATE assistant_routines SET state=?,automation_id=?,external_fingerprint=?,
+        desired_config_json=?,revision=revision+1,updated_at=? WHERE id=?`)
+        .run(state, a?.id ?? null, a ? fingerprint(a) : null, serial, now(), row.id);
+      if ((state === 'detached' || state === 'deleted') && row.kind === 'legacy' && row.automation_id) {
+        db.prepare(`UPDATE assistant_profiles SET watch_project_id=NULL,watch_automation_id=NULL,watch_revision=watch_revision+1
+          WHERE id=? AND watch_project_id=? AND watch_automation_id=?`).run(row.assistant_id, row.project_id, row.automation_id);
+      }
+      // Compute the view with the operation already settled, in the same commit.
+      const result = view(readRoutine(db, row.id)!, a, null, false);
+      markDone(op, expose(result));
+      return result;
+    });
+  }
+
+  function link(row: StoredRoutine, target: WatchTarget) {
+    assertFree(target, row);
+    db.prepare('UPDATE assistant_routines SET automation_id=?,updated_at=? WHERE id=?').run(target.automationId, now(), row.id);
+  }
+
+  async function ritualExecution(row: StoredRoutine, spec: Extract<RoutineSpec, { kind: 'ritual' }>): Promise<AutomationExecution | null> {
+    const thread = await root(row.assistant_id);
+    if (!thread) return null;
+    if (thread.projectId !== row.project_id) throw new WatchFault('TARGET_CHANGED');
+    if (!thread.environmentId) return null;
+    const [options, providers] = await Promise.all([
+      bb.sdk.threads.defaultExecutionOptions({ threadId: thread.id }),
+      bb.sdk.providers.list({ environmentId: thread.environmentId }),
+    ]).catch(() => {
+      throw new WatchFault('UNAVAILABLE', 'Параметры исполнения исходного чата недоступны.');
+    });
+    if (profile(row.assistant_id).root_thread_id !== thread.id) throw new WatchFault('TARGET_CHANGED');
+    if (!options?.model || !thread.providerId) return null;
+    const provider = providers.find(provider => provider.id === thread.providerId);
+    if (!provider?.available) throw new WatchFault('UNAVAILABLE', 'Провайдер исходного чата недоступен в его окружении.');
+    if (!provider.capabilities.permissionModes.includes(options.permissionMode))
+      throw new WatchFault('INVALID_AUTOMATION', 'Провайдер не поддерживает режим разрешений исходного чата.');
+    return { mode: 'agent', prompt: spec.prompt, providerId: thread.providerId, model: options.model,
+      permissionMode: options.permissionMode,
+      ...(options.reasoningLevel ? { reasoningLevel: options.reasoningLevel } : {}),
+      ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
+      environment: { type: 'reuse', environmentId: thread.environmentId }, targetThreadId: thread.id };
+  }
+
+  async function checkRecipient(row: StoredRoutine, a: AutomationDetail, requireActiveRoot: boolean) {
+    if (row.kind === 'watcher') {
+      if (!ownedScript(a, row.id)) throw new WatchFault('TARGET_CHANGED');
+      if (requireActiveRoot) await root(row.assistant_id);
+      return;
+    }
+    const threadId = requireActiveRoot ? (await root(row.assistant_id))?.id : profile(row.assistant_id).root_thread_id;
+    if (!threadId || (recipient(a) !== undefined && recipient(a) !== threadId) ||
+      (row.kind === 'ritual' && (a.execution.mode !== 'agent' || a.execution.targetThreadId !== threadId)))
+      throw new WatchFault('TARGET_CHANGED');
+  }
+
+  function updateStep(a: AutomationDetail, patch: AutomationUpdate, next: ExternalConfig): Step {
+    return { before: fingerprint(a), after: fingerprint(next), mutation: { type: 'update', patch } };
+  }
+
+  function enableStep(a: ExternalConfig, enabled: boolean): Step {
+    return { before: fingerprint(a), after: fingerprint({ ...a, enabled }), mutation: { type: 'enable', enabled } };
+  }
+
+  async function executeSteps(target: WatchTarget, steps: Step[], check?: (a: AutomationDetail) => Promise<void>) {
+    let a = await findAutomation(target);
+    const initial = a ? fingerprint(a) : null;
+    // A retry may observe the outcome of any previously submitted step.
+    let completedThrough = steps.length - 1;
+    while (completedThrough >= 0 && steps[completedThrough].after !== initial) completedThrough--;
+    for (const step of steps.slice(completedThrough + 1)) {
+      if (!a || step.before !== fingerprint(a)) throw new WatchFault('CONFLICT');
+      const m = step.mutation;
+      if (check) await check(a);
+      try {
+        if (m.type === 'delete') await adapter.delete(target);
+        else if (m.type === 'enable') await adapter.setEnabled(target, m.enabled);
+        else await adapter.update(target, m.patch);
+      } catch (error) {
+        if (error instanceof WatchFault && ['INVALID_AUTOMATION', 'FORBIDDEN'].includes(error.code))
+          throw new RejectedMutation(error.code, error.message);
+        throw error;
+      } finally {
+        adapter.invalidate(target.projectId);
+      }
+      a = await findAutomation(target);
+      if ((a ? fingerprint(a) : null) !== step.after) throw new WatchFault('CONFLICT');
+    }
+    return a;
+  }
+
+  async function create(op: Operation, row: StoredRoutine, intent: Extract<Intent, { action: 'create' }>) {
+    const spec = intent.spec;
+    const marker = '[bb-assistants ' + op.request_id + ']';
+    const name = spec.name === marker ? marker + ' (paused)' : marker;
+    let target = pair(row);
+    if (!intent.issued) {
+      await accessibleProject(row.project_id);
+      validateFutureTrigger(spec.trigger, now());
+      const execution: AutomationExecution | null = spec.kind === 'watcher'
+        ? { mode: 'script', script: watcherCommand(row.id), interpreter: 'sh', timeoutMs: 120000,
+            workingDirectory: { type: 'automation-storage' } }
+        : await ritualExecution(row, spec);
+      if (!execution) return finish(op, 'waiting_root', null, spec);
+      if (spec.kind === 'watcher') await root(row.assistant_id);
+      // Persist this boundary before the first call. On restart an issued
+      // create with no known ID can only be resolved by its unique marker.
+      intent.issued = execution;
+      saveIntent(op, intent);
+      try {
+        const created = await adapter.create({ projectId: row.project_id, name, enabled: false, trigger: spec.trigger, execution });
+        target = { projectId: row.project_id, automationId: created.id };
+        tx(() => link(row, target!));
+      } catch (error) {
+        if (['INVALID_AUTOMATION', 'FORBIDDEN'].includes(failure(error).code)) {
+          delete intent.issued;
+          saveIntent(op, intent);
+          throw error;
+        }
+        target = null;
+      }
+    }
+    if (!target) {
+      const list = await adapter.list({ projectId: row.project_id });
+      const matches = list.filter(a => a.projectId === row.project_id && a.name === name);
+      if (matches.length !== 1) throw new WatchFault('ROUTINE_UNCERTAIN');
+      target = { projectId: row.project_id, automationId: matches[0].id };
+      const a = await getAutomation(target);
+      if (!creationMatches(a, name, spec, intent.issued)) throw new WatchFault('ROUTINE_UNCERTAIN');
+      tx(() => link(row, target!));
+    }
+    if (!intent.steps) {
+      const a = await getAutomation(target);
+      if (!creationMatches(a, name, spec, intent.issued)) throw new WatchFault('TARGET_CHANGED');
+      intent.steps = [updateStep(a, { name: spec.name }, { ...a, name: spec.name }),
+        enableStep({ ...a, name: spec.name }, spec.enabled)].filter(step => step.before !== step.after);
+      saveIntent(op, intent);
+    }
+    const a = await executeSteps(target, intent.steps, candidate => checkRecipient(row, candidate, true));
+    if (!a) throw new WatchFault('ROUTINE_UNCERTAIN');
+    return finish(op, 'ready', a, spec);
+  }
+
+  async function attach(op: Operation, row: StoredRoutine, { target }: Extract<Intent, { action: 'attach' }>) {
+    await accessibleProject(target.projectId);
+    const a = await getAutomation(target);
+    await checkRecipient(row, a, true);
+    if (a.execution.mode === 'script' && a.execution.script?.includes('assistants watch run routine_'))
+      throw new WatchFault('TARGET_CHANGED');
+    return finishAttach(op, row, target, a);
+  }
+
+  function finishAttach(op: Operation, row: StoredRoutine, target: WatchTarget, a: AutomationDetail) {
+    // Recheck both storage generations in the same transaction as the binding.
+    return finish(op, 'ready', a, undefined, () => assertFree(target, row));
+  }
+
+  async function change(op: Operation, row: StoredRoutine, intent: Exclude<Intent, { action: 'create' | 'attach' | 'run' }>) {
+    const target = pair(row);
+    const terminal = intent.action === 'detach' ? 'detached' : intent.action === 'delete' ? 'deleted' : null;
+    let spec = 'spec' in intent ? intent.spec : undefined;
+    if (!intent.steps) {
+      const existing = specOf(row);
+      if (intent.action === 'update') {
+        if ((intent.patch.watchConfig && row.kind !== 'watcher') || (intent.patch.prompt && row.kind !== 'ritual'))
+          throw new WatchFault('UNSUPPORTED');
+        if (existing) spec = routineSpec.parse({ ...existing, ...intent.patch });
+        if (intent.patch.trigger) validateFutureTrigger(intent.patch.trigger, now());
+        intent.spec = spec;
+      }
+      if (intent.action === 'enable' && existing) {
+        spec = { ...existing, enabled: intent.enabled };
+        if (intent.enabled) validateFutureTrigger(spec.trigger, now());
+        intent.spec = spec;
+      }
+      if (!target || !target.projectId) {
+        if (!terminal && !spec) throw new WatchFault('UNBOUND');
+        return finish(op, terminal ?? row.state, null, spec);
+      }
+      if (intent.action === 'detach' && row.kind !== 'watcher') return finish(op, 'detached', null);
+      const a = await findAutomation(target);
+      if (!a && terminal) return finish(op, terminal, null);
+      if (!a) throw new WatchFault('NOT_FOUND');
+      if (row.external_fingerprint && row.external_fingerprint !== fingerprint(a)) throw new WatchFault('CONFLICT');
+      await checkRecipient(row, a, intent.action === 'update' || (intent.action === 'enable' && intent.enabled));
+      if (intent.action === 'delete') {
+        intent.steps = [{ before: fingerprint(a), after: null, mutation: { type: 'delete' } }];
+      } else if (intent.action === 'detach' || intent.action === 'enable') {
+        intent.steps = [enableStep(a, intent.action === 'enable' && intent.enabled)];
+      } else if (intent.action === 'update') {
+        const { name, trigger, prompt } = intent.patch;
+        const patch = { ...(name !== undefined ? { name } : {}), ...(trigger ? { trigger } : {}),
+          ...(prompt ? { agent: { prompt } } : {}) };
+        const execution = prompt && a.execution.mode === 'agent' ? { ...a.execution, prompt } : a.execution;
+        intent.steps = [updateStep(a, patch, { ...a, name: name ?? a.name, trigger: trigger ?? a.trigger, execution })];
+      }
+      intent.steps = (intent.steps ?? []).filter(step => step.before !== step.after);
+      saveIntent(op, intent);
+      if (!intent.steps.length) return finish(op, terminal ?? 'ready', terminal ? null : a, spec);
+    }
+    if (!target) throw new WatchFault('UNBOUND');
+    const a = await executeSteps(target, intent.steps, candidate => checkRecipient(row, candidate,
+      intent.action === 'update' || (intent.action === 'enable' && intent.enabled)));
+    if (!terminal && !a) throw new WatchFault('ROUTINE_UNCERTAIN');
+    return finish(op, terminal ?? 'ready', terminal ? null : a, spec);
+  }
+
+  async function run(op: Operation, row: StoredRoutine) {
+    const target = pair(row);
+    if (!target || row.state !== 'ready') throw new WatchFault('UNBOUND');
+    const a = await getAutomation(target);
+    if (row.external_fingerprint && row.external_fingerprint !== fingerprint(a)) throw new WatchFault('CONFLICT');
+    await checkRecipient(row, a, true);
+    const result = { run: await adapter.run(target, op.request_id, row.kind === 'watcher' || !!pilotVersion(a)) };
+    markDone(op, expose(result));
+    return result;
+  }
+
+  async function process<T>(op: Operation, insideArchive = false): Promise<T> {
+    if (op.state === 'done') return completed<T>(op);
+    const row = readRoutine(db, op.routine_id)!;
+    if (active.has(row.id) || (!insideArchive && legacyBusy(row.assistant_id))) throw new WatchFault('BUSY');
+    active.add(row.id);
+    const intent = JSON.parse(op.intent_json) as Intent;
+    try {
+      const result = intent.action === 'create' ? await create(op, row, intent)
+        : intent.action === 'attach' ? await attach(op, row, intent)
+        : intent.action === 'run' ? await run(op, row) : await change(op, row, intent);
+      return result as T;
+    } catch (error) {
+      const f = failure(error);
+      const latest = operation(op.request_id);
+      if (latest?.state === 'done') return completed<T>(latest);
+      if (f.code === 'BUSY') throw error;
+      const issued = (intent.action === 'create' && !!intent.issued) || ('steps' in intent && !!intent.steps?.length);
+      const rejected = error instanceof RejectedMutation && intent.action !== 'create';
+      if ((issued && !rejected) || (intent.action === 'run' && ['TIMEOUT', 'UNAVAILABLE', 'INTERNAL', 'INCOMPATIBLE'].includes(f.code))) {
+        tx(() => {
+          db.prepare("UPDATE assistant_routine_ops SET state='uncertain',updated_at=? WHERE request_id=?").run(now(), op.request_id);
+          if (intent.action === 'create') db.prepare("UPDATE assistant_routines SET state='uncertain',updated_at=? WHERE id=?")
+            .run(now(), row.id);
+        });
+        throw new WatchFault(['CONFLICT', 'TARGET_CHANGED'].includes(f.code) ? f.code : 'ROUTINE_UNCERTAIN');
+      }
+      tx(() => {
+        if (intent.action === 'create' || intent.action === 'attach')
+          db.prepare("UPDATE assistant_routines SET state='failed',revision=revision+1,updated_at=? WHERE id=?").run(now(), row.id);
+        markDone(op, f);
+      });
+      throw error;
+    } finally {
+      active.delete(row.id);
+      notify(row.assistant_id);
+    }
+  }
+
+  function mutate<T = RoutineView>(input: Draft | Cas, intent: Intent, payload: unknown = input, insideArchive = false) {
+    return process<T>(tx(() => reserve(input, intent, payload, insideArchive)), insideArchive);
+  }
+
+  async function retry(input: RpcInput<'routineRetry'>) {
+    const row = owned(input);
+    const op = operation(input.requestId);
+    if (op) {
+      if (op.routine_id !== row.id || op.action === 'tick') throw new WatchFault('CONFLICT');
+      if (op.action === 'run') {
+        await process(op);
+        return refreshView(owned(input));
+      }
+      return process<RoutineView>(op);
+    }
+    const spec = specOf(row);
+    if (!spec || row.automation_id || !['draft', 'waiting_root', 'failed', 'pending'].includes(row.state))
+      throw new WatchFault('CONFLICT');
+    return mutate({ ...input, expectedRevision: row.revision }, { action: 'create', spec }, input);
+  }
+
+  async function dryStart(input: RpcInput<'routineDryStart'>) {
+    for (const [id, job] of dry) if (job.expires <= now()) { job.controller.abort(); dry.delete(id); }
+    if (operation(input.requestId)) throw new WatchFault('CONFLICT');
+    const replay = [...dry.values()].find(job => job.requestId === input.requestId);
+    if (replay) {
+      if (replay.hash !== hash(input)) throw new WatchFault('CONFLICT');
+      return { jobId: replay.jobId };
+    }
+    const row = current(input);
+    const spec = specOf(row);
+    if (spec?.kind !== 'watcher') throw new WatchFault('UNSUPPORTED');
+    const running = [...dry.values()].filter(job => job.state.state === 'running');
+    if (dry.size >= 32 || running.length >= 2 || running.some(job => job.key.routineId === row.id))
+      throw new WatchFault('BUSY');
+    const snap = watcherState(row.id);
+    const job: DryJob = {
+      key: { assistantId: row.assistant_id, routineId: row.id }, revision: row.revision, snapshotRevision: snap.snapshot_revision,
+      requestId: input.requestId, jobId: randomUUID(), hash: hash(input), expires: now() + 5 * 60_000,
+      controller: new AbortController(), state: { state: 'running' },
+    };
+    dry.set(job.jobId, job);
+    void (async () => {
+      try {
+        const config = parseConfig(spec.watchConfig);
+        const previous = parseSnapshot(snap.snapshot_json);
+        const sample = await collect(config, github, { signal: job.controller.signal, now: () => new Date(now()) });
+        current({ ...job.key, expectedRevision: job.revision });
+        if (watcherState(row.id).snapshot_revision !== job.snapshotRevision) throw new WatchFault('CONFLICT');
+        const alerts = compare(previous, sample).map(entry => entry.alert);
+        job.state = { state: 'done', report: { version: 1, mode: 'dry-run', ok: true,
+          checkedAt: sample.checkedAt, baseline: previous ? 'existing' : 'missing', previousCheckedAt: previous?.checkedAt ?? null,
+          targets: { releases: config.releases.length, pulls: config.pulls.length }, alerts, wouldNotify: alerts.length > 0 } };
+      } catch (error) {
+        const { code, message } = failure(error);
+        job.state = { state: 'failed', code, message };
+      }
+    })();
+    return { jobId: job.jobId };
+  }
+
+  function dryGet(input: RpcInput<'routineDryGet'>) {
+    const job = dry.get(input.jobId);
+    if (!job || job.expires <= now() || job.key.assistantId !== input.assistantId || job.key.routineId !== input.routineId)
+      throw new WatchFault('EXPIRED');
+    current({ ...job.key, expectedRevision: job.revision });
+    return job.state;
+  }
+
+  async function executeWatcherTick(id: string, target: WatchTarget, runId: string, signal?: AbortSignal): Promise<Tick> {
+    if (!routineId.safeParse(id).success || !watchTarget.safeParse(target).success || !/^[A-Za-z0-9_-]{1,128}$/.test(runId))
+      throw new WatchFault('INVALID_CONFIG');
+    const requestId = 'tick/' + runId;
+    const inputHash = hash([id, target]);
+    function replay() {
+      const op = operation(requestId);
+      if (!op) return null;
+      if (op.routine_id !== id || op.input_hash !== inputHash || op.action !== 'tick')
+        throw new WatchFault('CONFLICT');
+      return completed<Tick>(op);
+    }
+    const row = readRoutine(db, id);
+    if (!row || row.kind !== 'watcher' || !samePair(pair(row), target)) throw new WatchFault('TARGET_CHANGED');
+    const existing = replay();
+    if (existing) return existing;
+    const spec = specOf(row);
+    const snapshot = watcherState(id);
+    const pending = unfinished(id);
+    if (row.state !== 'ready' || spec?.kind !== 'watcher' || (pending && pending.action !== 'run'))
+      throw new WatchFault('UNBOUND');
+    const previous = parseSnapshot(snapshot.snapshot_json);
+    const config = parseConfig(spec.watchConfig);
+    const rootId = (await root(row.assistant_id))?.id ?? null;
+    const a = await getAutomation(target);
+    if (!ownedScript(a, id) || fingerprint(a) !== row.external_fingerprint)
+      throw new WatchFault('TARGET_CHANGED');
+    const trigger = await adapter.requireActiveScriptRun(target, runId);
+    if (!a.enabled && trigger !== 'manual') throw new WatchFault('UNBOUND');
+    const sample = await collect(config, github, { signal, now: () => new Date(now()) });
+    const changes = compare(previous, sample);
+    sample.lastAlertAt = changes.length ? sample.checkedAt : previous?.lastAlertAt ?? null;
+    const serialized = JSON.stringify(sample);
+    parseSnapshot(serialized);
+    if (((await root(row.assistant_id))?.id ?? null) !== rootId) throw new WatchFault('TARGET_CHANGED');
+    signal?.throwIfAborted();
+    const committed = tx(() => {
+      const existing = replay();
+      if (existing) return { result: existing, inboxChanged: false };
+      const current = readRoutine(db, id);
+      const op = unfinished(id);
+      if (!current || current.state !== 'ready' || current.revision !== row.revision || !samePair(pair(current), target) ||
+        profile(row.assistant_id).root_thread_id !== rootId || (op && op.action !== 'run') ||
+        watcherState(id).snapshot_revision !== snapshot.snapshot_revision)
+        return { result: { state: 'stale', count: 0 } as const, inboxChanged: false };
+      let count = 0;
+      for (const { event, transitionId, alert } of changes) {
+        event.object.repo = event.object.repo.toLowerCase();
+        const { item, changed } = writeInboxItem(db, { assistantId: row.assistant_id,
+          ...watchInboxEvent(event, transitionId), importance: alert.importance }, now());
+        if (!changed) continue;
+        count++;
+        if (item.importance === 'urgent') {
+          db.prepare('INSERT INTO assistant_watch_push_queue(item_id,item_revision,created_at,updated_at) VALUES (?,?,?,?)')
+            .run(item.id, item.revision, now(), now());
+        }
+      }
+      db.prepare('UPDATE assistant_watcher_state SET snapshot_json=?,snapshot_revision=snapshot_revision+1,updated_at=? WHERE routine_id=?')
+        .run(serialized, now(), id);
+      const result: Tick = { count, state: count ? 'changed' : 'quiet' };
+      db.prepare(`INSERT INTO assistant_routine_ops(request_id,routine_id,action,input_hash,intent_json,state,result_json,created_at,updated_at)
+        VALUES (?,?,'tick',?,?,'done',?,?,?)`)
+        .run(requestId, id, inputHash, JSON.stringify(target), JSON.stringify(expose(result)), now(), now());
+      return { result, inboxChanged: count > 0 };
+    });
+    if (committed.inboxChanged) invalidate(['inbox', 'inbox-counts']);
+    notify(row.assistant_id);
+    return committed.result;
+  }
+
+  async function resumeWaiting(assistantId: string) {
+    const waiting = db.prepare("SELECT id FROM assistant_routines WHERE assistant_id=? AND state='waiting_root'")
+      .all(assistantId) as { id: string }[];
+    for (const { id } of waiting) {
+      try { await retry({ assistantId, routineId: id, requestId: randomUUID() }); }
+      catch { /* The routine row and operation expose the result to the panel. */ }
+    }
+  }
+
+  async function pauseForArchive(assistantId: string) {
+    const rows = db.prepare(`SELECT * FROM assistant_routines WHERE assistant_id=? AND kind<>'legacy'
+      AND state NOT IN ('draft','detached','deleted')`).all(assistantId) as StoredRoutine[];
+    const failures: { routineId: string; code: RpcFailure['code'] }[] = [];
+    for (const row of rows) {
+      if (unfinished(row.id)) {
+        failures.push({ routineId: row.id, code: 'BUSY' });
+        continue;
+      }
+      if (!specOf(row)?.enabled) continue;
+      try {
+        const input = { assistantId, routineId: row.id, requestId: randomUUID(), expectedRevision: row.revision, enabled: false };
+        await mutate(input, { action: 'enable', enabled: false }, input, true);
+      } catch (error) {
+        failures.push({ routineId: row.id, code: failure(error).code });
+      }
+    }
+    return failures;
+  }
+
+  function cloneDrafts(from: string, to: string) {
+    const rows = db.prepare(`SELECT * FROM assistant_routines WHERE assistant_id=? AND desired_config_json IS NOT NULL
+      AND state NOT IN ('detached','deleted')`).all(from) as StoredRoutine[];
+    for (const row of rows) insertRoutine(db, {
+      id: newRoutineId(), assistantId: to, projectId: row.project_id, kind: row.kind,
+      spec: specOf(row)!, state: 'draft',
+    }, now());
+  }
+
+  return {
+    async list({ assistantId }: RpcInput<'routineList'>) {
+      profile(assistantId);
+      const rows = db.prepare("SELECT * FROM assistant_routines WHERE assistant_id=? AND state NOT IN ('detached','deleted') ORDER BY created_at,id")
+        .all(assistantId) as StoredRoutine[];
+      const views = [];
+      for (const row of rows) views.push(await refreshView(row));
+      return views;
+    },
+    get: (input: Key) => refreshView(owned(input)),
+    create: (input: RpcInput<'routineCreate'>) => mutate(input, { action: 'create', spec: input.spec }),
+    attach: (input: RpcInput<'routineAttach'>) => mutate(input, { action: 'attach', target: input.target }),
+    update: (input: RpcInput<'routineUpdate'>) => mutate(input, { action: 'update', patch: input.patch }),
+    setEnabled: (input: RpcInput<'routineSetEnabled'>) => mutate(input, { action: 'enable', enabled: input.enabled }),
+    runNow: (input: RpcInput<'routineRunNow'>) => mutate<{ run: Awaited<ReturnType<Adapter['run']>> }>(input, { action: 'run' }),
+    async history(input: RpcInput<'routineHistory'>) {
+      const row = owned(input);
+      const target = pair(row);
+      if (!target || finished(row)) throw new WatchFault('UNBOUND');
+      const a = await getAutomation(target);
+      if (row.external_fingerprint && row.external_fingerprint !== fingerprint(a)) throw new WatchFault('CONFLICT');
+      return adapter.runs(target, row.kind === 'watcher' || !!pilotVersion(a), input.cursor);
+    },
+    dryStart, dryGet,
+    detach: (input: RpcInput<'routineDetach'>) => mutate(input, { action: 'detach' }),
+    delete: (input: RpcInput<'routineDelete'>) => mutate(input, { action: 'delete' }),
+    retry, resumeWaiting, executeWatcherTick, pauseForArchive, cloneDrafts,
+    hasPending: (id: string) => !!unfinished(id),
+    dispose() {
+      for (const job of dry.values()) job.controller.abort();
+      dry.clear();
+    },
+  };
+}
