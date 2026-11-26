@@ -53,8 +53,9 @@ export function ComposerCatalogState({ catalog, loadingLabel }: {
   );
 }
 
-export function FirstChat({ profile, onStarted, onAdapt }: {
+export function FirstChat({ profile, onStarted, onAdapt, draftKey = 'assistant-first-chat-' + profile.id }: {
   profile: AssistantProfile;
+  draftKey?: string;
   onStarted(threadId: string): Promise<void>;
   onAdapt(): void;
 }) {
@@ -131,7 +132,7 @@ export function FirstChat({ profile, onStarted, onAdapt }: {
           <NewThreadComposer
             className="assistants-first-composer"
             layout="document"
-            draftKey={'assistant-first-chat-' + profile.id}
+            draftKey={draftKey}
             placeholder="Первое сообщение помощнику…"
             {...props}
             onSubmit={start}

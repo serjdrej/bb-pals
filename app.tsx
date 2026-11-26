@@ -6,6 +6,7 @@ import {
 import { AssistantAvatar } from './components/AssistantAvatar.tsx';
 import { AssistantBuilder } from './components/AssistantBuilder.tsx';
 import { AssistantSidebar } from './components/AssistantSidebar.tsx';
+import { AssistantsThreadTab, useAssistantsTabVisible } from './components/AssistantsThreadTab.tsx';
 import { FirstChat } from './components/FirstChat.tsx';
 import { InboxFilter, InboxItemScreen, InboxPanel } from './components/InboxPanel.tsx';
 import { MemoryPanel } from './components/MemoryPanel.tsx';
@@ -15,10 +16,12 @@ import { RoutinesPanel } from './components/RoutinesPanel.tsx';
 import { TemplateScreen, TemplatesGallery } from './components/TemplatesGallery.tsx';
 import { prepareTemplateInterview } from './panel-session.ts';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
+import { assistantsThreadTabRef } from './handoff-target.ts';
 import { assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
 import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, inboxBadge, inboxPath, profileStatus, resolveProfile,
   sidebarViewport, templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
-import { useInboxWakeup, useVisiblePolling } from './use-visible-polling.ts';
+import { useAttentionSummary, useInboxCounts } from './use-assistant-attention.ts';
+import { useVisiblePolling } from './use-visible-polling.ts';
 import './panel.css';
 
 const getSidebarViewport = () => sidebarViewport(window.innerWidth);
@@ -105,29 +108,6 @@ function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, secti
       </div>}
     </header>
   );
-}
-
-function useInboxCounts() {
-  const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxCounts', input: {} });
-  const fresh = result.data?.ok ? result.data.data : undefined;
-  const lastCounts = useRef(fresh);
-  useLayoutEffect(() => {
-    if (fresh) lastCounts.current = fresh;
-  }, [fresh]);
-  const data = fresh ?? lastCounts.current;
-  return { data, fresh, error: !!result.error || result.data?.ok === false, refetch: result.refetch };
-}
-
-function useAttentionSummary() {
-  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'attentionSummary', input: {} });
-  const fresh = query.data?.ok ? query.data.data : undefined;
-  const confirmed = useRef(fresh);
-  useLayoutEffect(() => {
-    if (fresh) confirmed.current = fresh;
-  }, [fresh]);
-  // The SDK also invalidates subscribed reads on BB realtime reconnect.
-  useInboxWakeup(query.refetch, fresh, true, 60_000);
-  return { data: fresh ?? confirmed.current, stale: !!query.error || query.data?.ok === false };
 }
 
 function useAssistantsBadge() {
@@ -559,4 +539,6 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 export default definePluginApp(app => {
   app.slots.navPanel({ id: 'assistants', path: 'assistants', title: 'Помощники', icon: 'Bot', component: Assistants,
     experimental_useBadge: useAssistantsBadge });
+  app.slots.experimental_tab({ ...assistantsThreadTabRef, title: 'Помощники', icon: 'Bot', layout: 'flush',
+    component: AssistantsThreadTab, useVisible: useAssistantsTabVisible });
 });

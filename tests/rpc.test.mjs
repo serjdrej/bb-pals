@@ -7,7 +7,7 @@ import {
   watchAlert, watchConfig, watchErrorCode, watchView,
 } from '../rpc.ts';
 import { z } from 'zod';
-import { templateExportSelection, templatePreviewInput, workPrepareInput, workStartInput } from '../ui-logic.ts';
+import { handoffEligibilityInput, templateExportSelection, templatePreviewInput, workPrepareInput, workStartInput } from '../ui-logic.ts';
 import { builtinTemplates } from '../builtin-templates.ts';
 import { architectBlueprint, architectWatcher, assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
 import { harness } from './server-fixture.mjs';
@@ -123,6 +123,26 @@ test('legacy RPC inputs and outputs preserve their original shapes and unknown-k
   assert.deepEqual(assistantAvatar.parse({ ...avatar, legacyExtra: true }), avatar);
   assert.equal(Object.hasOwn(save.parse(profileInput), 'avatar'), false);
   assert.equal(save.parse({ ...profileInput, avatar: null }).avatar, null);
+});
+
+test('handoffEligibility accepts only a bounded JSON batch and returns strict per-thread decisions', () => {
+  const { input, output, tags } = assistantsRpc.handoffEligibility;
+  const request = handoffEligibilityInput(['thr_a', 'thr_b', 'thr_a']);
+  assert.deepEqual(input.parse(z.json().parse(request)), request);
+  assert.deepEqual(input.parse(JSON.parse(JSON.stringify(request))), request);
+  assert.deepEqual(tags(request), ['handoff-source:thr_a', 'handoff-source:thr_b']);
+  assert.equal(input.safeParse({ threadIds: Array(200).fill('thr_test') }).success, true);
+  for (const value of [{}, { threadIds: [] }, { threadIds: [''] }, { threadIds: [undefined] },
+    { threadIds: ['x'.repeat(129)] }, { threadIds: Array(201).fill('thr_test') }, { ...request, environmentId: undefined }]) {
+    assert.equal(input.safeParse(value).success, false);
+  }
+  const eligible = [{ threadId: 'thr_a', allowed: true }, { threadId: 'thr_b', allowed: false }];
+  const reply = { ok: true, data: { eligible } };
+  assert.deepEqual(output.parse(z.json().parse(reply)), reply);
+  for (const data of [{ eligible, extra: true }, { eligible: [{ ...eligible[0], extra: true }] },
+    { eligible: [{ ...eligible[0], allowed: 'true' }] }]) {
+    assert.equal(output.safeParse({ ok: true, data }).success, false);
+  }
 });
 
 const id = 'thr_bb-watch';

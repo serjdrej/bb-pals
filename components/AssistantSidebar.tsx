@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { AssistantProfile, AttentionSummary } from '../rpc.ts';
-import { clampSidebarWidth, finishSidebarDrag, fullTime, groupProfiles, profileGroups, profileStatus, relativeTime,
+import { clampSidebarWidth, finishSidebarDrag, fullTime, groupProfiles, profileGroups, profileStatus, relativeTime, rootAttention,
   sidebarDragWidth, sidebarKeyWidth, sidebarWidths, syncSidebarRail, toggleSidebarRail, watchBadge,
   type SidebarRail, type WatchBadge } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
@@ -105,8 +105,7 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
   const editLabel = 'Настройки ' + profile.name;
   const watch = watchBadge(badge);
   const watchText = watch ? ' · ' + watch.label : '';
-  const chat = attention?.pendingRoots ? { tone: 'warning', label: 'Чат ожидает ответа' }
-    : attention?.unreadRoots ? { tone: 'neutral', label: 'Непрочитанный чат' } : undefined;
+  const chat = rootAttention(attention);
   const chatText = chat ? ' · ' + chat.label : '';
   const inboxLabel = `Входящие помощника «${profile.name}»` + (attention ? ` · ${attention.open} открыто` : '');
 

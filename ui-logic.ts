@@ -1,6 +1,6 @@
-import type { ExperimentalBadge, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
+import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type InboxItem, type RoutineSpec,
-  type Blueprint, type BlueprintApplyResult, type RoutineView, type RpcData, type RpcInput, type RunView,
+  type Blueprint, type BlueprintApplyResult, type Result, type RoutineView, type RpcData, type RpcInput, type RunView,
   type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
 import { assistantsRpc, ghPull, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
@@ -23,6 +23,39 @@ export function groupProfiles(profiles: readonly AssistantProfile[]) {
     group.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : Number(a.id > b.id)));
   }
   return groups;
+}
+
+export type AssistantsTabScreen = { kind: 'list' } | { kind: 'profile'; assistantId: string } |
+  { kind: 'handoff'; assistantId: string | null };
+
+export function setAssistantsTabScreen(screens: ReadonlyMap<string, AssistantsTabScreen>, sourceThreadId: string, screen: AssistantsTabScreen) {
+  const next = new Map(screens);
+  if (screen.kind === 'list') next.delete(sourceThreadId);
+  else next.set(sourceThreadId, screen);
+  return next;
+}
+
+export function assistantTabGroups(profiles: readonly AssistantProfile[]) {
+  const { active, draft } = groupProfiles(profiles);
+  return { active, draft: draft.filter(profile => !profile.rootUnavailable && !profile.rootStartPending) };
+}
+
+export function assistantTabRootId(tabVisible: boolean, screen: AssistantsTabScreen, profile?: AssistantProfile) {
+  return tabVisible && screen.kind === 'profile' && profile?.id === screen.assistantId && !profile.archived ? profile.threadId : null;
+}
+
+export function assistantTabFirstChatKey(sourceThreadId: string, assistantId: string) {
+  return 'assistant-tab-first-chat:' + JSON.stringify([sourceThreadId, assistantId]);
+}
+
+export function handoffEligibilityInput(threadIds: string[]): RpcInput<'handoffEligibility'> {
+  return { threadIds };
+}
+
+export function handoffSourceAllowed(threadId: string,
+  query: Pick<ExperimentalRpcQueryState<Result<RpcData<'handoffEligibility'>>>, 'data' | 'error' | 'isLoading' | 'isFetching'>) {
+  return !query.isLoading && !query.isFetching && !query.error && query.data?.ok === true &&
+    query.data.data.eligible.some(entry => entry.threadId === threadId && entry.allowed);
 }
 
 const shortDate = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short' });
@@ -484,6 +517,11 @@ export function attentionBadge(data?: AttentionCounts, stale = false): Experimen
   const { total, tone, open, pendingRoots, unreadRoots } = data;
   const label = `Входящие: ${open} · Ожидают ответа: ${pendingRoots} · Непрочитанные чаты: ${unreadRoots}`;
   return { count: total, tone, label: stale ? label + ' · Данные устарели' : label };
+}
+
+export function rootAttention(data?: Pick<AttentionCounts, 'pendingRoots' | 'unreadRoots'>) {
+  if (data?.pendingRoots) return { tone: 'warning', label: 'Чат ожидает ответа' };
+  if (data?.unreadRoots) return { tone: 'neutral', label: 'Непрочитанный чат' };
 }
 
 function routineKey({ assistantId, routineId }: RoutineView): RpcInput<'routineGet'> {

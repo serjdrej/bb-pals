@@ -44,6 +44,7 @@ const profile = profileInput.extend({
   templateId: z.string().nullable(),
   onboardingState: z.enum(['none', 'offered', 'closed']),
   rootStartPending: z.literal(true).optional(),
+  rootUnavailable: z.literal(true).optional(),
   threadId: z.string().nullable(),
   rootProjectId: z.string().optional(),
   avatar: assistantAvatar.nullable(),
@@ -222,6 +223,7 @@ export type DryRunState = z.infer<typeof dryRunState>;
 
 const assistantTag = () => ['assistants'];
 const entityId = z.string().min(1).max(128);
+export const handoffSourceTag = (threadId: string) => 'handoff-source:' + threadId;
 const owner = { assistantId: profileId.max(128) };
 const cursor = z.string().min(1).max(2048);
 const inboxStatus = z.enum(['open', 'snoozed', 'resolved']);
@@ -688,6 +690,11 @@ export const assistantsRpc = defineRpcContract({
     expectedPushRevision: targetRevisions.pushRevision.optional(), confirmedRootId: entityId.nullable().optional() })),
     output: resultSchema(blueprintApplyResult) },
   attentionSummary: { tags: () => ['attention'], input: z.strictObject({}), output: resultSchema(attentionSummary) },
+  handoffEligibility: {
+    input: z.strictObject({ threadIds: z.array(entityId).min(1).max(200) }),
+    tags: ({ threadIds }) => [...new Set(threadIds)].map(handoffSourceTag),
+    output: resultSchema(z.strictObject({ eligible: z.array(z.strictObject({ threadId: entityId, allowed: z.boolean() })).max(200) })),
+  },
   routineList: { tags: routineTags, input: z.strictObject(owner), output: resultSchema(z.array(routineView)) },
   routineGet: { tags: routineTags, input: z.strictObject(routineKey), output: routineResult },
   routineCreate: { input: z.strictObject({ ...owner, requestId: uuid, spec: routineSpec }), output: routineResult },

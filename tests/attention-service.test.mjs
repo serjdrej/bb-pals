@@ -94,19 +94,20 @@ test('only bound root events invalidate attention and bursts are coalesced along
   await h.call('list');
   assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('attention')));
   h.invalidate.mock.resetCalls();
+  const attentionInvalidations = () => h.invalidate.mock.calls.map(call => call.arguments[0]).filter(tags => tags.includes('attention'));
   const events = ['thread.idle', 'thread.active', 'thread.failed', 'thread.archived', 'thread.unarchived',
     'thread.deleted', 'interaction.pending', 'experimental_thread.read'];
   for (const event of events) await h.emit(event, { thread: makeThread('thr_unrelated') });
   t.mock.timers.tick(51);
-  assert.equal(h.invalidate.mock.callCount(), 0);
+  assert.equal(attentionInvalidations().length, 0);
   for (const event of events) await h.emit(event, { thread: root });
   t.mock.timers.tick(51);
-  assert.deepEqual(h.invalidate.mock.calls.map(call => call.arguments[0]), [['attention']]);
+  assert.deepEqual(attentionInvalidations(), [['attention']]);
   for (const event of events) {
     await h.emit(event, { thread: root });
     t.mock.timers.tick(51);
   }
-  assert.equal(h.invalidate.mock.callCount(), events.length + 1);
+  assert.equal(attentionInvalidations().length, events.length + 1);
   const item = card(h.db, root.id, 'new');
   assert.equal((await h.call('inboxSetState', { itemId: item.id, expectedRevision: item.revision, action: 'resolve' })).ok, true);
   assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments[0], ['inbox', 'inbox-counts', 'attention']);

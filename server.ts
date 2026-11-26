@@ -16,12 +16,13 @@ import { memoryService } from './memory-service.ts';
 import { spawnInputRejected, workLaunchService } from './work-launch-service.ts';
 import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
-import { assistantAvatar, assistantsRpc, preferences, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
+import { assistantAvatar, assistantsRpc, handoffSourceTag, preferences, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
 import { automaticAvatar, resolveAvatarDisplay } from './avatars.ts';
 import { automationsAdapter, failure, recipient, WatchFault, type Automation } from './automations-adapter.ts';
 import { acceptWatchBatch, inboxUpgradeReason, inspectInstallation, pilotVersion, watchPilotTarget, watchService } from './watch-service.ts';
 import { routineService } from './routine-service.ts';
 import { attentionService } from './attention-service.ts';
+import { handoffService } from './handoff-service.ts';
 import { modelAdvisor, modelPlacements } from './model-advisor.ts';
 import { templateService } from './template-service.ts';
 
@@ -92,9 +93,11 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   settings.onChange(refresh);
 
   const transaction = immediateTransaction(db);
-
   const workThread = db.prepare(`SELECT 1 FROM assistant_work_launches WHERE thread_id=?
     UNION ALL SELECT 1 FROM assistant_inbox_items WHERE work_thread_id=? LIMIT 1`);
+  const knownWork = (threadId: string) => !!workThread.get(threadId, threadId);
+  const handoff = handoffService(bb, db, knownWork);
+  bb.events.on('thread.deleted', ({ thread }) => invalidate([handoffSourceTag(thread.id)]));
   const rootOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
   const bindRoot = db.prepare(`UPDATE assistant_profiles SET root_thread_id=?, root_start_nonce=NULL,
     onboarding_state=CASE WHEN onboarding_state='offered' THEN 'closed' ELSE onboarding_state END
@@ -106,7 +109,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       ? readProfile.get(pluginMetadata.assistantId) as ProfileRow | undefined : undefined;
     return classifyThreadRole({
       thread, pluginMetadata, pluginOrigin, historical, imported,
-      knownWork: !!workThread.get(thread.id, thread.id), boundAssistantId: owner?.id,
+      knownWork: knownWork(thread.id), boundAssistantId: owner?.id,
       pendingNonce: claimant?.root_start_nonce, interview: architect.claimFor(thread.id, pluginMetadata),
     });
   }
@@ -213,7 +216,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       }
     });
     if (newlyBound.length) {
-      refresh();
+      invalidate(['assistants', 'attention', ...newlyBound.map(id => handoffSourceTag(threads.get(id)!.id))]);
       for (const id of newlyBound) if (threads.get(id)?.archivedAt == null) resumeAfterBinding(id);
     }
     disputedRoots = conflicts;
@@ -532,7 +535,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
 
   const architect = architectService(bb, db, transaction, invalidate, {
-    hasRoleConflict: id => !!(rootOwner.get(id) || workThread.get(id, id)),
+    hasRoleConflict: id => !!rootOwner.get(id) || knownWork(id),
     saveProfile: saveBlueprintProfile, activeAssistant, profile, push, memory, routines, models,
     checkTemplate: templates.current, targetRoot, withProfileOperation,
   });
@@ -604,6 +607,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     blueprintRebase: input => result(() => architect.rebase(input)),
     blueprintApply: input => result(() => architect.apply(input)),
     attentionSummary: () => result(attention),
+    handoffEligibility: input => result(() => handoff.eligibility(input)),
     routineList: input => result(() => routines.list(input)),
     routineGet: input => result(() => routines.get(input)),
     routineCreate: input => result(() => routines.create(input)),
@@ -648,6 +652,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           templateId: row.template_id,
           onboardingState: row.onboarding_state,
           ...(row.root_start_nonce ? { rootStartPending: true as const } : {}),
+          ...(row.root_thread_id && !thread ? { rootUnavailable: true as const } : {}),
           preferences: preferences.parse(JSON.parse(row.preferences_json)),
           threadId: thread?.id ?? null,
           ...(thread ? { rootProjectId: thread.projectId } : {}),

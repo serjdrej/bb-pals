@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
 import { assistantsRpc } from '../rpc.ts';
+import { assistantsThreadTabRef } from '../handoff-target.ts';
 import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
 import {
   appliedRoutineState, assistantRoute, attentionBadge, automaticRailScope, automationUrl, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
@@ -12,11 +13,68 @@ import {
   rootStartInput, routineInputs, sidebarDragWidth, sidebarKeyWidth, sidebarViewport, snoozeOptions, syncSidebarRail, timeToMinutes, toggleSidebarRail,
   watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
+  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, handoffSourceAllowed, rootAttention, setAssistantsTabScreen,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
 const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+
+test('the Assistants fixed tab accepts only a v1 handoff target with two nonempty identifiers', () => {
+  const { id, context, availability, experimental_target: { validate } } = assistantsThreadTabRef;
+  assert.deepEqual({ id, context, availability }, { id: 'assistants', context: { kind: 'thread' }, availability: 'fixed' });
+  const target = { v: 1, draftId: 'draft_a', sourceThreadId: 'thr_a' };
+  assert.equal(validate(z.json().parse(target)), true);
+  assert.equal(validate(JSON.parse(JSON.stringify(target))), true);
+  for (const value of [null, [], 'draft_a', {}, { ...target, v: 2 }, { ...target, v: '1' },
+    { ...target, draftId: '' }, { ...target, sourceThreadId: ' ' }, { ...target, extra: undefined },
+    { v: 1, draftId: 'draft_a', extra: 'thr_a' }]) assert.equal(validate(value), false);
+});
+
+test('the thread tab visibility fails closed while loading, on error and on missing or denied decisions', () => {
+  const data = { ok: true, data: { eligible: [{ threadId: 'thr_a', allowed: true }, { threadId: 'thr_b', allowed: false }] } };
+  const ready = { data, error: null, isLoading: false, isFetching: false };
+  assert.equal(handoffSourceAllowed('thr_a', ready), true);
+  for (const id of ['thr_b', 'thr_missing']) assert.equal(handoffSourceAllowed(id, ready), false);
+  for (const patch of [{ isLoading: true }, { isFetching: true }, { error: new Error() }, { data: undefined }, { data: { ok: false } }])
+    assert.equal(handoffSourceAllowed('thr_a', { ...ready, ...patch }), false);
+});
+
+test('the thread tab preserves independent screens during A → B → A and mounts only the visible selected root', () => {
+  const a = { id: 'asst_a', threadId: 'thr_root_a', archived: false };
+  const b = { id: 'asst_b', threadId: 'thr_root_b', archived: false };
+  const list = { kind: 'list' };
+  const select = (profiles, source, profile) => setAssistantsTabScreen(profiles, source, { kind: 'profile', assistantId: profile.id });
+  const first = select(new Map(), 'thr_a', a);
+  assert.equal(assistantTabRootId(true, first.get('thr_a'), a), a.threadId);
+  assert.equal(assistantTabRootId(true, first.get('thr_b') ?? list, a), null);
+  const both = select(first, 'thr_b', b);
+  assert.equal(assistantTabRootId(true, both.get('thr_b'), b), b.threadId);
+  assert.equal(assistantTabRootId(true, both.get('thr_a'), a), a.threadId);
+  assert.equal(assistantTabRootId(false, both.get('thr_a'), a), null);
+  assert.equal(assistantTabRootId(true, both.get('thr_a'), b), null);
+  assert.equal(assistantTabRootId(true, both.get('thr_a'), { ...a, archived: true }), null);
+  assert.equal(assistantTabRootId(true, both.get('thr_a'), { ...a, threadId: null }), null);
+  const handoff = { kind: 'handoff', assistantId: a.id };
+  const composing = setAssistantsTabScreen(both, 'thr_a', handoff);
+  assert.equal(assistantTabRootId(true, composing.get('thr_a'), a), null);
+  assert.equal(composing.get('thr_a'), handoff);
+  assert.equal(composing.get('thr_b'), both.get('thr_b'));
+  assert.equal(setAssistantsTabScreen(composing, 'thr_a', list).has('thr_a'), false);
+  assert.notEqual(assistantTabFirstChatKey('thr_a', a.id), assistantTabFirstChatKey('thr_b', a.id));
+  assert.notEqual(assistantTabFirstChatKey('thr_a', a.id), assistantTabFirstChatKey('thr_a', b.id));
+});
+
+test('the thread tab offers confirmed active profiles and clean drafts and prioritizes pending root attention', () => {
+  const draft = { id: 'draft', threadId: null, updatedAt: 1, archived: false };
+  const active = { ...draft, id: 'active', threadId: 'thr_root' };
+  assert.deepEqual(assistantTabGroups([draft, active, { ...active, id: 'archive', archived: true },
+    { ...draft, id: 'unavailable', rootUnavailable: true }, { ...draft, id: 'pending', rootStartPending: true }]),
+  { active: [active], draft: [draft] });
+  assert.equal(rootAttention({ pendingRoots: 1, unreadRoots: 1 }).tone, 'warning');
+  assert.equal(rootAttention({ pendingRoots: 0, unreadRoots: 1 }).tone, 'neutral');
+  assert.equal(rootAttention({ pendingRoots: 0, unreadRoots: 0 }), undefined);
+});
 
 test('gallery, manual, template preview, edit and both adaptation routes are distinct', () => {
   const builtin = 'builtin:releases', user = 'user:' + requestId;

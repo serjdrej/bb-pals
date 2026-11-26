@@ -33,6 +33,37 @@
 .assistants-sidebar { box-sizing: border-box; position: relative; flex: none; border-left: 1px solid var(--border); }
 .assistants-side-body, .assistants-main-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
 
+.assistants-thread-tab {
+  container-type: inline-size;
+  flex-direction: column;
+  overflow: hidden;
+  width: 100%;
+}
+.assistants-thread-head {
+  display: grid;
+  flex: none;
+  gap: 6px;
+  padding: 8px 10px;
+  border-block-end: 1px solid var(--border);
+}
+.assistants-thread-head .assistants-side-inbox { margin: 0; }
+.assistants-thread-heading, .assistants-thread-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.assistants-thread-heading h2 { flex: 1; min-width: 0; font-size: 14px; font-weight: 620; }
+.assistants-thread-tab .assistants-button { max-width: 100%; white-space: normal; }
+.assistants-thread-feedback { flex: none; margin: 0; padding: 8px 10px; border-block-end: 1px solid var(--border); }
+.assistants-thread-feedback p { flex: 1; }
+.assistants-thread-content { padding: 8px 10px 12px; }
+.assistants-thread-content .assistants-group { margin-block-start: 6px; }
+.assistants-thread-content section + section { margin-block-start: 14px; }
+.assistants-thread-tab .assistants-landing { grid-template-columns: minmax(0, 1fr); padding: 12px; align-content: start; }
+.assistants-thread-tab .assistants-onboarding { grid-template-columns: minmax(0, 1fr); padding: 10px; }
+
 .assistants-builder, .assistants-builder-chat {
   display: flex;
   flex: 1;
