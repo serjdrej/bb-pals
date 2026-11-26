@@ -211,8 +211,12 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
 }) {
   const [cursors, setCursors] = useState<readonly (string | undefined)[]>(initialCursors ?? [undefined]);
   const activeTab = useRef<HTMLButtonElement>(null);
+  const cursor = cursors.at(-1);
+  // The host validates query input as JSON before looking it up in the cache.
   const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxList', input: {
-    status, assistantId, cursor: cursors.at(-1),
+    status,
+    ...(assistantId === undefined ? {} : { assistantId }),
+    ...(cursor === undefined ? {} : { cursor }),
   } });
   const page = result.data?.ok ? result.data.data : undefined;
   const error = result.data?.ok === false ? result.data.message : result.error ? 'Не удалось загрузить входящие.' : undefined;
