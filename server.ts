@@ -375,7 +375,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const push = pushService(bb, db, options.now);
   push.recoverInterruptedSending((options.now ?? Date.now)());
   const prRefresh = prEnrichment(bb, db);
-  const observer = workObserver(bb, db, transaction, prRefresh, push.evaluate, options);
+  const observer = workObserver(bb, db, transaction, prRefresh, push, options);
   void scan().then(observer.reconcile).catch(error => bb.log.warn(`Сверка при старте отложена: ${String(error)}`));
   bb.cli.register(defineCli({
     name: 'assistants',

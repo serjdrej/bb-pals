@@ -324,13 +324,13 @@ export const prView = z.strictObject({
   url: z.string().max(2048), headRefName: z.string().max(256), checks: z.enum(['passing','failing','pending','no_checks','unknown']),
   review: z.enum(['approved','changes_requested','review_required','review_requested','none']), attention: z.string().max(32),
 });
-export const unsafeChars = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+export const unsafeChars = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\p{Bidi_Control}]/u;
 export const reportLine = (max: number) => z.string().trim().min(1).max(max)
   .refine(value => !unsafeChars.test(value) && !/[\r\n]/.test(value));
 export const httpsUrl = z.string().max(2048).refine(value => {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+    return /^https:\/\/[^/]/i.test(value) && url.protocol === 'https:' && !url.username && !url.password && !url.port &&
       url.hostname.includes('.') && !/^[\d.]+$/.test(url.hostname) && !unsafeChars.test(value) && !/[\s\\\p{Cc}]/u.test(value);
   } catch { return false; }
 });

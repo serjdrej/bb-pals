@@ -30,6 +30,22 @@ test('unknown threads are filtered before reads, duplicate idle preserves deadli
   assert.equal(h.launch().idle_due_at, null);
 });
 
+test('active invalidates an idle deadline while the output read is in flight', async t => {
+  const h = await fixture(t);
+  const output = Promise.withResolvers();
+  h.threads.output.mock.mockImplementation(() => output.promise);
+  h.thread.status = 'idle';
+  await h.signal('thread.idle');
+  await h.tick(20000);
+  assert.equal(h.threads.output.mock.callCount(), 1);
+  h.thread.status = 'active';
+  const active = h.events.get('thread.active')({ thread: h.thread });
+  output.resolve({ output: 'superseded' });
+  await active;
+  assert.equal(h.launch().observe_state, 'working');
+  assert.equal(h.launch().result_item_id, null);
+});
+
 test('pending interactions override idle and need confirmation after 45 seconds', async t => {
   const h = await fixture(t);
   Object.assign(h.thread, { status: 'idle', hasPendingInteraction: true });

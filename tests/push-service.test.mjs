@@ -54,6 +54,19 @@ test('mode and reason matrix, current open revision, archived assistant and lock
   assert.equal((await h.send('urgent')).detail, 'archived');
 });
 
+test('a quiet-hours edit during the archive lookup suppresses the pending send', async t => {
+  const h = await setup(t);
+  await h.save('urgent_only');
+  const root = Promise.withResolvers();
+  h.threads.get.mock.mockImplementation(() => root.promise);
+  const delivery = h.send('urgent');
+  await flush();
+  await h.save('urgent_only', { quietHours: { start: 0, end: 1439 } });
+  root.resolve(h.root);
+  assert.equal((await delivery).detail, 'changed');
+  assert.ok(!h.plugins.callRpc.mock.calls.some(c => c.arguments[0].method === 'notifications.send'));
+});
+
 test('journal deduplicates after reload and recovery never resends interrupted deliveries', async t => {
   const h = await setup(t);
   await h.save('urgent_only');
@@ -69,6 +82,22 @@ test('journal deduplicates after reload and recovery never resends interrupted d
   assert.equal(h.receipt(ref).state, 'failed');
   assert.equal(h.receipt(ref).detail, 'interrupted');
   await restarted.evaluate([ref]);
+  assert.equal(h.plugins.callRpc.mock.calls.filter(c => c.arguments[0].method === 'notifications.send').length, 1);
+});
+
+test('periodic reconciliation closes a delivery still within the grace period at reload', async t => {
+  t.mock.timers.enable({ apis: ['Date','setInterval','setTimeout'], now: 1000000 });
+  const h = await setup(t);
+  await h.save('urgent_only');
+  const ref = h.create('urgent');
+  await h.service.evaluate([ref]);
+  h.db.exec("UPDATE assistant_push_deliveries SET state='sending'");
+  h.reload();
+  await flush();
+  assert.equal(h.receipt(ref).state, 'sending');
+  t.mock.timers.tick(600000);
+  await flush();
+  assert.equal(h.receipt(ref).detail, 'interrupted');
   assert.equal(h.plugins.callRpc.mock.calls.filter(c => c.arguments[0].method === 'notifications.send').length, 1);
 });
 

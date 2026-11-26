@@ -86,7 +86,7 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
       else if (reason === 'failed' && await platformNotified(item.workThreadId!)) detail = 'platform_notified';
       else {
         const current = readInboxItem(db, itemId);
-        if (current.revision !== revision || current.status !== 'open' || !reasonFor(current, profile(p.id).push_mode)) detail = 'changed';
+        if (current.revision !== revision || current.status !== 'open' || profile(p.id).push_revision !== p.push_revision) detail = 'changed';
         else {
           dispatching = true;
           reached = (await send(p.name + ': ' + labels[reason], item.title, item.kind === 'work_result' ? item.workThreadId! : undefined)).channels;

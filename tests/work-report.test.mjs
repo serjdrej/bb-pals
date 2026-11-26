@@ -13,6 +13,8 @@ const ctx = (h, row) => ({ thread: row, pluginMetadata: h.metadata.get(row.id) ?
 
 test('report input rejects unsafe text, URLs, paths, collisions, excess lengths and unknown fields', () => {
   const invalid = [
+    { summary: 'a\u061cb' }, { summary: 'a\u0085b' },
+    { artifacts: [{ kind: 'url', label: 'docs', url: 'https:docs.example.org' }] },
     { summary: 'a\u0001b' }, { summary: 'a\u202eb' }, { summary: 'a'.repeat(2001) }, { followups: ['a\nb'] },
     { followups: ['x'.repeat(301)] }, { memoryCandidates: [{ ...note, title: 'a\u2069b' }] },
     ...['javascript:alert(1)', 'http://bb.test/x', 'https://a:b@bb.test', 'https://127.0.0.1', 'https://[::1]',
@@ -43,6 +45,9 @@ test('configure grants root, pending, submitting and linked roles independently 
     assert.deepEqual(h.configure({ ...ctx(h, h.thread), origin }).tools, []);
   assert.ok(linked.instructions.length <= 900 && !linked.instructions.includes(profileInput.instructions));
   const claim = h.metadata.get(h.thread.id), spoof = makeThread('thr_spoof');
+  h.rows.push(spoof);
+  h.metadata.set(spoof.id, claim);
+  assert.equal((await h.report(done, spoof)).code, 'FORBIDDEN');
   assert.deepEqual(h.configure({ thread: spoof, pluginMetadata: claim }).tools, []);
   h.db.exec("UPDATE assistant_work_launches SET state='submitting',observe_state=NULL,thread_id=NULL");
   for (const patch of [{ parentThreadId: 'parent' }, { sourceThreadId: 'fork' }, { originPluginId: 'foreign' }]) {
