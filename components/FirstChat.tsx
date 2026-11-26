@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   experimental_NewThreadComposer as NewThreadComposer, experimental_useRpcQuery, useRpc, type NewThreadRequest,
 } from '@get-bb/plugin-sdk/app';
@@ -53,24 +53,52 @@ export function ComposerCatalogState({ catalog, loadingLabel }: {
   );
 }
 
-export function FirstChat({ profile, onStarted }: {
+export function FirstChat({ profile, onStarted, onAdapt }: {
   profile: AssistantProfile;
   onStarted(threadId: string): Promise<void>;
+  onAdapt(): void;
 }) {
   const rpc = useRpc<typeof assistantsRpc>();
   const { props, waitingForCatalog, catalog } = useAssistantComposerDefaults(profile.preferences);
   const [error, setError] = useState('');
+  const [closed, setClosed] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [dismissing, setDismissing] = useState(false);
+  const composer = useRef<HTMLDivElement>(null);
+  const focusAfterDismiss = useRef(false);
   const submission = useRef<Promise<void> | null>(null);
+  const offered = profile.onboardingState === 'offered' && !profile.threadId &&
+    !profile.rootStartPending && !starting && !closed;
+  useLayoutEffect(() => {
+    if (!closed || waitingForCatalog || !focusAfterDismiss.current) return;
+    focusAfterDismiss.current = false;
+    composer.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"], [role="textbox"]')?.focus();
+  }, [closed, waitingForCatalog]);
+
+  async function dismiss() {
+    if (dismissing || submission.current) return;
+    setDismissing(true);
+    setError('');
+    try {
+      const response = await rpc.call('onboardingDismiss', { assistantId: profile.id });
+      if (!response.ok) { setError(response.message); return; }
+      focusAfterDismiss.current = true;
+      setClosed(true);
+    } catch { setError('Не удалось закрыть предложение. Повторите запрос.'); }
+    finally { setDismissing(false); }
+  }
 
   function start(request: NewThreadRequest) {
     if (submission.current) return submission.current;
     setError('');
+    setStarting(true);
     submission.current = rpc.call('start', rootStartInput(profile.id, request))
       .then(({ threadId }) => onStarted(threadId))
       .catch(() => {
         const message = 'Не удалось открыть чат. Повторите запрос.';
         setError(message);
         submission.current = null;
+        setStarting(false);
         throw new Error(message);
       });
     return submission.current;
@@ -88,7 +116,16 @@ export function FirstChat({ profile, onStarted }: {
             <p>Профиль сохранён. Отправьте первое сообщение, чтобы открыть чат.</p>
           </div>
         </div>
-        {waitingForCatalog ? (
+        {offered && <section className="assistants-onboarding" aria-label="Первый запуск по шаблону">
+          <p>Можно открыть чат с готовой инструкцией или адаптировать профиль под свою задачу.</p>
+          <div className="assistants-actions">
+            <button type="button" className="assistants-button assistants-primary" disabled={dismissing}
+              onClick={() => void dismiss()}>Работать по готовой инструкции</button>
+            <button type="button" className="assistants-button" disabled={dismissing}
+              onClick={onAdapt}>Оптимизировать через интервью</button>
+          </div>
+        </section>}
+        <div ref={composer}>{waitingForCatalog ? (
           <ComposerCatalogState catalog={catalog} loadingLabel="Загрузка настроек первого чата…" />
         ) : (
           <NewThreadComposer
@@ -99,7 +136,7 @@ export function FirstChat({ profile, onStarted }: {
             {...props}
             onSubmit={start}
           />
-        )}
+        )}</div>
         {error && <p role="alert" className="assistants-error">{error}</p>}
       </section>
     </div>

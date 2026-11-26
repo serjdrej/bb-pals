@@ -50,7 +50,7 @@ export function modelPlacements(hosts: Host[], projects: Project[], primaryHostI
   };
 }
 
-function classify(providerId: string, option: Option) {
+function classify(providerId: string, option: Pick<Option, 'model' | 'isDefault'>) {
   const name = option.model.toLowerCase().split('/').at(-1)!;
   const tokens = name.split(/[^a-z0-9]+/);
   const has = (...modifiers: string[]) => modifiers.some(word => tokens.includes(word));
@@ -75,6 +75,10 @@ function classify(providerId: string, option: Option) {
     architectRank = 1;
   }
   return { tier, confidence, architectRank, version };
+}
+
+export function modelTierOf(model: { providerId: string; model: string } | null) {
+  return model ? classify(model.providerId, { model: model.model, isDefault: false }).tier : 'balanced';
 }
 
 function placementFault(error: unknown) {

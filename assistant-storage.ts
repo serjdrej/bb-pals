@@ -1,5 +1,7 @@
+import { createHash, randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
-import type { RoutineSpec, RoutineView } from './rpc.ts';
+import { routineSeed, type RoutineSeed, type RoutineSeedView, type RoutineSpec, type RoutineView } from './rpc.ts';
+import { WatchFault } from './automations-adapter.ts';
 
 export type Database = ReturnType<BbPluginApi['storage']['database']>;
 export type Transaction = <T>(action: () => T) => T;
@@ -17,6 +19,50 @@ export function immediateTransaction(db: Database): Transaction {
       throw error;
     }
   };
+}
+
+export function hashDto(value: unknown) {
+  const canonical = JSON.stringify(value, (_key, field) => field && typeof field === 'object' && !Array.isArray(field)
+    ? Object.fromEntries(Object.keys(field).sort().map(key => [key, field[key]])) : field);
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+export function readTemplateReceipt<T>(db: Database, requestId: string, hash: string): T | undefined {
+  const row = db.prepare('SELECT request_hash,result_json FROM assistant_template_receipts WHERE request_id=?')
+    .get(requestId) as { request_hash: string; result_json: string } | undefined;
+  if (!row) return undefined;
+  if (row.request_hash !== hash) throw new WatchFault('CONFLICT');
+  return JSON.parse(row.result_json) as T;
+}
+
+export function writeTemplateReceipt(db: Database, requestId: string, hash: string, result: object, now: number) {
+  db.prepare('INSERT INTO assistant_template_receipts(request_id,request_hash,result_json,created_at) VALUES (?,?,?,?)')
+    .run(requestId, hash, JSON.stringify(result), now);
+}
+
+type StoredSeed = { id: string; assistant_id: string; revision: number; definition_json: string };
+
+export function seedView(row: StoredSeed): RoutineSeedView {
+  return { seedId: row.id, assistantId: row.assistant_id, revision: row.revision,
+    seed: routineSeed.parse(JSON.parse(row.definition_json)) };
+}
+
+export function insertRoutineSeed(db: Database, assistantId: string, seed: RoutineSeed, now: number) {
+  const seedId = randomUUID();
+  db.prepare(`INSERT INTO assistant_routine_seeds(id,assistant_id,definition_json,revision,created_at,updated_at)
+    VALUES (?,?,?,1,?,?)`).run(seedId, assistantId, JSON.stringify(seed), now, now);
+  return seedId;
+}
+
+export function listRoutineSeeds(db: Database, assistantId: string) {
+  return (db.prepare('SELECT * FROM assistant_routine_seeds WHERE assistant_id=? ORDER BY created_at,id')
+    .all(assistantId) as StoredSeed[]).map(seedView);
+}
+
+export function readRoutineSeed(db: Database, assistantId: string, seedId: string) {
+  const row = db.prepare('SELECT * FROM assistant_routine_seeds WHERE assistant_id=? AND id=?')
+    .get(assistantId, seedId) as StoredSeed | undefined;
+  return row && seedView(row);
 }
 
 export interface StoredProfile {

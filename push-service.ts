@@ -152,15 +152,18 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
     if (!saved.changes) throw new WatchFault('CONFLICT');
     return { revision: expectedRevision + 1 };
   }
+  function policy(assistantId: string) {
+    const p = profile(assistantId);
+    return { mode: p.push_mode, timezone: p.push_timezone, quietHours: p.push_quiet_start === null ? null
+      : { start: p.push_quiet_start, end: p.push_quiet_end! }, dailyLimit: p.push_daily_limit, revision: p.push_revision };
+  }
   const testing = new Set<string>();
   return { evaluate, recoverInterruptedSending, drainWatchQueue, dispose: () => { disposed = true; },
     pushSettingsGet({ assistantId }: RpcInput<'pushSettingsGet'>) {
-      const p = profile(assistantId);
+      const current = policy(assistantId);
       const rows = db.prepare(`SELECT item_id AS itemId,item_revision AS itemRevision,reason,state,detail,channels_json,updated_at AS at
         FROM assistant_push_deliveries WHERE assistant_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 10`).all(assistantId) as Delivery[];
-      return { mode: p.push_mode, timezone: p.push_timezone, quietHours: p.push_quiet_start === null ? null
-        : { start: p.push_quiet_start, end: p.push_quiet_end! }, dailyLimit: p.push_daily_limit, revision: p.push_revision,
-        sentToday: sent(assistantId, localTime(now(), p.push_timezone).day),
+      return { ...current, sentToday: sent(assistantId, localTime(now(), current.timezone).day),
         recent: rows.map(({ channels_json, ...row }) => ({ ...row, channels: channels.parse(JSON.parse(channels_json)) })) };
     },
     pushSettingsSave(input: RpcInput<'pushSettingsSave'>) {
@@ -168,7 +171,7 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
       invalidate(input.assistantId);
       return saved;
     },
-    saveInTransaction,
+    saveInTransaction, policy,
     async pushStatus() {
       const [s, subs] = await Promise.allSettled([getSettings(), bb.sdk.plugins.callRpc({ pluginId,
         method: 'pushSubscriptions.list', input: {}, signal: AbortSignal.timeout(5000),

@@ -4,7 +4,7 @@ import {
   type PluginNavPanelProps,
 } from '@get-bb/plugin-sdk/app';
 import { AssistantAvatar } from './components/AssistantAvatar.tsx';
-import { AssistantBuilder } from './components/AssistantBuilder.tsx';
+import { AdaptationEntry, AssistantBuilder } from './components/AssistantBuilder.tsx';
 import { AssistantSidebar } from './components/AssistantSidebar.tsx';
 import { FirstChat } from './components/FirstChat.tsx';
 import { InboxFilter, InboxItemScreen, InboxPanel } from './components/InboxPanel.tsx';
@@ -12,9 +12,11 @@ import { MemoryPanel } from './components/MemoryPanel.tsx';
 import { PanelIcon, PanelTooltip, StatusGlyph } from './components/PanelUi.tsx';
 import { ProfileEditor } from './components/ProfileEditor.tsx';
 import { RoutinesPanel } from './components/RoutinesPanel.tsx';
+import { TemplateScreen, TemplatesGallery } from './components/TemplatesGallery.tsx';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
 import { assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
-import { assistantRoute, attentionBadge, groupProfiles, inboxBadge, inboxPath, profileStatus, resolveProfile, type WatchBadge } from './ui-logic.ts';
+import { assistantRoute, attentionBadge, groupProfiles, inboxBadge, inboxPath, profileStatus, resolveProfile,
+  templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
 import { useInboxWakeup, useVisiblePolling } from './use-visible-polling.ts';
 import './panel.css';
 
@@ -220,12 +222,13 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const groups = useMemo(() => groupProfiles(profiles), [profiles]);
   const ordered = useMemo(() => [...groups.active, ...groups.draft, ...groups.archive], [groups]);
   const route = assistantRoute(subPath);
+  const [templateAdaptation, setTemplateAdaptation] = useState<TemplateAdaptationInput>();
   const explicit = (route.kind === 'profile' || route.kind === 'inbox') && route.id ? resolveProfile(profiles, route.id) : undefined;
   const selected = route.kind === 'root'
     ? profiles.find(profile => profile.id === rootSelection) ?? ordered[0]
     : explicit;
   const selectedId = selected?.id;
-  const editing = route.kind === 'new' || (route.kind === 'profile' && route.view === 'edit' && !!selected);
+  const editing = route.kind === 'new-builder' || (route.kind === 'profile' && route.view === 'edit' && !!selected);
   const view = route.kind === 'profile' ? route.view : 'chat';
   const loading = !list.data && !list.error;
   // BB opens the panel root from the rail and More. Consume this decision
@@ -413,15 +416,40 @@ function Assistants({ subPath }: PluginNavPanelProps) {
           open('', next ? 'row:' + next.id : 'new');
         }} />;
     body = <>
-      <PanelHeader title={route.kind === 'new' ? 'Новый помощник' : 'Профиль'} onBack={cancelEdit} />
-      {route.kind === 'new'
-        ? <AssistantBuilder mobile={mobile} profiles={profiles} manualForm={editor}
+      <PanelHeader title={route.kind === 'new-builder' ? 'Новый помощник' : 'Профиль'}
+        onBack={route.kind === 'new-builder' ? () => open('new', 'heading') : cancelEdit} />
+      {route.kind === 'new-builder'
+        ? <AssistantBuilder key={route.mode} mobile={mobile} profiles={profiles} manualForm={editor} initialMode={route.mode}
           onOpen={path => {
             void list.refetch().then(() => {
               if (previous.current.subPath === subPath) open(path, 'heading');
             });
           }} />
         : editor}
+    </>;
+  } else if (route.kind === 'new') {
+    body = <>
+      <PanelHeader title="Новый помощник" onBack={cancelEdit} />
+      <TemplatesGallery onOpen={path => open(path, 'heading')} />
+    </>;
+  } else if (route.kind === 'template') {
+    const previewPath = templatePath(route.templateId);
+    const back = () => open(route.view === 'adapt' ? previewPath : 'new', 'heading');
+    const staged = templateAdaptation?.templateId === route.templateId ? templateAdaptation : undefined;
+    body = <>
+      <PanelHeader title={route.view === 'adapt' ? 'Адаптация шаблона' : 'Шаблон помощника'} onBack={back} />
+      {route.view === 'adapt' ? <AdaptationEntry name={staged?.draft.profile.name}
+        instructions={staged?.draft.profile.instructions} onBack={back} backLabel="К предпросмотру шаблона" /> :
+        <TemplateScreen key={subPath} templateId={route.templateId} editing={route.view === 'edit'}
+          staged={staged}
+          onOpen={path => open(path, 'heading')} onCreated={id => {
+            setTemplateAdaptation(undefined);
+            void list.refetch().then(() => { if (previous.current.subPath === subPath) openProfile(id); });
+          }}
+          onAdapt={input => {
+            setTemplateAdaptation(input);
+            open(templatePath(input.templateId, 'adapt'), 'heading');
+          }} />}
     </>;
   } else if (route.kind === 'inbox' && (!route.id || selected)) {
     const path = inboxPath(route.status, selectedId);
@@ -451,7 +479,11 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   } else if (selected) {
     const profile = selected;
     const section = view === 'routines' || view === 'memory' ? view : 'chat';
-    body = view === 'work' ? <>
+    body = view === 'adapt' ? <>
+      <PanelHeader title="Адаптация помощника" profile={profile} alwaysBack onBack={() => openProfile(profile.id)} />
+      <AdaptationEntry name={profile.name} instructions={profile.instructions}
+        onBack={() => openProfile(profile.id)} backLabel="Вернуться к помощнику" />
+    </> : view === 'work' ? <>
       <PanelHeader title="Рабочий тред" profile={selected} alwaysBack
         onBack={() => backFromWork(profile.id, profile.id, 'header-actions')} />
       <WorkLaunchPanel key={profile.id} assistantId={profile.id} />
@@ -468,7 +500,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         view === 'memory' ? <MemoryPanel key={selected.id} assistantId={selected.id} /> : selected.threadId ? (
         <ThreadChat key={selected.threadId} threadId={selected.threadId} variant="full" className="min-h-0 flex-1" />
       ) : (
-        <FirstChat key={selected.id} profile={selected} onStarted={async threadId => {
+        <FirstChat key={selected.id} profile={selected} onAdapt={() => open(profile.id + '/adapt', 'heading')} onStarted={async threadId => {
           await list.refetch();
           // The successful start supplies the link even if the follow-up list read fails.
           setStartedThreads(current => new Map(current).set(selected.id, threadId));

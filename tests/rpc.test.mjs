@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RE2 } from 're2-wasm';
 import {
-  assistantAvatar, assistantsRpc, blueprintSchema, blueprintSet, dryReport, dryRunState, rpcFailure, runView,
+  assistantAvatar, assistantTemplate, assistantsRpc, blueprintSchema, blueprintSet, dryReport, dryRunState, rpcFailure, runView,
   watchAlert, watchConfig, watchErrorCode, watchView,
 } from '../rpc.ts';
 import { z } from 'zod';
-import { workPrepareInput, workStartInput } from '../ui-logic.ts';
+import { templateExportSelection, templatePreviewInput, workPrepareInput, workStartInput } from '../ui-logic.ts';
+import { builtinTemplates } from '../builtin-templates.ts';
 import { architectBlueprint, architectWatcher, assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
 import { harness } from './server-fixture.mjs';
 
@@ -537,7 +538,8 @@ test('native tool JSON Schema patterns avoid unsupported RE2 syntax and accept m
 
   const schemas = new Map();
   for (const [name, { parameters }] of tools) {
-    const schema = z.toJSONSchema(parameters, { unrepresentable: 'any' });
+    const schema = z.toJSONSchema(parameters, { io: 'input', target: 'draft-2020-12', unrepresentable: 'any' });
+    assert.equal(schema.type, 'object', name);
     checkPatterns(schema, name);
     schemas.set(name, schema);
   }
@@ -551,6 +553,62 @@ test('native tool JSON Schema patterns avoid unsupported RE2 syntax and accept m
   const { pattern } = schemas.get(catalog).properties.target.properties.repo;
   assert.equal(typeof pattern, 'string');
   assert.ok(new RegExp(pattern).test('Get-BB/bb'));
+});
+
+test('template, onboarding and seed RPC inputs are strict JSON and serialize to schemas', () => {
+  const requestId = '67ea924a-a310-434f-9e90-5fe2171368ad';
+  const { id, source, revision, ...template } = builtinTemplates[0];
+  const userId = 'user:' + requestId;
+  const route = { kind: 'host', hostId: 'host_mac', projectId: 'proj_test' };
+  const preview = templatePreviewInput(id, 1, route);
+  const draft = { ...architectBlueprint, routines: [], routineSeeds: template.routines };
+  const seedId = 'f6926eb7-6848-4694-abc7-a6b9c94b25a6';
+  const seedCas = { assistantId, seedId, expectedRevision: 1 };
+  const selection = templateExportSelection(assistantId);
+  const sourceRevisions = { profile: 0, instructions: 0, push: 0, memory: [], routines: [], seeds: [] };
+  const inputs = {
+    templateList: { source }, templateGet: { templateId: id }, templatePreview: preview,
+    templateCreateProfile: { ...preview, requestId, draft }, templateSavePreview: selection,
+    templateCreate: { requestId, template, ...selection, sourceRevisions },
+    templateUpdate: { templateId: userId, expectedRevision: 1, requestId, template },
+    templateDelete: { templateId: userId, expectedRevision: 1, requestId },
+    onboardingDismiss: { assistantId }, routineSeedList: { assistantId },
+    routineSeedEdit: { ...seedCas, seed: template.routines[0] }, routineSeedDelete: seedCas,
+    routineSeedActivate: { ...seedCas, requestId, spec: architectWatcher },
+  };
+  for (const [name, input] of Object.entries(inputs)) {
+    const contract = assistantsRpc[name];
+    assert.deepEqual(contract.input.parse(z.json().parse(input)), input, name);
+    assert.equal(contract.input.safeParse({ ...input, unexpected: true }).success, false, name);
+    assert.doesNotThrow(() => JSON.stringify(z.toJSONSchema(contract.input, { io: 'input' })), name);
+    assert.doesNotThrow(() => JSON.stringify(z.toJSONSchema(contract.output)), name);
+  }
+
+  const invalid = [
+    ['templateList', { source: undefined }], ['templateGet', { templateId: 'user:invalid' }],
+    ['templatePreview', { ...preview, timezone: undefined }],
+    ['templatePreview', { ...preview, route: { kind: 'host', hostId: 'host_mac', projectId: undefined } }],
+    ['templateCreateProfile', { ...inputs.templateCreateProfile, draft: { ...draft, routines: [architectWatcher] } }],
+    ['templateCreateProfile', { ...inputs.templateCreateProfile, draft: { ...draft, routineSeeds: [undefined] } }],
+    ['templateSavePreview', { ...selection, memoryIds: ['equal', 'equal'] }],
+    ['templateCreate', { requestId, template: { ...template, sessionOptions: {} } }],
+    ['templateCreate', { requestId, template: { ...template, placement: { hostId: undefined } } }],
+    ['templateCreate', { requestId, template: { ...template, defaultModel: {
+      providerId: 'codex', model: 'm', reasoningLevel: '', serviceTier: undefined,
+    } } }],
+    ['templateUpdate', { ...inputs.templateUpdate, template: { ...template, id: userId } }],
+    ['templateDelete', { ...inputs.templateDelete, expectedRevision: 0 }],
+    ['onboardingDismiss', { assistantId, ownerId: 'another-owner' }],
+    ['routineSeedEdit', { ...seedCas, seed: { ...template.routines[0], automation_id: 'auto_secret' } }],
+    ['routineSeedEdit', { ...seedCas, seed: { ...template.routines[0], watchConfig: { version: 1, releases: [], pulls: [] } } }],
+    ['routineSeedEdit', { ...seedCas, seed: { ...template.routines[0], watchConfig: undefined } }],
+    ['routineSeedDelete', { ...seedCas, expectedRevision: 0 }],
+    ['routineSeedActivate', { ...seedCas, requestId, spec: template.routines[0] }],
+  ];
+  for (const [name, data] of invalid) assert.equal(assistantsRpc[name].input.safeParse(data).success, false, name);
+  assert.equal(assistantTemplate.safeParse({ ...template, version: 1, id, revision, source: 'user' }).success, false);
+  assert.equal(assistantTemplate.safeParse({ ...template, version: 1, id, revision, source,
+    placement: { hostId: 'host_mac' } }).success, false);
 });
 
 test('blueprints validate all outcomes and apply the profile, memory, push and routine limits recursively', () => {

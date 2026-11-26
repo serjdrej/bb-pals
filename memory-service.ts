@@ -19,7 +19,7 @@ function decode(row: unknown): MemoryBlock {
 export function memoryService(db: Database, transaction: Transaction, profile: (id: string) => StoredProfile, invalidate: Invalidate) {
   function snapshot(id: string) {
     const row = profile(id);
-    const blocks = db.prepare(`SELECT ${fields} FROM assistant_memory_blocks WHERE assistant_id=?
+    const blocks: MemoryBlock[] = db.prepare(`SELECT ${fields} FROM assistant_memory_blocks WHERE assistant_id=?
       ORDER BY pinned DESC, updated_at DESC, id ASC`).all(id).map(decode);
     return { blocks, ...buildInstructions(row, blocks) };
   }

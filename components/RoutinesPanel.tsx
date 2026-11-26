@@ -1,13 +1,14 @@
 import { useCallback, useId, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import {
-  assistantsRpc, routineSpec, routineTrigger, type AssistantProfile, type Result, type RoutineSpec,
-  type RoutineView, type RpcData, type WatchConfig, type WatchTrigger,
+  assistantsRpc, routineSeed, routineSpec, routineTrigger, type AssistantProfile, type Result, type RoutineSpec,
+  type RoutineSeedView, type RoutineView, type RpcData, type WatchConfig, type WatchTrigger,
 } from '../rpc.ts';
 import { localDateTime, routineInputs, routineStatusLabels, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
 import { useVisiblePolling } from '../use-visible-polling.ts';
 import { AutomationLink, DryRunReport, RunTable, WatchPanel } from './WatchPanel.tsx';
 import { WatchTargetEditor } from './WatchTargets.tsx';
+import { RoutineSeedFields, seedKindLabel, seedScheduleLabel } from './RoutineSeedFields.tsx';
 
 const kinds = { watcher: 'Наблюдатель', ritual: 'Ритуал', legacy: 'Унаследовано' };
 const runStatuses = { running: 'Выполняется', succeeded: 'Завершён', failed: 'Ошибка', skipped: 'Пропущен' };
@@ -51,28 +52,30 @@ export function useRoutineAction(onChange: () => void) {
   return { busy, error, run };
 }
 
-function RoutineForm({ profile, projects, personalProjectId, row, onClose, onChange }: {
+function RoutineForm({ profile, projects, personalProjectId, row, activation, onClose, onChange }: {
   profile: AssistantProfile;
   projects: Projects;
   personalProjectId: string | null;
   row?: RoutineView;
+  activation?: RoutineSeedView;
   onClose(): void;
   onChange(): void;
 }) {
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useRoutineAction(onChange);
-  const original = row?.spec?.trigger ?? row?.automation?.trigger;
-  const [kind, setKind] = useState(row?.kind ?? 'watcher');
-  const [name, setName] = useState(row?.spec?.name ?? row?.automation?.name ?? '');
+  const definition = row?.spec ?? activation?.seed;
+  const original = definition?.trigger ?? row?.automation?.trigger;
+  const [kind, setKind] = useState(row?.kind ?? activation?.seed.kind ?? 'watcher');
+  const [name, setName] = useState(definition?.name ?? row?.automation?.name ?? '');
   const suggestedProject = profile.rootProjectId ?? profile.preferences.projectId ?? personalProjectId;
   const [project, setProject] = useState('');
   const [enabled, setEnabled] = useState(true);
-  const [prompt, setPrompt] = useState(row?.spec?.kind === 'ritual' ? row.spec.prompt : '');
+  const [prompt, setPrompt] = useState(definition?.kind === 'ritual' ? definition.prompt : '');
   const [config, setConfig] = useState<WatchConfig>(
-    row?.spec?.kind === 'watcher' ? row.spec.watchConfig : { version: 1, releases: [], pulls: [] });
+    (definition?.kind === 'watcher' ? definition.watchConfig : undefined) ?? { version: 1, releases: [], pulls: [] });
   const [cron, setCron] = useState(original?.triggerType === 'schedule' ? original.cron : presets[0][0]);
   const [preset, setPreset] = useState(presets.some(([value]) => value === cron) ? cron : 'custom');
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const [timezone, setTimezone] = useState(original?.triggerType === 'schedule' ? original.timezone : zone);
   const [once, setOnce] = useState(original?.triggerType === 'once');
   const [date, setDate] = useState(localDateTime(original?.triggerType === 'once' ? original.runAt : undefined));
@@ -113,7 +116,11 @@ function RoutineForm({ profile, projects, personalProjectId, row, onClose, onCha
         : 'Проверьте название, проект и обязательные поля рутины.');
       return;
     }
-    if (row) {
+    if (activation) {
+      const { assistantId, seedId, revision } = activation;
+      const input = { assistantId, seedId, expectedRevision: revision, spec: spec.data };
+      void action.run(input, requestId => rpc.call('routineSeedActivate', { ...input, requestId }), onClose);
+    } else if (row) {
       const input = routineInputs.update(row, '', spec.data, changed);
       void action.run(input, id => rpc.call('routineUpdate', { ...input, requestId: id }), onClose);
     } else {
@@ -121,9 +128,10 @@ function RoutineForm({ profile, projects, personalProjectId, row, onClose, onCha
     }
   }
 
-  return <form className="assistants-routine-form" onSubmit={submit} aria-label={row ? 'Редактирование рутины' : 'Новая рутина'}>
+  const title = activation ? 'Активировать рутину' : row ? 'Редактирование рутины' : 'Новая рутина';
+  return <form className="assistants-routine-form" onSubmit={submit} aria-label={title}>
     <fieldset disabled={action.busy}>
-      {!row && <label className="assistants-field">Тип
+      {!row && !activation && <label className="assistants-field">Тип
         <select className="assistants-control" value={kind} onChange={event => setKind(event.target.value === 'ritual' ? 'ritual' : 'watcher')}>
           <option value="watcher">{kinds.watcher}</option><option value="ritual">{kinds.ritual}</option>
         </select>
@@ -178,7 +186,9 @@ function RoutineForm({ profile, projects, personalProjectId, row, onClose, onCha
     </fieldset>
     {(validation || action.error) && <p role="alert" className="assistants-error">{validation || action.error}</p>}
     <div className="assistants-actions">
-      <button className="assistants-button assistants-primary" disabled={action.busy} type="submit">{row ? 'Сохранить' : 'Создать рутину'}</button>
+      <button className="assistants-button assistants-primary" disabled={action.busy} type="submit">
+        {activation ? title : row ? 'Сохранить' : 'Создать рутину'}
+      </button>
       <button className="assistants-button" type="button" disabled={action.busy} onClick={onClose}>Отмена</button>
     </div>
   </form>;
@@ -352,6 +362,85 @@ function AttachRoutine({ profile, projects, routines, onChange, onClose }: {
   </section>;
 }
 
+function EditSeed({ row, onClose, onChange }: {
+  row: RoutineSeedView; onClose(): void; onChange(): void;
+}) {
+  const rpc = useRpc<typeof assistantsRpc>();
+  const action = useRoutineAction(onChange);
+  const [seed, setSeed] = useState(row.seed);
+  const [error, setError] = useState('');
+  function save(event: FormEvent) {
+    event.preventDefault();
+    const parsed = routineSeed.safeParse(seed);
+    if (!parsed.success) { setError('Проверьте название, расписание и содержимое заготовки.'); return; }
+    setError('');
+    const input = { assistantId: row.assistantId, seedId: row.seedId, expectedRevision: row.revision, seed: parsed.data };
+    void action.run(input, () => rpc.call('routineSeedEdit', input), onClose);
+  }
+  return <form className="assistants-routine-form" aria-label="Редактирование заготовки" onSubmit={save}>
+    <fieldset disabled={action.busy}><RoutineSeedFields seed={seed} disabled={action.busy} onChange={setSeed} /></fieldset>
+    {(error || action.error) && <p role="alert" className="assistants-error">{error || action.error}</p>}
+    <div className="assistants-actions">
+      <button type="submit" className="assistants-button assistants-primary" disabled={action.busy}>Сохранить заготовку</button>
+      <button type="button" className="assistants-button" disabled={action.busy} onClick={onClose}>Отмена</button>
+    </div>
+  </form>;
+}
+
+function SeedCard({ row, disabled, onChange, onOpen }: {
+  row: RoutineSeedView; disabled: boolean; onChange(): void; onOpen(mode: 'edit' | 'activate'): void;
+}) {
+  const rpc = useRpc<typeof assistantsRpc>();
+  const action = useRoutineAction(onChange);
+  const [confirming, setConfirming] = useState(false);
+  const input = { assistantId: row.assistantId, seedId: row.seedId, expectedRevision: row.revision };
+  return <article className="assistants-watch-section assistants-routine-card">
+    <h4>{row.seed.name}</h4>
+    <p className="assistants-hint">{seedKindLabel[row.seed.kind]} · {seedScheduleLabel(row.seed)}</p>
+    {!disabled && <div className="assistants-actions">
+      <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen('activate')}>Активировать рутину</button>
+      <button type="button" className="assistants-button" onClick={() => onOpen('edit')}>Редактировать</button>
+      <button type="button" className="assistants-button assistants-quiet assistants-danger"
+        disabled={action.busy} onClick={() => setConfirming(true)}>Удалить</button>
+    </div>}
+    {!disabled && confirming && <div className="assistants-confirm">
+      <p>Удалить заготовку «{row.seed.name}»?</p>
+      <div className="assistants-actions">
+        <button type="button" className="assistants-button assistants-danger" disabled={action.busy}
+          onClick={() => void action.run(input, () => rpc.call('routineSeedDelete', input),
+            () => setConfirming(false))}>Удалить заготовку</button>
+        <button type="button" className="assistants-button" disabled={action.busy} onClick={() => setConfirming(false)}>Отмена</button>
+      </div>
+    </div>}
+    {action.error && <p role="alert" className="assistants-error">{action.error}</p>}
+  </article>;
+}
+
+function RoutineSeedsPanel({ profile, projects, personalProjectId, onChange }: {
+  profile: AssistantProfile; projects: Projects; personalProjectId: string | null; onChange(): void;
+}) {
+  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'routineSeedList',
+    input: { assistantId: profile.id } });
+  const [form, setForm] = useState<{ row: RoutineSeedView; mode: 'edit' | 'activate' }>();
+  const rows = query.data?.ok ? query.data.data : [];
+  const error = query.data?.ok === false ? query.data.message : query.error ? 'Не удалось загрузить заготовки.' : '';
+  const refresh = () => { void query.refetch(); onChange(); };
+  if (!rows.length && !form && !error) return null;
+  return <section className="assistants-template-section">
+    <h3>Заготовки из шаблона</h3>
+    {error && <div className="assistants-actions">
+      <p role="alert" className="assistants-error">{error}</p>
+      <button type="button" className="assistants-button" onClick={refresh}>Повторить</button>
+    </div>}
+    {rows.filter(row => row.seedId !== form?.row.seedId).map(row => <SeedCard key={row.seedId} row={row}
+      disabled={profile.archived || !!form} onChange={refresh} onOpen={mode => setForm({ row, mode })} />)}
+    {!profile.archived && form && (form.mode === 'edit'
+      ? <EditSeed key={form.row.seedId} row={form.row} onChange={refresh} onClose={() => setForm(undefined)} />
+      : <RoutineForm key={form.row.seedId} profile={profile} projects={projects} personalProjectId={personalProjectId}
+        activation={form.row} onChange={refresh} onClose={() => setForm(undefined)} />)}
+  </section>;
+}
+
 export function RoutinesPanel({ profile, onOpenRoot, onBadgeChange }: {
   profile: AssistantProfile; onOpenRoot(): void; onBadgeChange(): void;
 }) {
@@ -379,6 +468,8 @@ export function RoutinesPanel({ profile, onOpenRoot, onBadgeChange }: {
         personalProjectId={catalog.data?.personalProjectId ?? null} onClose={() => setForm(undefined)} onChange={refresh} />}
       {!profile.archived && form === 'attach' && <AttachRoutine profile={profile} projects={projects} routines={routines ?? []}
         onClose={() => setForm(undefined)} onChange={refresh} />}
+      <RoutineSeedsPanel profile={profile} projects={projects} personalProjectId={catalog.data?.personalProjectId ?? null}
+        onChange={refresh} />
       {error && <div className="assistants-actions">
         <p role="alert" className="assistants-error">{error}</p>
         <button type="button" className="assistants-button" disabled={list.isFetching} onClick={refresh}>Повторить</button>

@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import {
-  insertRoutine, insertRoutineOperation, readRoutine,
+  hashDto as hash, insertRoutine, insertRoutineOperation, readRoutine,
+  listRoutineSeeds, readRoutineSeed, readTemplateReceipt, writeTemplateReceipt,
   type Database, type Invalidate, type StoredRoutine, type Transaction,
 } from './assistant-storage.ts';
 import {
@@ -46,12 +47,6 @@ const pair = (row: StoredRoutine) => row.automation_id
   ? { projectId: row.project_id, automationId: row.automation_id } : null;
 const samePair = (a: WatchTarget | null, b: WatchTarget) => a?.projectId === b.projectId && a.automationId === b.automationId;
 const specOf = (row: StoredRoutine) => row.desired_config_json ? routineSpec.parse(JSON.parse(row.desired_config_json)) : null;
-
-function hash(value: unknown) {
-  const canonical = JSON.stringify(value, (_key, field) => field && typeof field === 'object' && !Array.isArray(field)
-    ? Object.fromEntries(Object.keys(field).sort().map(key => [key, field[key]])) : field);
-  return createHash('sha256').update(canonical).digest('hex');
-}
 
 export function watcherCommand(id: string) {
   if (!routineId.safeParse(id).success) throw new WatchFault('INVALID_CONFIG');
@@ -785,15 +780,93 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     }, now());
   }
 
-  function reserveCreateInTransaction(input: RpcInput<'routineCreate'>) {
+  function reserveCreateInTransaction(input: RpcInput<'routineCreate'>, payload: unknown = input) {
     const { spec, assistantId } = input;
-    const op = reserve(input, { action: 'create', spec }, input, false);
+    const op = reserve(input, { action: 'create', spec }, payload, false);
     if (spec.kind === 'ritual' && !profile(assistantId).root_thread_id && op.state === 'pending')
       finishInTransaction(op, 'waiting_root', null, spec);
     return readRoutine(db, op.routine_id)!;
   }
 
+  async function materializeReserved(key: Key) {
+    const row = readRoutine(db, key.routineId);
+    if (!row || row.assistant_id !== key.assistantId) return null;
+    const op = row.state === 'pending' ? unfinished(row.id) : undefined;
+    if (op?.action === 'create') return process<RoutineView>(op);
+    return view(row);
+  }
+
+  function currentSeed({ assistantId, seedId, expectedRevision }: RpcInput<'routineSeedDelete'>) {
+    profile(assistantId);
+    const seed = readRoutineSeed(db, assistantId, seedId);
+    if (!seed) throw new WatchFault('NOT_FOUND');
+    if (seed.revision !== expectedRevision)
+      throw new WatchFault('CONFLICT', 'Заготовка изменилась. Откройте её актуальную версию.', seed.revision);
+    return seed;
+  }
+
+  function removeSeed(assistantId: string, seedId: string) {
+    db.prepare('DELETE FROM assistant_routine_seeds WHERE assistant_id=? AND id=?').run(assistantId, seedId);
+  }
+
+  async function activateSeed(input: RpcInput<'routineSeedActivate'>) {
+    const { assistantId, requestId, seedId, spec } = input;
+    const payload = ['routineSeedActivate', input];
+    const receiptHash = hash(payload);
+    const replay = () => readTemplateReceipt<Key>(db, requestId, receiptHash);
+    if (!replay()) {
+      if (currentSeed(input).seed.kind !== spec.kind) throw new WatchFault('INVALID_CONFIG');
+      await accessibleProject(spec.projectId);
+    }
+    const { key, repeated } = tx(() => {
+      const previous = replay();
+      if (previous) return { key: previous, repeated: true };
+      if (operation(requestId)) throw new WatchFault('CONFLICT');
+      if (currentSeed(input).seed.kind !== spec.kind) throw new WatchFault('INVALID_CONFIG');
+      const routine = reserveCreateInTransaction({ assistantId, requestId, spec }, payload);
+      const key = { assistantId, routineId: routine.id };
+      removeSeed(assistantId, seedId);
+      writeTemplateReceipt(db, requestId, receiptHash, key, now());
+      return { key, repeated: false };
+    });
+    notify(assistantId);
+    if (repeated) {
+      const op = operation(requestId);
+      if (!op || op.routine_id !== key.routineId || op.action !== 'create' ||
+        op.input_hash !== hash(['create', payload])) throw new WatchFault('CONFLICT');
+      owned(key);
+      return process<RoutineView>(op);
+    }
+    const materialized = await materializeReserved(key);
+    if (!materialized) throw new WatchFault('NOT_FOUND');
+    return materialized;
+  }
+
   return {
+    listSeeds({ assistantId }: RpcInput<'routineSeedList'>) {
+      profile(assistantId);
+      return listRoutineSeeds(db, assistantId);
+    },
+    editSeed(input: RpcInput<'routineSeedEdit'>) {
+      const { assistantId, seedId, seed } = input;
+      const updated = tx(() => {
+        const previous = currentSeed(input);
+        db.prepare(`UPDATE assistant_routine_seeds SET definition_json=?,revision=revision+1,updated_at=?
+          WHERE assistant_id=? AND id=?`).run(JSON.stringify(seed), now(), assistantId, seedId);
+        return { ...previous, revision: previous.revision + 1, seed };
+      });
+      notify(assistantId);
+      return updated;
+    },
+    deleteSeed(input: RpcInput<'routineSeedDelete'>) {
+      tx(() => {
+        const { assistantId, seedId } = currentSeed(input);
+        removeSeed(assistantId, seedId);
+      });
+      notify(input.assistantId);
+      return { deleted: true as const };
+    },
+    activateSeed,
     async list({ assistantId }: RpcInput<'routineList'>) {
       profile(assistantId);
       const rows = db.prepare("SELECT * FROM assistant_routines WHERE assistant_id=? AND state NOT IN ('detached','deleted') ORDER BY created_at,id")
@@ -824,13 +897,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
           trigger: trigger ?? null, targetCount: config ? config.releases.length + config.pulls.length : row.kind === 'ritual' ? 0 : null } };
       }));
     },
-    async materializeReserved(key: Key) {
-      const row = readRoutine(db, key.routineId);
-      if (!row || row.assistant_id !== key.assistantId) return null;
-      const op = row.state === 'pending' ? unfinished(row.id) : undefined;
-      if (op?.action === 'create') return process<RoutineView>(op);
-      return view(row);
-    },
+    materializeReserved,
     attach: (input: RpcInput<'routineAttach'>) => mutate(input, { action: 'attach', target: input.target }),
     update: (input: RpcInput<'routineUpdate'>) => mutate(input, { action: 'update', patch: input.patch }),
     setEnabled: (input: RpcInput<'routineSetEnabled'>) => mutate(input, { action: 'enable', enabled: input.enabled }),

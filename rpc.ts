@@ -43,6 +43,7 @@ const profile = profileInput.extend({
   profileRevision: z.int().nonnegative(),
   templateId: z.string().nullable(),
   onboardingState: z.enum(['none', 'offered', 'closed']),
+  rootStartPending: z.literal(true).optional(),
   threadId: z.string().nullable(),
   rootProjectId: z.string().optional(),
   avatar: assistantAvatar.nullable(),
@@ -417,6 +418,16 @@ export const routineSpec = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('ritual'), ...routineSpecBase, prompt: ritualPrompt }),
 ]);
 export type RoutineSpec = z.infer<typeof routineSpec>;
+const seedFields = { name: routineName, trigger: routineTrigger.nullable() };
+export const routineSeed = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('watcher'), ...seedFields, watchConfig: watchConfig.optional() }),
+  z.strictObject({ kind: z.literal('ritual'), ...seedFields, prompt: ritualPrompt }),
+]);
+export type RoutineSeed = z.infer<typeof routineSeed>;
+const seedKey = { ...owner, seedId: uuid };
+const seedCas = { ...seedKey, expectedRevision: positiveInt };
+const seedView = z.strictObject({ ...seedKey, revision: positiveInt, seed: routineSeed });
+export type RoutineSeedView = z.infer<typeof seedView>;
 export const routineId = z.string().regex(/^routine_[a-f0-9]{32}$/);
 const routineKey = { ...owner, routineId };
 const routineCas = { ...routineKey, expectedRevision: revision, requestId: uuid };
@@ -469,10 +480,13 @@ const newProfile = profileInput.omit({ id: true }).strict().extend({
 const oneOffFields = { outcome: z.literal('one_off'), initialPrompt: z.string().trim().min(1).max(32768), preferences: workPreferences };
 const toBb = { destination: z.literal('bb') };
 const toWork = { destination: z.literal('work'), ...owner };
+const templateMemory = z.array(z.strictObject(memoryContent)).max(maxMemoryBlocks)
+  .refine(blocks => unique(blocks.map(b => b.key)), 'Duplicate memory key');
+const templatePush = z.strictObject(pushFields);
+const newAssistantBlueprint = z.strictObject({ ...blueprintBase, outcome: z.literal('new_assistant'), profile: newProfile,
+  memory: templateMemory, push: templatePush, routines: z.array(routineSpec).max(8) });
 export const blueprintSchema = z.discriminatedUnion('outcome', [
-  z.strictObject({ ...blueprintBase, outcome: z.literal('new_assistant'), profile: newProfile,
-    memory: z.array(z.strictObject(memoryContent)).max(maxMemoryBlocks).refine(blocks => unique(blocks.map(b => b.key)), 'Duplicate memory key'),
-    push: z.strictObject(pushFields), routines: z.array(routineSpec).max(8) }),
+  newAssistantBlueprint,
   z.strictObject({ ...blueprintBase, outcome: z.literal('add_routine'), ...owner, routine: routineSpec }),
   z.discriminatedUnion('destination', [
     z.strictObject({ ...blueprintBase, ...oneOffFields, ...toBb }),
@@ -543,7 +557,83 @@ export type ModelSelection = z.infer<typeof modelSelection>;
 export type ModelRecommendationTier = z.infer<typeof recommendationTier>;
 export type ModelReason = z.infer<typeof modelReason>;
 
+const builtinTemplateId = z.string().max(80).regex(/^builtin:[a-z0-9]+(?:-[a-z0-9]+)*$/);
+const userTemplateId = z.string().regex(/^user:[a-fA-F0-9-]{36}$/)
+  .refine(id => uuid.safeParse(id.slice(5)).success);
+const templateId = z.union([builtinTemplateId, userTemplateId]);
+const templateSource = z.enum(['builtin', 'user']);
+const templateMetadata = {
+  name: newProfile.shape.name, description: z.string().trim().max(400), category: z.string().trim().max(40),
+};
+const templateFields = {
+  version: z.literal(1), ...templateMetadata, instructions: newProfile.shape.instructions,
+  avatar: newProfile.shape.avatar, recommendedTier: modelTier, memory: templateMemory, push: templatePush,
+  routines: z.array(routineSeed).max(8),
+};
+export const templateContent = z.strictObject({ ...templateFields, defaultModel: modelSelection.optional(),
+  placement: z.strictObject({ projectId: catalogId.optional(), hostId: catalogId.optional() }).optional() });
+export const assistantTemplate = z.discriminatedUnion('source', [
+  z.strictObject({ ...templateFields, id: builtinTemplateId, source: z.literal('builtin'), revision: positiveInt }),
+  templateContent.extend({ id: userTemplateId, source: z.literal('user'), revision: positiveInt }),
+]);
+export type AssistantTemplate = z.infer<typeof assistantTemplate>;
+export type TemplateContent = z.infer<typeof templateContent>;
+const templateCard = z.strictObject({ ...templateMetadata, templateId, source: templateSource, revision: positiveInt,
+  avatar: newProfile.shape.avatar, recommendedTier: modelTier, memoryCount: revision, seedCount: revision });
+const templateKey = { templateId };
+const templateCas = { ...templateKey, expectedRevision: positiveInt };
+const templateRoute = { ...templateCas, route: modelRoute, timezone: timezone.optional() };
+export const templateDraft = newAssistantBlueprint.extend({ routines: z.array(routineSpec).max(0),
+  modelRationale: z.string().trim().min(1).max(800).optional(), routineSeeds: z.array(routineSeed).max(8).optional() });
+const templateExport = {
+  ...owner, selection: z.strictObject({ instructions: z.boolean(), avatar: z.boolean(), push: z.boolean() }),
+  memoryIds: z.array(entityId).max(maxMemoryBlocks).refine(unique),
+  routineIds: z.array(routineId).max(8).refine(unique), seedIds: z.array(uuid).max(8).refine(unique),
+  includeTargets: z.boolean(), modelMode: z.enum(['tier', 'exact']), includePlacement: z.boolean(),
+};
+const sourceRevision = z.strictObject({ id: entityId, revision });
+const sourceRevisions = z.strictObject({
+  profile: revision, instructions: revision, push: revision, memory: z.array(sourceRevision).max(maxMemoryBlocks),
+  routines: z.array(sourceRevision).max(8), seeds: z.array(sourceRevision).max(8),
+});
+const exportOption = z.strictObject({ id: entityId, name: z.string(), kind: routineView.shape.kind,
+  unavailableReason: message.nullable() });
+const templateSaveView = z.strictObject({ template: templateContent, sourceRevisions,
+  secretFields: z.array(z.string()), options: z.strictObject({
+    memory: z.array(z.strictObject({ id: entityId, name: z.string() })).max(maxMemoryBlocks),
+    routines: z.array(exportOption), seeds: z.array(exportOption),
+  }) });
+const templateTags = () => ['templates'];
+const deleted = resultSchema(z.strictObject({ deleted: z.literal(true) }));
+const templateWritten = resultSchema(z.strictObject({ templateId: userTemplateId, revision: positiveInt }));
+const jsonInput = <T extends z.ZodType>(schema: T) => schema.refine(input => z.json().safeParse(input).success);
+
 export const assistantsRpc = defineRpcContract({
+  templateList: { tags: templateTags, input: jsonInput(z.strictObject({ source: templateSource.optional(),
+    cursor: z.string().max(80).regex(/^[a-f0-9]{64}\.[1-9][0-9]*$/).optional() })),
+    output: resultSchema(z.strictObject({ items: z.array(templateCard).max(25), nextCursor: cursor.nullable() })) },
+  templateGet: { tags: templateTags, input: jsonInput(z.strictObject(templateKey)), output: resultSchema(assistantTemplate) },
+  templatePreview: { input: jsonInput(z.strictObject(templateRoute)), output: resultSchema(z.strictObject({
+    draft: templateDraft, recommendation: modelSelection.nullable(), placement: catalogPlacement,
+    warnings: z.array(message), seeds: z.array(routineSeed).max(8), requiresModelChoice: z.boolean(),
+  })) },
+  templateCreateProfile: { input: jsonInput(z.strictObject({ ...templateRoute, requestId: uuid, draft: templateDraft })),
+    output: resultSchema(z.strictObject(owner)) },
+  templateSavePreview: { input: jsonInput(z.strictObject(templateExport)), output: resultSchema(templateSaveView) },
+  templateCreate: { input: jsonInput(z.union([
+    z.strictObject({ requestId: uuid, template: templateContent }),
+    z.strictObject({ requestId: uuid, template: templateContent, ...templateExport, sourceRevisions }),
+  ])), output: templateWritten },
+  templateUpdate: { input: jsonInput(z.strictObject({ ...templateCas, requestId: uuid, template: templateContent })),
+    output: templateWritten },
+  templateDelete: { input: jsonInput(z.strictObject({ ...templateCas, requestId: uuid })), output: deleted },
+  onboardingDismiss: { input: jsonInput(z.strictObject(owner)), output: resultSchema(z.strictObject({
+    onboardingState: profile.shape.onboardingState,
+  })) },
+  routineSeedList: { tags: routineTags, input: jsonInput(z.strictObject(owner)), output: resultSchema(z.array(seedView).max(8)) },
+  routineSeedEdit: { input: jsonInput(z.strictObject({ ...seedCas, seed: routineSeed })), output: resultSchema(seedView) },
+  routineSeedDelete: { input: jsonInput(z.strictObject(seedCas)), output: deleted },
+  routineSeedActivate: { input: jsonInput(z.strictObject({ ...seedCas, requestId: uuid, spec: routineSpec })), output: routineResult },
   modelCatalog: { input: modelCatalogInput, output: resultSchema(modelCatalogOutput) },
   interviewStart: { input: z.strictObject({ requestId: uuid, request: workRequest.refine(request =>
     request.input.some(item => item.type === 'text' && item.text.trim().length > 0)) }), output: resultSchema(interviewView) },

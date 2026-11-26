@@ -15,7 +15,7 @@ const pushModes = {
   off: 'Выключены', urgent_only: 'Только срочные', blocked_and_urgent: 'Срочные, блокеры и решения',
 } satisfies Record<Push['mode'], string>;
 
-function MemoryFields({ blocks, budget, onChange }: {
+export function MemoryFields({ blocks, budget, onChange }: {
   blocks: Memory; budget: MemoryBudget; onChange(blocks: Memory): void;
 }) {
   function edit(index: number, patch: Partial<Memory[number]>) {
@@ -56,7 +56,7 @@ function MemoryFields({ blocks, budget, onChange }: {
   </section>;
 }
 
-function PushFields({ value, onChange }: { value: Push; onChange(value: Push): void }) {
+export function PushFields({ value, onChange }: { value: Push; onChange(value: Push): void }) {
   const quiet = value.quietHours;
   return <section className="assistants-blueprint-card">
     <h4>Push-уведомления</h4>

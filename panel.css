@@ -372,6 +372,31 @@
 .assistants-landing p:not(.assistants-error) { max-width: 48ch; color: var(--muted-foreground); }
 .assistants-landing > .assistants-button { justify-self: start; }
 .assistants-first-composer { min-width: 0; }
+.assistants-onboarding { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; }
+.assistants-template-page { display: grid; gap: 24px; max-width: 960px; margin-inline: auto; padding: 16px; min-width: 0; }
+.assistants-template-section, .assistants-template-form, .assistants-template-form > fieldset {
+  display: grid; gap: 12px; min-width: 0;
+}
+.assistants-template-section > h3, .assistants-template-card h4 { font-weight: 620; }
+.assistants-template-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 12px; }
+.assistants-template-card {
+  display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 14px;
+  border: 1px solid var(--border); border-radius: 12px; overflow-wrap: anywhere;
+}
+.assistants-template-card > .assistants-actions { margin-block-start: auto; }
+.assistants-template-card-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.assistants-template-seed { border-block-start: 1px solid var(--border); padding-block: 8px; }
+.assistants-template-seed > summary { cursor: pointer; overflow-wrap: anywhere; }
+.assistants-template-seed[open] > summary { margin-block-end: 10px; }
+.assistants-template-seed > :not(summary) { margin-block-end: 8px; }
+.assistants-template-dialog {
+  position: fixed; inset: 0; margin: auto; width: min(640px, calc(100% - 24px)); max-height: calc(100% - 32px);
+  overflow: auto; padding: 18px; border: 1px solid var(--border); border-radius: 14px;
+  color: var(--foreground); background: var(--background);
+}
+.assistants-template-dialog::backdrop { background: rgb(0 0 0 / 40%); }
+.assistants-template-options { display: grid; gap: 6px; min-width: 0; }
+.assistants-template-options legend { margin-block-end: 4px; font-weight: 620; }
 .assistants-well { display: grid; place-items: center; width: 83px; height: 83px; flex: none; border: 1px solid var(--border); border-radius: 14px; }
 .assistants-mask { background: var(--muted); }
 .assistants-mask::before { content: ""; width: 56px; height: 56px; border-radius: 29%; background: var(--accent); }

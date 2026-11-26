@@ -7,6 +7,7 @@ import { fullTime, omitUndefined, profilePresets } from '../ui-logic.ts';
 import { AssistantAvatar as Avatar } from './AssistantAvatar.tsx';
 import { AvatarPicker } from './AvatarPicker.tsx';
 import { PushSettings } from './PushSettings.tsx';
+import { SaveAsTemplateDialog } from './SaveAsTemplateDialog.tsx';
 
 export const defaultPreferences: AssistantPreferences = { projectId: null, hostId: null, model: null };
 const defaultLabel = 'По умолчанию в BB';
@@ -151,12 +152,13 @@ type ProfileEditorProps = {
 };
 
 export function ProfileEditor(props: ProfileEditorProps | { imported: Parameters<typeof ProfileFields>[0] }) {
-  if ('imported' in props) return <ProfileFields {...props.imported} preferences />;
+  if ('imported' in props) return <ProfileFields {...props.imported} preferences={props.imported.preferences ?? true} />;
   return <StandaloneProfileEditor {...props} />;
 }
 
 function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onRoutines }: ProfileEditorProps) {
   const rpc = useRpc<typeof assistantsRpc>();
+  const [savingTemplate, setSavingTemplate] = useState(false);
   const [id] = useState(() => profile?.id ?? 'asst_' + crypto.randomUUID());
   const [name, setName] = useState(profile?.name ?? '');
   const [instructions, setInstructions] = useState(profile?.instructions ?? '');
@@ -443,6 +445,8 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           )}
         </div>
         {profile && <div className="assistants-profile-lifecycle">
+          <button type="button" className="assistants-button" disabled={busy || confirming || !!preview}
+            onClick={() => setSavingTemplate(true)}>Сохранить как шаблон</button>
           <button type="button" className="assistants-button" disabled={busy || confirming || !!preview} onClick={clone}>
             {dirty ? 'Клонировать сохранённый профиль' : 'Клонировать профиль'}
           </button>
@@ -474,6 +478,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           )}
         </div>}
       </form>
+      {profile && savingTemplate && <SaveAsTemplateDialog profile={profile} onClose={() => setSavingTemplate(false)} />}
       {profile && <PushSettings assistantId={profile.id} now={now} />}
     </div>
   );

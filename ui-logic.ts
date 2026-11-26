@@ -3,7 +3,7 @@ import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, t
   type Blueprint, type BlueprintApplyResult, type RoutineView, type RpcData, type RpcInput, type RunView,
   type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
-import { ghPull, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
+import { assistantsRpc, ghPull, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
   type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
 
 export const profileGroups = [
@@ -113,7 +113,15 @@ export function assistantRoute(subPath: string) {
   }
   if (segments.some(segment => !segment || /[/\u0000-\u001f\u007f]/.test(segment) || segment === '.' || segment === '..')) return missing;
   const [id, view, suffix, action] = segments;
-  if (id === 'new') return segments.length === 1 ? { kind: 'new' } as const : missing;
+  if (id === 'new') {
+    if (segments.length === 1) return { kind: 'new' } as const;
+    if (segments.length === 2 && (view === 'interview' || view === 'manual'))
+      return { kind: 'new-builder', mode: view } as const;
+    if (segments.length === 3 && (view === 'template' || view === 'adapt' || view === 'edit') &&
+      assistantsRpc.templateGet.input.safeParse({ templateId: suffix }).success)
+      return { kind: 'template', view, templateId: suffix } as const;
+    return missing;
+  }
   if (id === 'inbox') {
     if (segments.length <= 2) return inboxRoute(view);
     if (view !== 'item' || suffix.length > 128) return missing;
@@ -123,11 +131,27 @@ export function assistantRoute(subPath: string) {
   if (!profileId.safeParse(id).success) return missing;
   if (view === 'inbox') return segments.length <= 3 ? inboxRoute(suffix, id) : missing;
   if (segments.length === 1) return { kind: 'profile', id, view: 'chat' } as const;
-  if (segments.length === 2 && (view === 'watch' || view === 'routines' || view === 'edit' || view === 'memory' || view === 'work')) {
+  if (segments.length === 2 && (view === 'watch' || view === 'routines' || view === 'edit' || view === 'memory' || view === 'work' || view === 'adapt')) {
     return { kind: 'profile', id, view: view === 'watch' ? 'routines' : view } as const;
   }
   return missing;
 }
+
+export function templatePath(templateId: string, view: 'template' | 'adapt' | 'edit' = 'template') {
+  return 'new/' + view + '/' + encodeURIComponent(templateId);
+}
+
+export function templatePreviewInput(templateId: string, expectedRevision: number, route: ModelRoute,
+  timezone?: string): RpcInput<'templatePreview'> {
+  return { templateId, expectedRevision, route, ...(timezone ? { timezone } : {}) };
+}
+
+export const templateExportSelection = (assistantId: string): RpcInput<'templateSavePreview'> => ({
+  assistantId, selection: { instructions: true, avatar: true, push: true },
+  memoryIds: [], routineIds: [], seedIds: [], includeTargets: false, modelMode: 'tier', includePlacement: false,
+});
+
+export type TemplateAdaptationInput = Omit<RpcInput<'templateCreateProfile'>, 'requestId'>;
 
 export function workPrepareInput(assistantId: string, itemId?: string): RpcInput<'workPrepare'> {
   return { assistantId, ...(itemId === undefined ? {} : { itemId }) };

@@ -10,11 +10,41 @@ import {
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
   rootStartInput, routineInputs, snoozeOptions, timeToMinutes, watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
+  templateExportSelection, templatePath, templatePreviewInput,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
 const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+
+test('gallery, manual, template preview, edit and both adaptation routes are distinct', () => {
+  const builtin = 'builtin:releases', user = 'user:' + requestId;
+  assert.deepEqual(assistantRoute('new'), { kind: 'new' });
+  for (const mode of ['interview', 'manual'])
+    assert.deepEqual(assistantRoute('new/' + mode), { kind: 'new-builder', mode });
+  for (const view of ['template', 'adapt', 'edit'])
+    for (const templateId of [builtin, user])
+      assert.deepEqual(assistantRoute(templatePath(templateId, view)), { kind: 'template', view, templateId });
+  assert.deepEqual(assistantRoute(assistantId + '/adapt'), { kind: 'profile', id: assistantId, view: 'adapt' });
+  for (const path of ['new/adapt', 'new/template/user%3Ainvalid', 'new/edit/builtin%3Afoo%2Fbar',
+    'new/adapt/' + assistantId, 'new/interview/extra', assistantId + '/adapt/extra'])
+    assert.deepEqual(assistantRoute(path), { kind: 'missing' }, path);
+});
+
+test('template preview parameters and default export choices survive JSON transport', () => {
+  const route = { kind: 'host', hostId: 'host_test' };
+  const utc = templatePreviewInput('builtin:docs', 1, route);
+  const local = templatePreviewInput('builtin:docs', 1, route, 'Europe/Moscow');
+  assert.equal(Object.hasOwn(utc, 'timezone'), false);
+  assert.deepEqual(local, { ...utc, timezone: 'Europe/Moscow' });
+  for (const input of [utc, local]) assert.deepEqual(assistantsRpc.templatePreview.input.parse(z.json().parse(input)), input);
+  const exported = templateExportSelection(assistantId);
+  assert.deepEqual(assistantsRpc.templateSavePreview.input.parse(z.json().parse(exported)), exported);
+  assert.deepEqual(exported, {
+    assistantId, selection: { instructions: true, avatar: true, push: true },
+    memoryIds: [], seedIds: [], routineIds: [], includeTargets: false, modelMode: 'tier', includePlacement: false,
+  });
+});
 
 test('reopening the builder restores the selected interview or a fresh composer in this session', () => {
   const storage = new Map();

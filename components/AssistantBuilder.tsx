@@ -25,10 +25,26 @@ function newer(a: Interview | undefined, b: Interview | undefined) {
   return stateOrder[a.state] >= stateOrder[b.state] ? a : b;
 }
 
-export function AssistantBuilder({ mobile, profiles, manualForm, onOpen }: {
+export function AdaptationEntry({ name, instructions, onBack, backLabel }: {
+  name?: string; instructions?: string; onBack(): void; backLabel: string;
+}) {
+  return <div className="assistants-main-scroll">
+    <section className="assistants-template-page">
+      {name && <h3 className="assistants-page-title">{name}</h3>}
+      {instructions && <p className="assistants-note-body">{instructions}</p>}
+      <p className="assistants-hint">Запуск интервью с этим контекстом станет доступен на следующем шаге.</p>
+      <div className="assistants-actions">
+        <button type="button" className="assistants-button" onClick={onBack}>{backLabel}</button>
+      </div>
+    </section>
+  </div>;
+}
+
+export function AssistantBuilder({ mobile, profiles, manualForm, initialMode, onOpen }: {
   mobile: boolean;
   profiles: AssistantProfile[];
   manualForm: ReactNode;
+  initialMode: 'interview' | 'manual';
   onOpen(path: string): void;
 }) {
   const rpc = useRpc<typeof assistantsRpc>();
@@ -38,7 +54,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, onOpen }: {
   const [history, setHistory] = useState(() => (sessionValue(historyKey) ?? '').split(',')
     .filter(interviewId => assistantsRpc.interviewGet.input.safeParse(builderInputs.interviewGet(interviewId)).success));
   const [observed, setObserved] = useState<Interview>();
-  const [mode, setMode] = useState<'interview' | 'manual'>('interview');
+  const [mode, setMode] = useState(initialMode);
   const [scratch, setScratch] = useState(true);
   const [tab, setTab] = useState<Tab>('interview');
   const [drafts, setDrafts] = useState<Record<string, BuilderDraft | undefined>>({});

@@ -23,6 +23,7 @@ import { acceptWatchBatch, inboxUpgradeReason, inspectInstallation, pilotVersion
 import { routineService } from './routine-service.ts';
 import { attentionService } from './attention-service.ts';
 import { modelAdvisor, modelPlacements } from './model-advisor.ts';
+import { templateService } from './template-service.ts';
 
 async function result<T>(action: () => Promise<T> | T): Promise<Result<T>> {
   try { return { ok: true, data: await action() }; } catch (error) { return failure(error); }
@@ -540,7 +541,24 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   });
 
   const models = modelAdvisor(bb.sdk);
+  const templates = templateService(db, transaction, invalidate, {
+    models, memory, push, saveProfile: (id, { name, instructions, preferences, avatar }) =>
+      writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar)),
+  });
   bb.rpc.register(assistantsRpc, {
+    templateList: input => result(() => templates.list(input)),
+    templateGet: input => result(() => templates.get(input)),
+    templatePreview: input => result(() => templates.preview(input)),
+    templateCreateProfile: input => result(() => templates.createProfile(input)),
+    templateSavePreview: input => result(() => templates.savePreview(input)),
+    templateCreate: input => result(() => templates.create(input)),
+    templateUpdate: input => result(() => templates.update(input)),
+    templateDelete: input => result(() => templates.delete(input)),
+    onboardingDismiss: input => result(() => templates.dismiss(input)),
+    routineSeedList: input => result(() => routines.listSeeds(input)),
+    routineSeedEdit: input => result(() => routines.editSeed(input)),
+    routineSeedDelete: input => result(() => routines.deleteSeed(input)),
+    routineSeedActivate: input => result(() => routines.activateSeed(input)),
     modelCatalog: input => result(() => models.page(input)),
     interviewStart: input => result(() => architect.start(input)),
     interviewGet: input => result(() => architect.get(input)),
@@ -593,6 +611,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           profileRevision: row.profile_revision,
           templateId: row.template_id,
           onboardingState: row.onboarding_state,
+          ...(row.root_start_nonce ? { rootStartPending: true as const } : {}),
           preferences: preferences.parse(JSON.parse(row.preferences_json)),
           threadId: thread?.id ?? null,
           ...(thread ? { rootProjectId: thread.projectId } : {}),
@@ -676,6 +695,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         if (!db.prepare(`UPDATE assistant_profiles SET root_start_nonce=? WHERE id=?
           AND root_thread_id IS NULL AND root_start_nonce IS NULL`).run(startNonce, id).changes)
           throw new WatchFault('LAUNCH_UNCERTAIN');
+        const offered = profile(id).onboarding_state === 'offered';
+        if (offered) invalidate(['assistants']);
         const pluginMetadata = { kind: 'assistant-root', assistantId: id, startNonce };
         const thread = await bb.sdk.threads.spawn({
           ...(request as NewThreadRequest),
@@ -683,9 +704,11 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           visibility: 'hidden',
           pluginMetadata,
         }).catch((error: unknown) => {
-          if (spawnInputRejected(error))
+          if (spawnInputRejected(error)) {
             db.prepare('UPDATE assistant_profiles SET root_start_nonce=NULL WHERE id=? AND root_thread_id IS NULL AND root_start_nonce=?')
               .run(id, startNonce);
+            if (offered) invalidate(['assistants']);
+          }
           throw error;
         });
         const role = roleOf(thread, pluginMetadata, thread.originPluginId === bb.pluginId);
