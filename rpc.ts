@@ -309,7 +309,7 @@ const workRequest = z.strictObject({
   environment, input: z.array(promptInput).min(1), sendAt: ms.optional(),
 });
 const counts = { open: revision, urgent: revision };
-const workPreferences = z.strictObject({ projectId: entityId.nullable(), hostId: entityId.nullable(), model: model.strict().nullable() });
+const workPreferences = preferences.strict().extend({ model: model.strict().nullable() });
 const wake = { serverNow: ms, nextWakeAt: ms.nullable() };
 const itemId = { itemId: entityId };
 const editBlock = { blockId: entityId, expectedRevision: revision };

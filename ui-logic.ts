@@ -126,6 +126,19 @@ export function assistantRoute(subPath: string) {
   return missing;
 }
 
+export function workPrepareInput(assistantId: string, itemId?: string): RpcInput<'workPrepare'> {
+  return { assistantId, ...(itemId === undefined ? {} : { itemId }) };
+}
+
+export function workStartInput(owner: RpcInput<'workPrepare'>,
+  { requestId, itemRevision }: Pick<RpcData<'workPrepare'>, 'requestId' | 'itemRevision'>,
+  request: RpcInput<'workStart'>['request']): RpcInput<'workStart'> {
+  return {
+    ...workPrepareInput(owner.assistantId, owner.itemId), requestId, request,
+    ...(itemRevision === undefined ? {} : { expectedItemRevision: itemRevision }),
+  };
+}
+
 export type WorkAvailability = 'active' | 'archived' | 'deleted' | 'unavailable';
 
 export function workThreadStatus(thread?: PluginSidebarThread, availability?: WorkAvailability) {

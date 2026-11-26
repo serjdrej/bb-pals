@@ -4,6 +4,8 @@ import {
   assistantAvatar, assistantsRpc, dryReport, dryRunState, rpcFailure, runView,
   watchAlert, watchConfig, watchErrorCode, watchView,
 } from '../rpc.ts';
+import { z } from 'zod';
+import { workPrepareInput, workStartInput } from '../ui-logic.ts';
 import { assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
 
 const save = assistantsRpc.save.input;
@@ -248,6 +250,28 @@ test('work and push reads expose invalidation tags and validate nested values', 
   assert.equal(valid('pushStatus', { ...status, hints: ['unknown'] }), false);
   assert.equal(valid('pushStatus', { ...status, channels: { ...status.channels, mobile: { enabled: true, devices: -1 } } }), false);
   assert.equal(valid('pushTest', { channels: ['sms'] }), false);
+});
+
+test('profile work launch omits item fields from the prepare and start RPC inputs', () => {
+  const prepare = workPrepareInput(assistantId, undefined);
+  const start = workStartInput(prepare, { requestId: uuid, itemRevision: undefined }, composerRequest);
+  assert.deepEqual(prepare, { assistantId });
+  assert.deepEqual(start, { assistantId, requestId: uuid, request: composerRequest });
+  for (const [method, input] of [['workPrepare', prepare], ['workStart', start]]) {
+    assert.deepEqual(z.json().parse(input), input);
+    assert.deepEqual(assistantsRpc[method].input.parse(input), input);
+  }
+});
+
+test('inbox work launch includes the item ID and preserves revision zero in the RPC inputs', () => {
+  const prepare = workPrepareInput(assistantId, item.id);
+  const start = workStartInput(prepare, { requestId: uuid, itemRevision: 0 }, composerRequest);
+  assert.deepEqual(prepare, { assistantId, itemId: item.id });
+  assert.deepEqual(start, { ...prepare, requestId: uuid, expectedItemRevision: 0, request: composerRequest });
+  for (const [method, input] of [['workPrepare', prepare], ['workStart', start]]) {
+    assert.deepEqual(z.json().parse(input), input);
+    assert.deepEqual(assistantsRpc[method].input.parse(input), input);
+  }
 });
 
 test('v4 contracts enforce limits, conditional fields, safe source links and strict composer ownership', t => {

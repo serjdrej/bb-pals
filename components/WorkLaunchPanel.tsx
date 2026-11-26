@@ -4,14 +4,14 @@ import {
   experimental_useRpcQuery, useBbNavigate, useRpc,
   type NewThreadRequest, type PluginRpcResult,
 } from '@get-bb/plugin-sdk/app';
-import { assistantsRpc } from '../rpc.ts';
-import { workThreadStatus } from '../ui-logic.ts';
+import { assistantsRpc, type RpcInput } from '../rpc.ts';
+import { workPrepareInput, workStartInput, workThreadStatus } from '../ui-logic.ts';
 import { ComposerCatalogState, useAssistantComposerDefaults } from './FirstChat.tsx';
 import { PanelIcon } from './PanelUi.tsx';
 
 type Preparation = Extract<PluginRpcResult<typeof assistantsRpc.workPrepare>, { ok: true }>['data'];
 type WorkStatus = Extract<PluginRpcResult<typeof assistantsRpc.workGet>, { ok: true }>['data'];
-type Owner = { assistantId: string; itemId?: string };
+type Owner = RpcInput<'workPrepare'>;
 const checking = 'Проверяем, создан ли тред';
 
 function launchReservation(key: string, requestId?: string | null) {
@@ -92,9 +92,7 @@ function WorkComposer({ owner, initial }: { owner: Owner; initial: Preparation }
     setError('');
     launchReservation(reservationKey, prepared.requestId);
     const attempt = async () => {
-      const result = await rpc.call('workStart', {
-        ...owner, requestId: prepared.requestId, expectedItemRevision: prepared.itemRevision, request,
-      }).catch((cause: unknown) => {
+      const result = await rpc.call('workStart', workStartInput(owner, prepared, request)).catch((cause: unknown) => {
         if (cause instanceof RpcCallError && cause.code === 'invalid_input') {
           return { ok: false, code: 'INVALID_CONFIG', message: 'BB отклонил параметры запуска.' } as const;
         }
@@ -177,7 +175,7 @@ export function WorkLaunchPanel({ assistantId, itemId }: Owner) {
   useEffect(() => {
     let cancelled = false;
     setError('');
-    void latestRpc.current.call('workPrepare', { assistantId, itemId }).then(result => {
+    void latestRpc.current.call('workPrepare', workPrepareInput(assistantId, itemId)).then(result => {
       if (cancelled) return;
       if (result.ok) setInitial(result.data);
       else setError(result.message);
@@ -190,7 +188,7 @@ export function WorkLaunchPanel({ assistantId, itemId }: Owner) {
     <div className="assistants-main-scroll">
       <section className="assistants-records assistants-work" aria-label="Запуск рабочего треда">
         <span className="assistants-work-mark"><PanelIcon name="aperture" size={24} /></span>
-        {initial ? <WorkComposer owner={{ assistantId, itemId }} initial={initial} /> : error ? <div className="assistants-query-error">
+        {initial ? <WorkComposer owner={workPrepareInput(assistantId, itemId)} initial={initial} /> : error ? <div className="assistants-query-error">
           <p className="assistants-error" role="alert">{error}</p>
           <button type="button" className="assistants-button" onClick={() => setAttempt(value => value + 1)}>Повторить</button>
         </div> : <p role="status">Подготовка рабочего треда…</p>}

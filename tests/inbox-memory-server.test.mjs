@@ -14,6 +14,25 @@ const note = { key: 'lang', title: 'Язык', body: 'Русский' };
 const github = { kind: 'github', repo: 'get-bb/bb', url: 'https://github.com/get-bb/bb/pull/42#discussion_r12' };
 const manual = { ...owner, ...note, pinned: false, active: true };
 
+test('workPrepare for a profile returns stored preferences and omits item fields', async t => {
+  const h = harness(t);
+  const model = { providerId: 'codex', model: 'test-model', reasoningLevel: 'low' };
+  for (const preferences of [
+    profileInput.preferences,
+    { ...profileInput.preferences, model },
+    { projectId: 'proj_' + 'p'.repeat(128), hostId: 'host_' + 'h'.repeat(128), model },
+  ]) {
+    await h.call('save', { ...profileInput, preferences });
+    const result = await h.call('workPrepare', owner);
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.deepEqual(result.data.preferences, preferences);
+    assert.equal(result.data.title, profileInput.name);
+    assert.ok(result.data.initialPrompt.includes(profileInput.name));
+    assert.equal('itemRevision' in result.data, false);
+    assert.equal('existingThreadId' in result.data, false);
+  }
+});
+
 async function setup(t) {
   const root = makeThread('thr_assistant');
   const rows = [root], metadata = new Map([[root.id, owner]]);
