@@ -3,10 +3,12 @@ import type { ThreadRole, ThreadRoleInput } from './thread-roles.ts';
 
 export const rootToolNames = ['bb_assistants_inbox_upsert', 'bb_assistants_propose_thread', 'bb_assistants_memory_suggest'] as const;
 export const workToolNames = ['bb_assistants_work_report'] as const;
+export const architectToolNames = ['bb_assistants_catalog_summary', 'bb_assistants_blueprint_set'] as const;
 export const toolNames = rootToolNames;
 
 type Work = { requestId: string; assistantId: string };
-export type Grant = { role: 'root'; assistantId: string } | ({ role: 'work' } & Work) | { role: 'none' };
+export type Grant = { role: 'root'; assistantId: string } | ({ role: 'work' } & Work) |
+  Extract<ThreadRole, { role: 'architect' }> | { role: 'none' };
 type Thread = ThreadRoleInput['thread'];
 type Metadata = ThreadRoleInput['pluginMetadata'];
 
@@ -16,8 +18,10 @@ export function workRoles(db: Database, pluginId: string, warn: (message: string
   const submitting = db.prepare(`SELECT request_id AS requestId, assistant_id AS assistantId FROM assistant_work_launches
     WHERE request_id=? AND state='submitting' AND thread_id IS NULL AND kind=? AND assistant_id=? AND inbox_item_id IS ?`);
   const rootOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
+  const interview = db.prepare('SELECT 1 FROM assistant_interviews WHERE thread_id=?');
 
   function confirmedWork(thread: Thread, metadata: Metadata, originPluginId: string | null): Work | null {
+    if (metadata?.kind === 'assistant-architect' || interview.get(thread.id)) return null;
     if (thread.parentThreadId || thread.sourceThreadId || thread.deletedAt != null) return null;
     const row = linked.get(thread.id) as (Work & { observeState: string }) | undefined;
     if (row) return row.observeState === 'gone' ? null : { requestId: row.requestId, assistantId: row.assistantId };
@@ -29,6 +33,7 @@ export function workRoles(db: Database, pluginId: string, warn: (message: string
   }
 
   function grantFor(role: ThreadRole, thread: Thread, metadata: Metadata, originPluginId: string | null): Grant {
+    if (role.role === 'architect') return linked.get(thread.id) || rootOwner.get(thread.id) ? { role: 'none' } : role;
     const root = role.role === 'root' || role.role === 'pending';
     const work = confirmedWork(thread, metadata, originPluginId);
     // roleOf gives known work precedence, so also check the persisted root binding for conflicts.

@@ -21,12 +21,13 @@ const avatarAppearance = {
   color: z.string().max(32).regex(/^(?:[a-z][a-z0-9_-]*|#[a-fA-F0-9]{6})$/),
 };
 
-export const assistantAvatar = z.discriminatedUnion('kind', [
+const avatarVariants = [
   z.object({ ...avatarAppearance, kind: z.literal('preset'), presetId: avatarId }),
   z.object({ ...avatarAppearance, kind: z.literal('icon'), icon: avatarId }),
   z.object({ ...avatarAppearance, kind: z.literal('emoji'), emoji: z.string().trim().min(1).max(32) }),
   z.object({ ...avatarAppearance, kind: z.literal('initials') }),
-]);
+] as const;
+export const assistantAvatar = z.discriminatedUnion('kind', avatarVariants);
 export type AssistantAvatar = z.infer<typeof assistantAvatar>;
 
 const profileInput = z.object({
@@ -72,7 +73,7 @@ export type WatchErrorCode = z.infer<typeof watchErrorCode>;
 
 const message = z.string().max(300);
 const failure = { code: watchErrorCode, message };
-export const rpcFailure = z.strictObject({ ok: z.literal(false), ...failure, retryable: z.boolean() });
+export const rpcFailure = z.strictObject({ ok: z.literal(false), ...failure, retryable: z.boolean(), currentRevision: z.int().nonnegative().optional() });
 export type RpcFailure = z.infer<typeof rpcFailure>;
 export type Result<T> = { ok: true; data: T } | RpcFailure;
 
@@ -246,10 +247,12 @@ const inboxItem = z.strictObject({
   .refine(item => (item.kind === 'work_result') === (item.source === 'work'))
   .refine(item => item.kind !== 'work_result' || item.workThreadId !== null);
 export type InboxItem = z.infer<typeof inboxItem>;
-const memoryFields = {
-  ...owner, key: z.string().trim().min(1).max(64), title: z.string().trim().min(1).max(80),
+const memoryContent = {
+  key: z.string().trim().min(1).max(64), title: z.string().trim().min(1).max(80),
   body: z.string().min(1).max(1000), pinned: z.boolean(), active: z.boolean(),
 };
+const memoryFields = { ...owner, ...memoryContent };
+export const maxMemoryBlocks = 32;
 const memoryBlock = z.strictObject({
   ...memoryFields, id: entityId, source: z.enum(['user', 'assistant']), createdAt: ms, updatedAt: ms, revision,
 });
@@ -365,6 +368,7 @@ const timezone = z.string().min(1).max(64).refine(value => {
   if (/^[+-]/.test(value)) return false;
   try { new Intl.DateTimeFormat('en', { timeZone: value }); return true; } catch { return false; }
 });
+const pushFields = { mode: pushMode, quietHours: quietHours.refine(q => q.start !== q.end).nullable(), timezone, dailyLimit };
 const catalogOption = z.object({ id: z.string(), name: z.string() });
 
 const cron = z.string().trim().min(1).max(100).refine(value => {
@@ -443,7 +447,60 @@ const routineDryState = z.discriminatedUnion('state', [
     alerts: z.array(watchAlert.safeExtend({ importance: z.enum(['normal', 'urgent']) })),
   }) }),
 ]);
+
+const interviewKey = { interviewId: uuid };
+const interviewCas = { ...interviewKey, expectedRevision: revision };
+const interviewState = z.enum(['starting', 'open', 'archived', 'uncertain', 'failed']);
+const interviewView = z.strictObject({ ...interviewKey, threadId: entityId.optional(), state: interviewState, revision });
+const blueprintBase = { version: z.literal(1), rationale: z.string().trim().min(1).max(800) };
+const newProfile = profileInput.omit({ id: true }).strict().extend({
+  preferences: workPreferences,
+  avatar: z.discriminatedUnion('kind', [avatarVariants[0].strict(), avatarVariants[1].strict(),
+    avatarVariants[2].strict(), avatarVariants[3].strict()]).nullable(),
+});
+const oneOffFields = { outcome: z.literal('one_off'), initialPrompt: z.string().trim().min(1).max(32768), preferences: workPreferences };
+const toBb = { destination: z.literal('bb') };
+const toWork = { destination: z.literal('work'), ...owner };
+export const blueprintSchema = z.discriminatedUnion('outcome', [
+  z.strictObject({ ...blueprintBase, outcome: z.literal('new_assistant'), profile: newProfile,
+    memory: z.array(z.strictObject(memoryContent)).max(maxMemoryBlocks).refine(blocks => unique(blocks.map(b => b.key)), 'Duplicate memory key'),
+    push: z.strictObject(pushFields), routines: z.array(routineSpec).max(8) }),
+  z.strictObject({ ...blueprintBase, outcome: z.literal('add_routine'), ...owner, routine: routineSpec }),
+  z.discriminatedUnion('destination', [
+    z.strictObject({ ...blueprintBase, ...oneOffFields, ...toBb }),
+    z.strictObject({ ...blueprintBase, ...oneOffFields, ...toWork }),
+  ]),
+]);
+export type Blueprint = z.infer<typeof blueprintSchema>;
+export const blueprintSet = z.strictObject({ expectedRevision: revision, blueprint: blueprintSchema });
+const appliedRoutine = z.strictObject({ routineId, name: routineName, kind: z.enum(['watcher', 'ritual']),
+  status: routineView.shape.state, message: message.optional() });
+export const blueprintApplyResult = z.discriminatedUnion('outcome', [
+  z.strictObject({ outcome: z.literal('new_assistant'), ...owner, routines: z.array(appliedRoutine).max(8) }),
+  z.strictObject({ outcome: z.literal('add_routine'), ...owner, routine: appliedRoutine }),
+  z.discriminatedUnion('destination', [
+    z.strictObject({ ...oneOffFields, ...toBb }),
+    z.strictObject({ ...oneOffFields, ...toWork }),
+  ]),
+]);
+export type BlueprintApplyResult = z.infer<typeof blueprintApplyResult>;
+const blueprintView = z.strictObject({ ...interviewKey, revision, blueprint: blueprintSchema.nullable(), applied: z.boolean(),
+  applyResult: blueprintApplyResult.nullable(), memoryBudget: z.strictObject({ includedKeys: z.array(memoryContent.key),
+    usedPromptChars: revision, omittedActiveCount: revision }).nullable() });
+const interviewTags = ({ interviewId }: { interviewId: string }) => ['interviews', 'interview:' + interviewId];
+const blueprintTags = ({ interviewId }: { interviewId: string }) => ['blueprint', interviewId];
+export const architectCatalogInput = z.strictObject({ after: profileId.optional(),
+  target: z.strictObject({ projectId, repo: githubRepo, number: positiveInt.optional() }).optional() });
+
 export const assistantsRpc = defineRpcContract({
+  interviewStart: { input: z.strictObject({ requestId: uuid, request: workRequest.refine(request =>
+    request.input.some(item => item.type === 'text' && item.text.trim().length > 0)) }), output: resultSchema(interviewView) },
+  interviewGet: { input: z.strictObject(interviewKey), tags: interviewTags, output: resultSchema(interviewView) },
+  interviewActive: { input: z.strictObject({}), tags: () => ['interviews'], output: resultSchema(interviewView.nullable()) },
+  interviewArchive: { input: z.strictObject(interviewCas), output: resultSchema(interviewView) },
+  blueprintGet: { input: z.strictObject(interviewKey), tags: blueprintTags, output: resultSchema(blueprintView) },
+  blueprintEdit: { input: blueprintSet.extend(interviewKey), output: resultSchema(blueprintView) },
+  blueprintApply: { input: z.strictObject({ ...interviewCas, requestId: uuid }), output: resultSchema(blueprintApplyResult) },
   attentionSummary: { tags: () => ['attention'], input: z.strictObject({}), output: resultSchema(attentionSummary) },
   routineList: { tags: routineTags, input: z.strictObject(owner), output: resultSchema(z.array(routineView)) },
   routineGet: { tags: routineTags, input: z.strictObject(routineKey), output: routineResult },
@@ -535,8 +592,7 @@ export const assistantsRpc = defineRpcContract({
     })),
   },
   pushSettingsSave: {
-    input: z.strictObject({ ...owner, expectedRevision: revision, mode: pushMode,
-      quietHours: quietHours.refine(q => q.start !== q.end).nullable(), timezone, dailyLimit }),
+    input: z.strictObject({ ...owner, expectedRevision: revision, ...pushFields }),
     output: resultSchema(z.strictObject({ revision })),
   },
   pushStatus: {

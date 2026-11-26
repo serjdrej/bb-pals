@@ -196,7 +196,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       const result = await handlers[method](contract[method].input.parse(input));
       return contract[method].output.parse(result);
     },
-    configure: context => configure({ origin: { pluginId: context.thread.originPluginId }, ...context }),
+    configure: context => configure({ origin: { pluginId: context.thread.originPluginId },
+      project: { id: context.thread.projectId }, ...context }),
     importThread(id) { importedId = id; onSettingsChange(); },
   };
 }

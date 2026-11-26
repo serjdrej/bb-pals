@@ -1,0 +1,434 @@
+import { randomUUID } from 'node:crypto';
+import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import { readRoutine, type Database, type Invalidate, type StoredProfile, type Transaction } from './assistant-storage.ts';
+import { failure, WatchFault } from './automations-adapter.ts';
+import { previewMemory, type memoryService } from './memory-service.ts';
+import type { pushService } from './push-service.ts';
+import { blueprintApplyResult, blueprintSchema, type Blueprint, type BlueprintApplyResult, type RpcData, type RpcInput } from './rpc.ts';
+import type { routineService } from './routine-service.ts';
+import { matchesArchitectThread, type InterviewClaim, type ThreadRole, type ThreadRoleInput } from './thread-roles.ts';
+import { payloadHash, spawnInputRejected } from './work-launch-service.ts';
+
+type Interview = InterviewClaim & { request_hash: string; revision: number };
+type DraftRow = { blueprint_json: string; revision: number; apply_request_id: string | null;
+  apply_hash: string | null; apply_result_json: string | null };
+type Thread = Pick<Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>,
+  'id' | 'projectId' | 'originPluginId' | 'visibility' | 'parentThreadId' | 'sourceThreadId' | 'lifecycleOwnerThreadId' | 'deletedAt' | 'archivedAt'>;
+type Metadata = ThreadRoleInput['pluginMetadata'];
+type ArchitectRole = Extract<ThreadRole, { role: 'architect' }>;
+type NewAssistant = Extract<Blueprint, { outcome: 'new_assistant' }>;
+type ApplyInput = RpcInput<'blueprintApply'>;
+type AppliedRoutine = Extract<BlueprintApplyResult, { outcome: 'new_assistant' }>['routines'][number];
+
+export function architectService(bb: BbPluginApi, db: Database, tx: Transaction, invalidate: Invalidate, deps: {
+  hasRoleConflict: (threadId: string) => boolean;
+  saveProfile: (id: string, input: NewAssistant['profile']) => void;
+  activeAssistant: (id: string) => Promise<StoredProfile>;
+  profile: (id: string) => StoredProfile;
+  memory: ReturnType<typeof memoryService>;
+  push: ReturnType<typeof pushService>;
+  routines: ReturnType<typeof routineService>;
+}) {
+  const byId = db.prepare('SELECT * FROM assistant_interviews WHERE interview_id=?');
+  const byThread = db.prepare('SELECT * FROM assistant_interviews WHERE thread_id=?');
+  const byRequest = db.prepare('SELECT * FROM assistant_interviews WHERE request_id=?');
+  const byLatest = db.prepare("SELECT * FROM assistant_interviews WHERE state<>'archived' ORDER BY created_at DESC,rowid DESC LIMIT 1");
+  const draft = db.prepare('SELECT * FROM assistant_blueprints WHERE interview_id=?');
+  const byApplyRequest = db.prepare('SELECT interview_id,apply_hash FROM assistant_blueprints WHERE apply_request_id=?');
+  const launching = new Set<string>();
+  const archiving = new Map<string, Promise<RpcData<'interviewArchive'>>>();
+  const applying = new Map<string, { requestId: string; hash: string; promise: Promise<BlueprintApplyResult> }>();
+  // Configure lacks archive, deletion and lifecycle-owner fields. Use BB
+  // snapshots and events for bound interviews, with live checks on tool calls.
+  const eligible = new Map<string, boolean>();
+  let disposed = false;
+  bb.onDispose(() => { disposed = true; });
+
+  const load = (id: string) => byId.get(id) as Interview | undefined;
+  function interview(id: string) {
+    const row = load(id);
+    if (!row) throw new WatchFault('NOT_FOUND');
+    return row;
+  }
+  const view = (row: Interview): RpcData<'interviewGet'> => ({
+    interviewId: row.interview_id, state: row.state, revision: row.revision,
+    ...(row.thread_id ? { threadId: row.thread_id } : {}),
+  });
+  const notify = (id: string) => invalidate(['interviews', 'interview:' + id, 'blueprint', id]);
+  const conflict = (revision: number) => new WatchFault('CONFLICT', undefined, revision);
+  function remember(thread: Thread, row: Interview) {
+    eligible.set(thread.id, thread.projectId === row.project_id && thread.originPluginId === bb.pluginId &&
+      thread.parentThreadId == null && thread.sourceThreadId == null && thread.lifecycleOwnerThreadId == null &&
+      thread.deletedAt == null && thread.archivedAt == null);
+  }
+  for (const event of ['thread.archived', 'thread.unarchived', 'thread.deleted', 'experimental_thread.parentChanged'] as const) {
+    bb.events.on(event, ({ thread }) => {
+      const row = byThread.get(thread.id) as Interview | undefined;
+      if (row?.state === 'open') remember(thread, row);
+    });
+  }
+  const open = db.prepare("SELECT * FROM assistant_interviews WHERE state='open'").all() as Interview[];
+  for (let i = 0; i < open.length; i += 200) {
+    const batch = open.slice(i, i + 200);
+    void bb.sdk.threads.list({ threadIds: batch.map(row => row.thread_id!), includeHidden: true, archived: false, limit: 200 })
+      .then(threads => {
+        if (disposed) return;
+        const matches = new Map(threads.map(thread => [thread.id, thread]));
+        for (const row of batch) {
+          const thread = matches.get(row.thread_id!);
+          if (thread && !eligible.has(thread.id)) remember(thread, row);
+        }
+      }).catch(() => bb.log.warn('Не удалось сверить открытые интервью при запуске.'));
+  }
+
+  function claimFor(threadId: string, metadata: Metadata) {
+    const bound = byThread.get(threadId) as Interview | undefined;
+    return bound ?? (metadata?.kind === 'assistant-architect' && typeof metadata.interviewId === 'string'
+      ? load(metadata.interviewId) : undefined);
+  }
+  function bind(row: Interview, threadId: string, archived: boolean) {
+    const current = interview(row.interview_id);
+    if (current.thread_id === threadId) return current;
+    if (current.thread_id || current.nonce !== row.nonce || !['starting', 'uncertain'].includes(current.state) ||
+      deps.hasRoleConflict(threadId) || byThread.get(threadId)) throw new WatchFault('TARGET_CHANGED');
+    db.prepare('UPDATE assistant_interviews SET thread_id=?,state=?,updated_at=? WHERE interview_id=?')
+      .run(threadId, archived ? 'archived' : 'open', Date.now(), row.interview_id);
+    return interview(row.interview_id);
+  }
+  function configure(role: ArchitectRole, threadId: string) {
+    if (!role.pending) return eligible.get(threadId) === true;
+    if (!launching.has(role.interviewId)) return false;
+    tx(() => bind(interview(role.interviewId), threadId, false));
+    eligible.set(threadId, true);
+    notify(role.interviewId);
+    return true;
+  }
+
+  function matches(thread: Thread, metadata: Metadata, row: Interview) {
+    return !deps.hasRoleConflict(thread.id) &&
+      matchesArchitectThread(thread, metadata, thread.originPluginId === bb.pluginId, row);
+  }
+  async function threadInfo(threadId: string, signal?: AbortSignal) {
+    let thread: Thread;
+    try { thread = await bb.sdk.threads.get({ threadId, signal }); }
+    catch (error) {
+      if ((error as { status?: number })?.status === 404) return null;
+      throw new WatchFault('UNAVAILABLE', 'Не удалось проверить тред интервью.');
+    }
+    if (thread.id !== threadId) throw new WatchFault('TARGET_CHANGED');
+    const namespace = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: [threadId], signal }).catch(() => {
+      throw new WatchFault('UNAVAILABLE', 'Не удалось проверить метаданные треда интервью.');
+    });
+    return { thread, metadata: namespace.threads.find(entry => entry.threadId === threadId)?.metadata ?? null };
+  }
+  async function reconcile(row: Interview) {
+    if (row.thread_id || launching.has(row.interview_id) || !['starting', 'uncertain'].includes(row.state)) return row;
+    const candidates = new Map<string, Thread>();
+    try {
+      for (const archived of [false, true]) {
+        for (let offset = 0; ; offset += 200) {
+          const page = await bb.sdk.threads.list({ projectId: row.project_id, includeHidden: true, originPluginId: bb.pluginId,
+            archived, limit: 200, offset });
+          if (!page.length) break;
+          const { threads } = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map(thread => thread.id) });
+          const metadata = new Map(threads.map(entry => [entry.threadId, entry.metadata]));
+          for (const thread of page)
+            if (matches(thread, metadata.get(thread.id) ?? null, row) && thread.visibility === 'hidden')
+              candidates.set(thread.id, thread);
+          if (page.length < 200) break;
+        }
+      }
+    } catch {
+      throw new WatchFault('UNAVAILABLE', 'Не удалось сверить запуск интервью с BB.');
+    }
+    if (candidates.size === 1) {
+      const thread = [...candidates.values()][0];
+      const linked = tx(() => bind(row, thread.id, thread.archivedAt != null));
+      if (!eligible.has(thread.id)) remember(thread, linked);
+      notify(row.interview_id);
+      return linked;
+    }
+    const changed = db.prepare("UPDATE assistant_interviews SET state='uncertain',updated_at=? WHERE interview_id=? AND state='starting'")
+      .run(Date.now(), row.interview_id);
+    if (changed.changes) notify(row.interview_id);
+    return interview(row.interview_id);
+  }
+
+  async function start({ requestId, request }: RpcInput<'interviewStart'>) {
+    const hash = payloadHash(request);
+    const reservation = tx(() => {
+      const previous = byRequest.get(requestId) as Interview | undefined;
+      if (previous && previous.request_hash !== hash) throw conflict(previous.revision);
+      if (previous && previous.state !== 'failed') return { row: previous, spawn: false };
+      const id = previous?.interview_id ?? randomUUID(), nonce = randomUUID(), now = Date.now();
+      db.prepare("INSERT INTO assistant_interviews (interview_id,request_id,request_hash,project_id,nonce,state,created_at,updated_at) " +
+        "VALUES (?,?,?,?,?,'starting',?,?) ON CONFLICT(request_id) DO UPDATE SET nonce=excluded.nonce,state='starting',updated_at=excluded.updated_at")
+        .run(id, requestId, hash, request.projectId, nonce, now, now);
+      return { row: interview(id), spawn: true };
+    });
+    const { row } = reservation;
+    if (!reservation.spawn) return view(await reconcile(row));
+    launching.add(row.interview_id);
+    notify(row.interview_id);
+    const metadata = { kind: 'assistant-architect', interviewId: row.interview_id, nonce: row.nonce };
+    let spawned: Thread;
+    try {
+      spawned = await bb.sdk.threads.spawn({ ...request, title: 'Интервью о помощнике', visibility: 'hidden', pluginMetadata: metadata });
+    } catch (error) {
+      launching.delete(row.interview_id);
+      if (spawnInputRejected(error)) {
+        db.prepare("UPDATE assistant_interviews SET state='failed',updated_at=? WHERE interview_id=? AND state='starting' AND nonce=?")
+          .run(Date.now(), row.interview_id, row.nonce);
+        notify(row.interview_id);
+        return view(interview(row.interview_id));
+      }
+      return view(await reconcile(interview(row.interview_id)));
+    }
+    launching.delete(row.interview_id);
+    if (!matches(spawned, metadata, row) || spawned.visibility !== 'hidden') {
+      if (claimFor(spawned.id, null)) eligible.set(spawned.id, false);
+      return view(await reconcile(interview(row.interview_id)));
+    }
+    const linked = tx(() => bind(row, spawned.id, spawned.archivedAt != null));
+    if (!eligible.has(spawned.id) || spawned.archivedAt != null) remember(spawned, linked);
+    notify(row.interview_id);
+    return view(linked);
+  }
+
+  async function get({ interviewId }: RpcInput<'interviewGet'>) {
+    const row = await reconcile(interview(interviewId));
+    if (row.state === 'open' && row.thread_id && !eligible.has(row.thread_id)) {
+      const info = await threadInfo(row.thread_id);
+      if (info && matches(info.thread, info.metadata, row) && !eligible.has(row.thread_id)) remember(info.thread, row);
+    }
+    return view(row);
+  }
+
+  async function archiveThread(row: Interview): Promise<RpcData<'interviewArchive'>> {
+    const threadId = row.thread_id;
+    if (!threadId) return view(row);
+    const info = await threadInfo(threadId);
+    if (!info || info.thread.deletedAt != null) return view(row);
+    if (!matches(info.thread, info.metadata, row)) throw new WatchFault('TARGET_CHANGED');
+    if (info.thread.archivedAt != null) return view(row);
+
+    const preview = await bb.sdk.threads.experimental_listCascade({ action: 'archive', threadIds: [threadId] }).catch(() => {
+      throw new WatchFault('UNAVAILABLE', 'Не удалось проверить каскад архивации.');
+    });
+    const cascade = preview.threads.find(entry => entry.threadId === threadId);
+    // The cascade API describes visible threads. Check descendants separately
+    // when it omits the hidden interview root.
+    const dependents = cascade ? cascade.cascadeThreadIds.filter(id => id !== threadId) :
+      await bb.sdk.threads.experimental_listDescendants({ threadIds: [threadId], includeHidden: true })
+        .then(reply => reply.threads.find(entry => entry.threadId === threadId)?.descendantIds)
+        .catch(() => undefined);
+    if (!dependents) throw new WatchFault('UNAVAILABLE', 'Не удалось проверить зависимые треды интервью.');
+    if (dependents.length)
+      throw new WatchFault('CONFLICT', 'У интервью есть зависимые треды. Сначала разберите их.', row.revision);
+    // BB can omit hidden rows from the preview. Use its single-thread archive.
+    const current = await threadInfo(threadId);
+    if (!current || current.thread.deletedAt != null) return view(row);
+    if (!matches(current.thread, current.metadata, row)) throw new WatchFault('TARGET_CHANGED');
+    if (current.thread.archivedAt != null) return view(row);
+    try {
+      const reply = await bb.sdk.threads.archive({ threadId });
+      if (reply.archivedThreadIds.length === 1 && reply.archivedThreadIds[0] === threadId) return view(row);
+    } catch { /* A committed archive may have lost its response. */ }
+    const actual = await threadInfo(threadId);
+    if (actual && matches(actual.thread, actual.metadata, row) && actual.thread.archivedAt != null) return view(row);
+    throw new WatchFault('UNAVAILABLE', 'Не удалось подтвердить архивацию треда интервью.');
+  }
+
+  async function archive({ interviewId, expectedRevision }: RpcInput<'interviewArchive'>) {
+    await reconcile(interview(interviewId));
+    const row = tx(() => {
+      const current = interview(interviewId);
+      if (current.state === 'archived' && (current.revision === expectedRevision || current.revision === expectedRevision + 1))
+        return current;
+      if (current.revision !== expectedRevision) throw conflict(current.revision);
+      if (['starting', 'uncertain'].includes(current.state))
+        throw new WatchFault(launching.has(interviewId) ? 'BUSY' : 'LAUNCH_UNCERTAIN');
+      db.prepare("UPDATE assistant_interviews SET state='archived',revision=revision+1,updated_at=? WHERE interview_id=?")
+        .run(Date.now(), interviewId);
+      return interview(interviewId);
+    });
+    if (row.thread_id) eligible.delete(row.thread_id);
+    notify(interviewId);
+    let pending = archiving.get(interviewId);
+    if (!pending) {
+      pending = archiveThread(row).finally(() => archiving.delete(interviewId));
+      archiving.set(interviewId, pending);
+    }
+    return pending;
+  }
+
+  function blueprintView(id: string): RpcData<'blueprintGet'> {
+    interview(id);
+    const row = draft.get(id) as DraftRow | undefined;
+    const blueprint = row ? blueprintSchema.parse(JSON.parse(row.blueprint_json)) : null;
+    return { interviewId: id, revision: row?.revision ?? 0, blueprint,
+      applied: row?.apply_request_id != null,
+      applyResult: row?.apply_result_json ? blueprintApplyResult.parse(JSON.parse(row.apply_result_json)) : null,
+      memoryBudget: blueprint?.outcome === 'new_assistant' ? previewMemory(blueprint) : null };
+  }
+
+  function edit(input: RpcInput<'blueprintEdit'>, authorize?: () => string) {
+    const { interviewId, expectedRevision, blueprint } = input;
+    const saved = tx(() => {
+      if (authorize && authorize() !== interviewId) throw new WatchFault('FORBIDDEN');
+      const row = interview(interviewId);
+      const previous = draft.get(interviewId) as DraftRow | undefined;
+      const revision = previous?.revision ?? 0;
+      if (previous?.apply_request_id || expectedRevision !== revision) throw conflict(revision);
+      if (row.state !== 'open') throw new WatchFault('FORBIDDEN');
+      db.prepare('INSERT INTO assistant_blueprints (interview_id,blueprint_json,revision) VALUES (?,?,?) ' +
+        'ON CONFLICT(interview_id) DO UPDATE SET blueprint_json=excluded.blueprint_json,revision=excluded.revision')
+        .run(interviewId, JSON.stringify(blueprint), revision + 1);
+      return blueprintView(interviewId);
+    });
+    notify(interviewId);
+    return saved;
+  }
+
+  async function checkPlacement(blueprint: Blueprint) {
+    const selected = blueprint.outcome === 'new_assistant' ? blueprint.profile.preferences
+      : blueprint.outcome === 'one_off' ? blueprint.preferences : null;
+    const specs = blueprint.outcome === 'new_assistant' ? blueprint.routines : blueprint.outcome === 'add_routine' ? [blueprint.routine] : [];
+    const projectIds = new Set(specs.map(spec => spec.projectId));
+    if (selected?.projectId) projectIds.add(selected.projectId);
+    if (projectIds.size) {
+      const projects = await bb.sdk.projects.list({ includePersonal: true }).catch(() => { throw new WatchFault('UNAVAILABLE'); });
+      if ([...projectIds].some(id => !projects.some(project => project.id === id)))
+        throw new WatchFault('NOT_FOUND', 'Выбранный проект недоступен.');
+    }
+    if (!selected) return;
+    const { projectId, hostId, model } = selected;
+    if (hostId) {
+      const hosts = await bb.sdk.hosts.list().catch(() => { throw new WatchFault('UNAVAILABLE'); });
+      const host = hosts.find(host => host.id === hostId);
+      if (!host) throw new WatchFault('NOT_FOUND', 'Выбранная машина недоступна.');
+      if (host.status !== 'connected' || host.lifecycle.phase !== 'active')
+        throw new WatchFault('UNAVAILABLE', 'Выбранная машина сейчас недоступна.');
+    }
+    if (!model) return;
+    const options = { projectId: projectId ?? undefined, providerId: model.providerId };
+    const catalog = await bb.sdk.providers.models(hostId ? { ...options, hostId } : options).catch(() => {
+      throw new WatchFault('UNAVAILABLE', 'Не удалось проверить доступные модели.');
+    });
+    if (catalog.modelLoadError) throw new WatchFault('UNAVAILABLE', 'Не удалось проверить доступные модели.');
+    if (!catalog.models.some(option => option.model === model.model || option.id === model.model))
+      throw new WatchFault('NOT_FOUND', 'Выбранная модель недоступна.');
+  }
+
+  function assertApply(input: ApplyInput, hash: string) {
+    const { interviewId, requestId, expectedRevision } = input;
+    const prior = byApplyRequest.get(requestId) as { interview_id: string; apply_hash: string } | undefined;
+    const row = interview(interviewId);
+    const current = draft.get(interviewId) as DraftRow | undefined;
+    const revision = current?.revision ?? 0;
+    if (prior && (prior.interview_id !== interviewId || prior.apply_hash !== hash)) throw conflict(revision);
+    if (prior && current?.apply_result_json)
+      return { applied: blueprintApplyResult.parse(JSON.parse(current.apply_result_json)) } as const;
+    if (current?.apply_request_id || revision !== expectedRevision) throw conflict(revision);
+    if (row.state !== 'open') throw new WatchFault('FORBIDDEN');
+    if (!current) throw new WatchFault('NOT_FOUND', 'Черновик ещё не сохранён.');
+    return { blueprint: blueprintSchema.parse(JSON.parse(current.blueprint_json)) } as const;
+  }
+
+  async function applyOnce(input: ApplyInput, hash: string) {
+    const initial = assertApply(input, hash);
+    let applied: BlueprintApplyResult;
+    if (initial.applied) {
+      applied = initial.applied;
+    } else {
+      const { blueprint } = initial;
+      const owner = blueprint.outcome === 'add_routine' || (blueprint.outcome === 'one_off' && blueprint.destination === 'work')
+        ? blueprint.assistantId : null;
+      const [active] = await Promise.all([owner ? deps.activeAssistant(owner) : null, checkPlacement(blueprint)]);
+      applied = tx(() => {
+        const current = assertApply(input, hash);
+        if (current.applied) return current.applied;
+        if (active) {
+          const profile = deps.profile(active.id);
+          if (profile.root_thread_id !== active.root_thread_id || profile.root_start_nonce !== active.root_start_nonce)
+            throw new WatchFault('TARGET_CHANGED');
+        }
+        function reserve(assistantId: string, spec: RpcInput<'routineCreate'>['spec']): AppliedRoutine {
+          const routine = deps.routines.reserveCreateInTransaction({ assistantId, requestId: randomUUID(), spec });
+          return { routineId: routine.id, name: spec.name, kind: spec.kind, status: routine.state };
+        }
+        let result: BlueprintApplyResult;
+        if (blueprint.outcome === 'new_assistant') {
+          const assistantId = 'asst_' + randomUUID();
+          deps.saveProfile(assistantId, blueprint.profile);
+          deps.memory.seedInTransaction(assistantId, blueprint.memory);
+          deps.push.saveInTransaction({ assistantId, expectedRevision: 0, ...blueprint.push });
+          result = { outcome: blueprint.outcome, assistantId, routines: blueprint.routines.map(spec => reserve(assistantId, spec)) };
+        } else if (blueprint.outcome === 'add_routine') {
+          const { assistantId, routine } = blueprint;
+          result = { outcome: blueprint.outcome, assistantId, routine: reserve(assistantId, routine) };
+        } else {
+          const { version: _version, rationale: _rationale, ...transition } = blueprint;
+          result = transition;
+        }
+        db.prepare('UPDATE assistant_blueprints SET apply_request_id=?,apply_hash=?,apply_result_json=?,applied_at=? WHERE interview_id=?')
+          .run(input.requestId, hash, JSON.stringify(result), Date.now(), input.interviewId);
+        return result;
+      });
+      notify(input.interviewId);
+      invalidate(['assistants', 'attention']);
+      if (applied.outcome !== 'one_off') {
+        invalidate(['routines', applied.assistantId]);
+        if (applied.outcome === 'new_assistant') {
+          invalidate(['memory', applied.assistantId]);
+          invalidate(['push', applied.assistantId]);
+        }
+      }
+    }
+    if (applied.outcome === 'one_off') return applied;
+
+    const { assistantId } = applied;
+    async function finish(routine: AppliedRoutine): Promise<AppliedRoutine> {
+      if (routine.status !== 'pending') return routine;
+      const { routineId, name, kind } = routine;
+      try {
+        const row = await deps.routines.materializeReserved({ assistantId, routineId });
+        return { routineId, name, kind, status: row?.state ?? 'deleted',
+          ...(row?.health ? { message: new WatchFault(row.health).message } : {}) };
+      } catch (error) {
+        return { routineId, name, kind, status: readRoutine(db, routineId)?.state ?? 'deleted', message: failure(error).message };
+      }
+    }
+    const routines = applied.outcome === 'new_assistant' ? applied.routines : [applied.routine];
+    if (!routines.some(routine => routine.status === 'pending')) return applied;
+    // Persist reported outcomes. Pending intents survive process exit and
+    // materialization reuses the saved operation when the same request replays.
+    const settled = await Promise.all(routines.map(finish));
+    const result = applied.outcome === 'new_assistant' ? { ...applied, routines: settled } : { ...applied, routine: settled[0] };
+    db.prepare('UPDATE assistant_blueprints SET apply_result_json=? WHERE interview_id=? AND apply_request_id=?')
+      .run(JSON.stringify(result), input.interviewId, input.requestId);
+    notify(input.interviewId);
+    return result;
+  }
+
+  function apply(input: ApplyInput) {
+    const hash = payloadHash({ interviewId: input.interviewId, expectedRevision: input.expectedRevision });
+    const pending = applying.get(input.interviewId);
+    if (pending) {
+      if (pending.requestId !== input.requestId || pending.hash !== hash) throw conflict(blueprintView(input.interviewId).revision);
+      return pending.promise;
+    }
+    const promise = applyOnce(input, hash).finally(() => applying.delete(input.interviewId));
+    applying.set(input.interviewId, { requestId: input.requestId, hash, promise });
+    return promise;
+  }
+
+  return {
+    claimFor, configure, threadInfo, start, get, archive, edit, apply, blueprintView,
+    revoked: (threadId: string) => eligible.get(threadId) === false,
+    active() {
+      const row = byLatest.get() as Interview | undefined;
+      return row ? get({ interviewId: row.interview_id }) : null;
+    },
+  };
+}

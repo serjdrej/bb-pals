@@ -144,6 +144,14 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
     }).catch(() => bb.log.warn('Не удалось обработать очередь уведомлений наблюдателя.'));
     return draining;
   }
+  function saveInTransaction({ assistantId, expectedRevision, mode, quietHours, timezone, dailyLimit }: RpcInput<'pushSettingsSave'>) {
+    profile(assistantId);
+    const saved = db.prepare(`UPDATE assistant_profiles SET push_mode=?,push_quiet_start=?,push_quiet_end=?,push_timezone=?,
+      push_daily_limit=?,push_revision=push_revision+1 WHERE id=? AND push_revision=?`)
+      .run(mode, quietHours?.start ?? null, quietHours?.end ?? null, timezone, dailyLimit, assistantId, expectedRevision);
+    if (!saved.changes) throw new WatchFault('CONFLICT');
+    return { revision: expectedRevision + 1 };
+  }
   const testing = new Set<string>();
   return { evaluate, recoverInterruptedSending, drainWatchQueue, dispose: () => { disposed = true; },
     pushSettingsGet({ assistantId }: RpcInput<'pushSettingsGet'>) {
@@ -155,15 +163,12 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
         sentToday: sent(assistantId, localTime(now(), p.push_timezone).day),
         recent: rows.map(({ channels_json, ...row }) => ({ ...row, channels: channels.parse(JSON.parse(channels_json)) })) };
     },
-    pushSettingsSave({ assistantId, expectedRevision, mode, quietHours, timezone, dailyLimit }: RpcInput<'pushSettingsSave'>) {
-      profile(assistantId);
-      const saved = db.prepare(`UPDATE assistant_profiles SET push_mode=?,push_quiet_start=?,push_quiet_end=?,push_timezone=?,
-        push_daily_limit=?,push_revision=push_revision+1 WHERE id=? AND push_revision=?`)
-        .run(mode, quietHours?.start ?? null, quietHours?.end ?? null, timezone, dailyLimit, assistantId, expectedRevision);
-      if (!saved.changes) throw new WatchFault('CONFLICT');
-      invalidate(assistantId);
-      return { revision: expectedRevision + 1 };
+    pushSettingsSave(input: RpcInput<'pushSettingsSave'>) {
+      const saved = saveInTransaction(input);
+      invalidate(input.assistantId);
+      return saved;
     },
+    saveInTransaction,
     async pushStatus() {
       const [s, subs] = await Promise.allSettled([getSettings(), bb.sdk.plugins.callRpc({ pluginId,
         method: 'pushSubscriptions.list', input: {}, signal: AbortSignal.timeout(5000),

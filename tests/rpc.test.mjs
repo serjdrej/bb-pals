@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  assistantAvatar, assistantsRpc, dryReport, dryRunState, rpcFailure, runView,
+  assistantAvatar, assistantsRpc, blueprintSchema, blueprintSet, dryReport, dryRunState, rpcFailure, runView,
   watchAlert, watchConfig, watchErrorCode, watchView,
 } from '../rpc.ts';
 import { z } from 'zod';
 import { workPrepareInput, workStartInput } from '../ui-logic.ts';
-import { assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
+import { architectBlueprint, architectWatcher, assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
 
 const save = assistantsRpc.save.input;
 const list = assistantsRpc.list.output;
@@ -461,4 +461,63 @@ test('archivePreview and setArchived expose preview uncertainty and strictly typ
     assert.equal(input.safeParse({ ...archiveInput, ...patch }).success, false);
   }
   assert.equal(output.safeParse({ ok: true, data: { ...archiveResult, affectedThreadIds: [1] } }).success, false);
+});
+
+test('all builder RPC inputs are strict and use JSON-safe contracts', () => {
+  const interviewId = 'f6926eb7-6848-4694-abc7-a6b9c94b25a6', requestId = '67ea924a-a310-434f-9e90-5fe2171368ad';
+  const cas = { interviewId, expectedRevision: 0 };
+  const inputs = {
+    interviewStart: { requestId, request: composerRequest }, interviewGet: { interviewId }, interviewActive: {},
+    interviewArchive: cas, blueprintGet: { interviewId }, blueprintEdit: { ...cas, blueprint: architectBlueprint },
+    blueprintApply: { ...cas, requestId },
+  };
+  for (const [name, input] of Object.entries(inputs)) {
+    const schema = assistantsRpc[name].input;
+    assert.deepEqual(schema.parse(JSON.parse(JSON.stringify(input))), input, name);
+    assert.equal(schema.safeParse({ ...input, unknown: true }).success, false, name);
+    const json = z.toJSONSchema(schema, { io: 'input' });
+    assert.equal(json.type, 'object', name);
+    assert.doesNotThrow(() => JSON.stringify(json));
+    assert.doesNotThrow(() => JSON.stringify(z.toJSONSchema(assistantsRpc[name].output)));
+  }
+  const start = assistantsRpc.interviewStart.input;
+  for (const patch of [{ parentThreadId: 'thr_fake' }, { originPluginId: 'other' }, { pluginMetadata: {} },
+    { input: [{ type: 'text', text: '' }] }, { environment: { ...composerRequest.environment, path: 'injected' } },
+    { sessionOptions: { injected: { level: 'admin' } } }])
+    assert.equal(start.safeParse({ requestId, request: { ...composerRequest, ...patch } }).success, false);
+  assert.equal(assistantsRpc.blueprintApply.input.safeParse({ ...cas, requestId, expectedRevision: -1 }).success, false);
+  assert.equal(blueprintSet.safeParse({ ...cas, blueprint: architectBlueprint }).success, false);
+  assert.equal(z.toJSONSchema(blueprintSet, { io: 'input' }).type, 'object');
+});
+
+test('blueprints validate all outcomes and apply the profile, memory, push and routine limits recursively', () => {
+  const base = { version: 1, rationale: 'Use an existing workflow.' };
+  const add = { ...base, outcome: 'add_routine', assistantId, routine: architectWatcher };
+  const one = { ...base, outcome: 'one_off', destination: 'bb', initialPrompt: 'Do one review.', preferences: profileInput.preferences };
+  const work = { ...one, destination: 'work', assistantId };
+  const original = architectBlueprint;
+  const block = original.memory[0];
+  for (const blueprint of [original, add, one, work])
+    assert.deepEqual(blueprintSchema.parse(JSON.parse(JSON.stringify(blueprint))), blueprint);
+  for (const blueprint of [
+    { ...original, version: 2 }, { ...original, rationale: 'x'.repeat(801) }, { ...original, rationale: ' ' },
+    { ...original, profile: { ...original.profile, id: assistantId } },
+    { ...original, profile: { ...original.profile, instructions: 'x'.repeat(3501) } },
+    { ...original, profile: { ...original.profile, avatar: { ...avatar, unknown: true } } },
+    { ...original, memory: [block, { ...block, key: ' ' + block.key + ' ' }] },
+    { ...original, memory: Array.from({ length: 33 }, (_, i) => ({ ...block, key: String(i) })) },
+    ...[{ body: 'x'.repeat(1001) }, { key: 'x'.repeat(65) }, { title: '' }, { active: 'true' }, { source: 'user' }]
+      .map(patch => ({ ...original, memory: [{ ...block, ...patch }] })),
+    ...[{ timezone: null }, { timezone: 'Not/AZone' }, { timezone: '+03:00' }, { dailyLimit: 51 },
+      { quietHours: { start: 10, end: 10 } }, { quietHours: { start: 1440, end: 0 } }, { extra: true }]
+      .map(patch => ({ ...original, push: { ...original.push, ...patch } })),
+    { ...original, routines: Array(9).fill(add.routine) },
+    { ...add, script: 'echo test' }, { ...add, routine: { ...add.routine, automationId: 'auto_external' } },
+    { ...add, routine: { ...add.routine, watchConfig: { ...add.routine.watchConfig, env: {} } } },
+    { ...add, routine: { ...add.routine, trigger: { ...add.routine.trigger, path: 'private' } } },
+    { ...one, assistantId }, { ...one, destination: 'work' }, { ...work, assistantId: 'missing-prefix' },
+    { ...one, initialPrompt: 'x'.repeat(32769) }, { ...one, initialPrompt: '' },
+    { ...one, preferences: { ...one.preferences, permissionMode: 'full' } },
+    { ...one, preferences: { ...one.preferences, model: { providerId: 'codex', model: 'm', reasoningLevel: 'low', extra: true } } },
+  ]) assert.equal(blueprintSchema.safeParse(blueprint).success, false, JSON.stringify(blueprint).slice(0, 100));
 });

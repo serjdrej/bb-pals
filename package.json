@@ -18,7 +18,8 @@
     "description": "Редактируемые профили помощников и их постоянные чаты в отдельном разделе bb.",
     "branding": { "icon": "Bot" },
     "server": "./server.ts",
-    "app": "./app.tsx"
+    "app": "./app.tsx",
+    "skills": ["skills"]
   },
   "dependencies": {
     "@get-bb/plugin-sdk": "0.6.157",

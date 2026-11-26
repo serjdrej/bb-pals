@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { immediateTransaction, type StoredProfile } from './assistant-storage.ts';
 import { registerAssistantTools } from './assistant-tools.ts';
-import { workRoles, rootToolNames, workToolNames } from './work-roles.ts';
+import { architectToolNames, workRoles, rootToolNames, workToolNames } from './work-roles.ts';
+import { architectService } from './architect-service.ts';
+import { architectProtocol, registerArchitectTools } from './architect-tools.ts';
 import { workObserver, type ObserverOptions } from './work-observer.ts';
 import { registerWorkReport, workProtocol } from './work-report-tool.ts';
 import { workResultGet } from './work-results.ts';
@@ -77,6 +79,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       instructions_revision = instructions_revision + (instructions <> excluded.instructions),
       instructions_updated_at = CASE WHEN instructions <> excluded.instructions THEN excluded.updated_at ELSE instructions_updated_at END
   `);
+  function writeProfile(id: string, name: string, instructions: string, selected: AssistantPreferences, avatarJson: string | null) {
+    const now = Date.now();
+    saveProfile.run(id, name, instructions, JSON.stringify(selected), avatarJson, now, now, now);
+  }
   const deleteProfile = db.prepare('DELETE FROM assistant_profiles WHERE id = ?');
   const operations = new Set<string>();
   const invalidate = (tags: string[]) => bb.rpc.experimental_invalidate(tags);
@@ -98,7 +104,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     return classifyThreadRole({
       thread, pluginMetadata, pluginOrigin, historical, imported,
       knownWork: !!workThread.get(thread.id, thread.id), boundAssistantId: owner?.id,
-      pendingNonce: claimant?.root_start_nonce,
+      pendingNonce: claimant?.root_start_nonce, interview: architect.claimFor(thread.id, pluginMetadata),
     });
   }
 
@@ -120,7 +126,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         // Discard excluded roles early on large historical scans. Recheck the
         // local ownership of surviving candidates together at binding time.
         const role = roleOf(entry.thread, entry.pluginMetadata, entry.thread.originPluginId === bb.pluginId, true);
-        if (role.role !== 'work' && role.role !== 'foreign') entries.push(entry);
+        if (role.role !== 'work' && role.role !== 'foreign' && role.role !== 'architect') entries.push(entry);
       }
       if (page.length < 200) break;
     }
@@ -456,32 +462,55 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     },
   }));
   const inbox = inboxService(db, transaction, invalidate);
-  const attention = attentionService(bb, db, inbox, invalidate, async page => {
+  async function confirmedRoots(page: Thread[]) {
     const roots = new Map<string, Thread>();
     for (const { thread, pluginMetadata } of await withMetadata(page)) {
       const role = roleOf(thread, pluginMetadata, thread.originPluginId === bb.pluginId);
       if (role.role === 'root') roots.set(role.assistantId, thread);
     }
     return roots;
-  });
+  }
+  const attention = attentionService(bb, db, inbox, invalidate, confirmedRoots);
   const memory = memoryService(db, transaction, profile, invalidate);
-  const work = workLaunchService(bb, db, transaction, profile, async id => {
+  async function activeAssistant(id: string) {
     const { threads, conflicts } = await scan();
     const row = profile(id);
     if (conflicts.has(id) || row.root_start_nonce) throw new WatchFault('CONFLICT');
     const thread = threads.get(id);
     if (row.root_thread_id && !thread) throw new WatchFault('UNAVAILABLE', 'Исходный чат недоступен.');
     if (thread?.archivedAt != null) throw new WatchFault('FORBIDDEN', 'Помощник в архиве.');
-  }, observer.observe);
+    return row;
+  }
+  const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observer.observe);
   const roles = workRoles(db, bb.pluginId, message => bb.log.warn(message));
+  const architect = architectService(bb, db, transaction, invalidate, {
+    hasRoleConflict: id => !!(rootOwner.get(id) || workThread.get(id, id)),
+    saveProfile: (id, { name, instructions, preferences, avatar }) =>
+      writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar)),
+    activeAssistant, profile, push, memory, routines,
+  });
   registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate);
   registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, observer.observe, prRefresh, push.evaluate);
-
-  bb.agents.configure(({ thread, pluginMetadata, origin }) => {
+  registerArchitectTools(bb, db, architect, routines, roleOf, confirmedRoots, async (id, binding) => {
+    const row = profile(id);
+    if (row.watch_project_id !== binding.projectId || row.watch_automation_id !== binding.automationId) return;
     try {
-      const role = roleOf(thread, pluginMetadata, origin?.pluginId === bb.pluginId);
+      return service.configGet((await installation(id, row.watch_revision)).version).config;
+    } catch { return undefined; }
+  });
+
+  bb.agents.configure(({ thread, project, pluginMetadata, origin }) => {
+    try {
+      // Current SDK exposes the trusted plugin origin and project outside thread.
+      const ownOrigin = origin?.pluginId === bb.pluginId && (!('originPluginId' in thread) || thread.originPluginId === bb.pluginId);
+      const projectId = !('projectId' in thread) || thread.projectId === project?.id ? project?.id : undefined;
+      const role = roleOf({ ...thread, projectId }, pluginMetadata, ownOrigin);
       const grant = roles.grantFor(role, thread, pluginMetadata, origin?.pluginId ?? null);
       if (grant.role === 'none') return { tools: [], skills: [] };
+      if (grant.role === 'architect') {
+        if (origin?.kind === 'fork' || !architect.configure(grant, thread.id)) return { tools: [], skills: [] };
+        return { tools: [...architectToolNames], skills: ['assistant-architect'], instructions: architectProtocol };
+      }
       if (grant.role === 'work') {
         if (origin?.kind === 'fork' || (origin?.pluginId != null && origin.pluginId !== bb.pluginId)) return { tools: [], skills: [] };
         return { tools: [...workToolNames], skills: [], instructions: workProtocol(profile(grant.assistantId).name) };
@@ -499,6 +528,13 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   });
 
   bb.rpc.register(assistantsRpc, {
+    interviewStart: input => result(() => architect.start(input)),
+    interviewGet: input => result(() => architect.get(input)),
+    interviewActive: () => result(architect.active),
+    interviewArchive: input => result(() => architect.archive(input)),
+    blueprintGet: ({ interviewId }) => result(() => architect.blueprintView(interviewId)),
+    blueprintEdit: input => result(() => architect.edit(input)),
+    blueprintApply: input => result(() => architect.apply(input)),
     attentionSummary: () => result(attention),
     routineList: input => result(() => routines.list(input)),
     routineGet: input => result(() => routines.get(input)),
@@ -566,9 +602,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         const row = readProfile.get(id) as ProfileRow | undefined;
         if (expectedInstructionsRevision !== undefined && expectedInstructionsRevision !== (row?.instructions_revision ?? 0))
           throw new WatchFault('CONFLICT');
-        const now = Date.now();
-        saveProfile.run(id, name, instructions, JSON.stringify(selected),
-          avatar === undefined ? (row?.avatar_json ?? null) : avatar === null ? null : JSON.stringify(avatar), now, now, now);
+        writeProfile(id, name, instructions, selected,
+          avatar === undefined ? (row?.avatar_json ?? null) : avatar === null ? null : JSON.stringify(avatar));
         return row;
       });
       if (previous && previous.name !== name) {

@@ -208,3 +208,24 @@ test('start detects a spawn reply that differs from the already configured root'
   assert.deepEqual(await h.call('start', start), { threadId: 'thr_real' });
   assert.equal(h.threads.spawn.mock.callCount(), 1);
 });
+
+test('architect claims reserve the namespace and need a valid, independent binding or nonce', () => {
+  const thread = makeThread('thr_architect');
+  const interview = { interview_id: 'interview', project_id: thread.projectId, nonce: 'nonce', thread_id: null, state: 'starting' };
+  const pluginMetadata = { kind: 'assistant-architect', interviewId: interview.interview_id, nonce: interview.nonce };
+  const input = { thread, pluginMetadata, pluginOrigin: true, knownWork: false, historical: true, imported: true };
+  const check = patch => classifyThreadRole({ ...input, interview, ...patch });
+  assert.deepEqual(check({}), { role: 'architect', interviewId: 'interview', pending: true });
+  const bound = { ...interview, thread_id: thread.id, state: 'open' };
+  assert.deepEqual(check({ interview: bound }), { role: 'architect', interviewId: 'interview', pending: false });
+  for (const patch of [
+    { interview: undefined }, { pluginOrigin: false }, { knownWork: true }, { boundAssistantId: assistantId },
+    { pluginMetadata: { ...pluginMetadata, nonce: 'copied' } }, { pluginMetadata: { assistantId }, interview: bound },
+    { interview: { ...interview, state: 'uncertain' } }, { interview: { ...bound, state: 'archived' } },
+    { interview: bound, thread: { ...thread, id: 'thr_forged' } },
+    ...[{ projectId: 'proj_other' }, { parentThreadId: 'thr_parent' }, { sourceThreadId: 'thr_fork' },
+      { lifecycleOwnerThreadId: 'thr_owner' }, { archivedAt: 0 }, { deletedAt: 0 }].map(patch => ({ thread: { ...thread, ...patch } })),
+  ]) assert.deepEqual(check(patch), { role: 'foreign' }, JSON.stringify(patch));
+  assert.deepEqual(check({ interview: undefined, pluginOrigin: false, pluginMetadata: {}, boundAssistantId: assistantId }),
+    { role: 'root', assistantId });
+});

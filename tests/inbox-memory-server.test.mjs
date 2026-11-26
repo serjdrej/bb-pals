@@ -54,7 +54,8 @@ async function setup(t) {
 
 test('native registration, trusted owner and cancellation across the SDK boundary', async t => {
   const h = await setup(t);
-  assert.deepEqual([...h.tools.keys()], [...names, 'bb_assistants_work_report']);
+  assert.deepEqual([...h.tools.keys()], [...names, 'bb_assistants_work_report',
+    'bb_assistants_catalog_summary', 'bb_assistants_blueprint_set']);
   assert.deepEqual(h.configure({ thread: h.root, pluginMetadata: owner }).tools, names);
   const params = [event, proposal, note];
   for (const [i, name] of names.entries()) {

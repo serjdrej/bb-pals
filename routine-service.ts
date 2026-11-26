@@ -9,8 +9,8 @@ import {
   failure, recipient, validateFutureTrigger, WatchFault,
 } from './automations-adapter.ts';
 import { inboxTags, writeInboxItem } from './inbox-service.ts';
-import { routineId, routineSpec, watchTarget,
-  type RoutineSpec, type RoutineView, type RpcData, type RpcFailure, type RpcInput, type WatchTarget } from './rpc.ts';
+import { routineId, routineSpec, routineTrigger, watchTarget,
+  type RoutineSpec, type RoutineView, type RpcData, type RpcFailure, type RpcInput, type WatchConfig, type WatchTarget } from './rpc.ts';
 import { collect, compare, parseConfig, parseSnapshot, snapshotReleases } from './watcher-engine.ts';
 import { pilotVersion, runWatchGh, watchInboxEvent } from './watch-service.ts';
 
@@ -290,27 +290,29 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       WHERE routine_id=?`).run(JSON.stringify(sample), now(), row.id);
   }
 
-  function finish(op: Operation, state: StoredRoutine['state'], a: AutomationDetail | null, spec?: RoutineSpec,
+  function finishInTransaction(op: Operation, state: StoredRoutine['state'], a: AutomationDetail | null, spec?: RoutineSpec,
     beforeWrite?: () => void) {
-    return tx(() => {
-      const latest = operation(op.request_id)!;
-      if (latest.state === 'done') return completed<RoutineView>(latest);
-      beforeWrite?.();
-      const row = readRoutine(db, op.routine_id)!;
-      if (spec) dropRemovedTargets(row, spec);
-      const serial = spec ? JSON.stringify(spec) : row.desired_config_json;
-      db.prepare(`UPDATE assistant_routines SET state=?,automation_id=?,external_fingerprint=?,
-        desired_config_json=?,revision=revision+1,updated_at=? WHERE id=?`)
-        .run(state, a?.id ?? null, a ? fingerprint(a) : null, serial, now(), row.id);
-      if ((state === 'detached' || state === 'deleted') && row.kind === 'legacy' && row.automation_id) {
-        db.prepare(`UPDATE assistant_profiles SET watch_project_id=NULL,watch_automation_id=NULL,watch_revision=watch_revision+1
-          WHERE id=? AND watch_project_id=? AND watch_automation_id=?`).run(row.assistant_id, row.project_id, row.automation_id);
-      }
-      // Compute the view with the operation already settled, in the same commit.
-      const result = view(readRoutine(db, row.id)!, a, null, false);
-      markDone(op, expose(result));
-      return result;
-    });
+    const latest = operation(op.request_id)!;
+    if (latest.state === 'done') return completed<RoutineView>(latest);
+    beforeWrite?.();
+    const row = readRoutine(db, op.routine_id)!;
+    if (spec) dropRemovedTargets(row, spec);
+    const serial = spec ? JSON.stringify(spec) : row.desired_config_json;
+    db.prepare(`UPDATE assistant_routines SET state=?,automation_id=?,external_fingerprint=?,
+      desired_config_json=?,revision=revision+1,updated_at=? WHERE id=?`)
+      .run(state, a?.id ?? null, a ? fingerprint(a) : null, serial, now(), row.id);
+    if ((state === 'detached' || state === 'deleted') && row.kind === 'legacy' && row.automation_id) {
+      db.prepare(`UPDATE assistant_profiles SET watch_project_id=NULL,watch_automation_id=NULL,watch_revision=watch_revision+1
+        WHERE id=? AND watch_project_id=? AND watch_automation_id=?`).run(row.assistant_id, row.project_id, row.automation_id);
+    }
+    // Compute the view with the operation already settled, in the same commit.
+    const result = view(readRoutine(db, row.id)!, a, null, false);
+    markDone(op, expose(result));
+    return result;
+  }
+
+  function finish(op: Operation, state: StoredRoutine['state'], a: AutomationDetail | null, spec?: RoutineSpec, beforeWrite?: () => void) {
+    return tx(() => finishInTransaction(op, state, a, spec, beforeWrite));
   }
 
   function link(row: StoredRoutine, target: WatchTarget) {
@@ -772,6 +774,14 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     }, now());
   }
 
+  function reserveCreateInTransaction(input: RpcInput<'routineCreate'>) {
+    const { spec, assistantId } = input;
+    const op = reserve(input, { action: 'create', spec }, input, false);
+    if (spec.kind === 'ritual' && !profile(assistantId).root_thread_id && op.state === 'pending')
+      finishInTransaction(op, 'waiting_root', null, spec);
+    return readRoutine(db, op.routine_id)!;
+  }
+
   return {
     async list({ assistantId }: RpcInput<'routineList'>) {
       profile(assistantId);
@@ -783,6 +793,33 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     },
     get: (input: Key) => refreshView(owned(input)),
     create: (input: RpcInput<'routineCreate'>) => mutate(input, { action: 'create', spec: input.spec }),
+    reserveCreateInTransaction,
+    async catalog(assistantId: string, target: { projectId: string; repo: string; number?: number } | undefined,
+      legacyConfig: (assistantId: string, binding: WatchTarget) => Promise<WatchConfig | undefined>) {
+      const rows = db.prepare(`SELECT * FROM assistant_routines WHERE assistant_id=? AND state NOT IN ('detached','deleted')
+        ORDER BY created_at,id`).all(assistantId) as StoredRoutine[];
+      const repo = target?.repo.toLowerCase();
+      return Promise.all(rows.map(async row => {
+        const spec = specOf(row), binding = row.kind === 'legacy' ? pair(row) : null;
+        const [legacy, config] = await Promise.all([
+          binding ? refreshView(row) : null,
+          binding ? legacyConfig(assistantId, binding) : spec?.kind === 'watcher' ? spec.watchConfig : undefined,
+        ]);
+        const matches = !!(config && target && target.projectId === row.project_id && (target.number === undefined
+          ? config.releases.some(value => value.toLowerCase() === repo)
+          : config.pulls.some(pull => pull.repo.toLowerCase() === repo && pull.number === target.number)));
+        const trigger = spec?.trigger ?? routineTrigger.safeParse(legacy?.automation?.trigger).data;
+        return { routineId: row.id, matches, summary: { kind: row.kind, projectId: row.project_id || null,
+          trigger: trigger ?? null, targetCount: config ? config.releases.length + config.pulls.length : row.kind === 'ritual' ? 0 : null } };
+      }));
+    },
+    async materializeReserved(key: Key) {
+      const row = readRoutine(db, key.routineId);
+      if (!row || row.assistant_id !== key.assistantId) return null;
+      const op = row.state === 'pending' ? unfinished(row.id) : undefined;
+      if (op?.action === 'create') return process<RoutineView>(op);
+      return view(row);
+    },
     attach: (input: RpcInput<'routineAttach'>) => mutate(input, { action: 'attach', target: input.target }),
     update: (input: RpcInput<'routineUpdate'>) => mutate(input, { action: 'update', patch: input.patch }),
     setEnabled: (input: RpcInput<'routineSetEnabled'>) => mutate(input, { action: 'enable', enabled: input.enabled }),

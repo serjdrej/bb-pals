@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { WatchFault } from './automations-adapter.ts';
 import type { Database, Invalidate, StoredProfile, Transaction } from './assistant-storage.ts';
-import type { MemoryBlock, RpcInput } from './rpc.ts';
+import { maxMemoryBlocks, type Blueprint, type MemoryBlock, type RpcInput } from './rpc.ts';
 
 import { lastReport, resultLaunch, type Candidate } from './work-results.ts';
 import { readInboxItem } from './inbox-service.ts';
 
-const maxBlocks = 32;
+type Seed = Extract<Blueprint, { outcome: 'new_assistant' }>['memory'][number];
 const fields = `id, assistant_id AS assistantId, key, title, body, source, active, pinned,
   created_at AS createdAt, updated_at AS updatedAt, revision`;
 function decode(row: unknown): MemoryBlock {
@@ -16,7 +16,7 @@ function decode(row: unknown): MemoryBlock {
 }
 
 // The caller supplies the same SQLite order for both the editor and configure.
-export function buildInstructions(profile: StoredProfile, blocks: MemoryBlock[]) {
+export function buildInstructions(profile: Pick<StoredProfile, 'name' | 'instructions'>, blocks: (Seed & { id: string })[]) {
   const base = ['Твоё имя — ' + JSON.stringify(profile.name.slice(0, 80)) + '.', profile.instructions.slice(0, 3500)].filter(Boolean).join('\n\n');
   const includedIds: string[] = [];
   let memory = '', omittedActiveCount = 0;
@@ -34,6 +34,12 @@ export function buildInstructions(profile: StoredProfile, blocks: MemoryBlock[])
   return { instructions: base + memory, includedIds, usedPromptChars: memory.length, omittedActiveCount };
 }
 
+export function previewMemory(blueprint: Extract<Blueprint, { outcome: 'new_assistant' }>) {
+  const blocks = blueprint.memory.map(block => ({ ...block, id: block.key })).sort((a, b) => +b.pinned - +a.pinned);
+  const { includedIds, usedPromptChars, omittedActiveCount } = buildInstructions(blueprint.profile, blocks);
+  return { includedKeys: includedIds, usedPromptChars, omittedActiveCount };
+}
+
 export function memoryService(db: Database, transaction: Transaction, profile: (id: string) => StoredProfile, invalidate: Invalidate) {
   function snapshot(id: string) {
     const row = profile(id);
@@ -43,7 +49,7 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
   }
   const byKey = db.prepare(`SELECT ${fields} FROM assistant_memory_blocks WHERE assistant_id=? AND key=?`);
   const byId = db.prepare(`SELECT ${fields} FROM assistant_memory_blocks WHERE assistant_id=? AND id=?`);
-  function put(input: RpcInput<'memoryPut'>, source: MemoryBlock['source']) {
+  function put(input: RpcInput<'memoryPut'>, source: MemoryBlock['source'], newId?: string, now = Date.now()) {
     const { assistantId, key, title, body, pinned, active } = input;
     profile(assistantId);
     const sameKey = byKey.get(assistantId, key);
@@ -57,7 +63,7 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
       if (source === 'user' || previous.source !== 'assistant' || previous.pinned || previous.active)
         throw new WatchFault('CONFLICT');
     }
-    const id = previous?.id ?? randomUUID(), now = Date.now();
+    const id = previous?.id ?? newId ?? randomUUID();
     if (previous) {
       if (previous.key === key && previous.title === title && previous.body === body && previous.pinned === pinned
         && previous.active === active && previous.source === source) return { block: previous, changed: false };
@@ -66,7 +72,7 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
     } else {
       const count = db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE source='assistant') AS suggestions
         FROM assistant_memory_blocks WHERE assistant_id=?`).get(assistantId) as { total: number; suggestions: number };
-      if (count.total >= maxBlocks || (source === 'assistant' && count.suggestions >= 16))
+      if (count.total >= maxMemoryBlocks || (source === 'assistant' && count.suggestions >= 16))
         throw new WatchFault('LIMIT_REACHED');
       db.prepare(`INSERT INTO assistant_memory_blocks (id, assistant_id, key, title, body, source, pinned, active,
         created_at, updated_at, revision) VALUES (?,?,?,?,?,?,?,?,?,?,0)`).run(id, assistantId, key, title, body,
@@ -75,6 +81,11 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
     return { block: decode(byId.get(assistantId, id)), changed: true };
   }
   return {
+    seedInTransaction(assistantId: string, blocks: Seed[]) {
+      // SQLite breaks ties by ID. Assign sorted IDs so each pinned group keeps draft order.
+      const ids = blocks.map(() => randomUUID()).sort(), now = Date.now();
+      blocks.forEach((block, index) => put({ assistantId, ...block }, 'user', ids[index], now));
+    },
     accept({ itemId, expectedItemRevision, reportId, candidateIndex }: RpcInput<'workMemoryAccept'>) {
       const accepted = transaction(() => {
         const item = readInboxItem(db, itemId);
@@ -101,7 +112,7 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
     instructions: (id: string) => snapshot(id).instructions,
     list({ assistantId }: RpcInput<'memoryList'>) {
       const { instructions, ...view } = snapshot(assistantId);
-      return { ...view, maxBlocks };
+      return { ...view, maxBlocks: maxMemoryBlocks };
     },
     suggest(assistantId: string, note: { key: string; title: string; body: string }) {
       return put({ assistantId, ...note, pinned: false, active: false }, 'assistant');

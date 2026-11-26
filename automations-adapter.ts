@@ -38,14 +38,17 @@ const messages: Record<WatchErrorCode, string> = {
 
 export class WatchFault extends Error {
   readonly code: WatchErrorCode;
-  constructor(code: WatchErrorCode, message = messages[code]) {
+  readonly currentRevision?: number;
+  constructor(code: WatchErrorCode, message = messages[code], currentRevision?: number) {
     super(message);
     this.code = code;
+    this.currentRevision = currentRevision;
   }
 }
 export function failure(error: unknown): RpcFailure {
-  const { code, message } = error instanceof WatchFault ? error : new WatchFault('INTERNAL');
-  return { ok: false, code, message, retryable: ['BUSY', 'UNAVAILABLE', 'TIMEOUT', 'GITHUB', 'ROUTINE_UNCERTAIN'].includes(code) };
+  const { code, message, currentRevision } = error instanceof WatchFault ? error : new WatchFault('INTERNAL');
+  return { ok: false, code, message, retryable: ['BUSY', 'UNAVAILABLE', 'TIMEOUT', 'GITHUB', 'ROUTINE_UNCERTAIN'].includes(code),
+    ...(currentRevision === undefined ? {} : { currentRevision }) };
 }
 
 function externalFault(error: unknown, write: boolean) {

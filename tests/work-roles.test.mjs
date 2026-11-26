@@ -65,3 +65,24 @@ test('submitting requires host origin and exact launch metadata, linked uses the
   assert.equal(confirmedWork(thread, cardClaim, plugin), null);
   assert.deepEqual(grant(), none);
 });
+
+test('a bound interview cannot inherit a work grant even when its metadata becomes work metadata', t => {
+  const { db, warn } = harness(t, { legacy: true });
+  const { confirmedWork, grantFor } = workRoles(db, plugin, warn);
+  const thread = makeThread('thr_conflict');
+  const architect = { role: 'architect', interviewId: 'interview', pending: false };
+  const metadata = { kind: 'assistant-architect', interviewId: 'interview', nonce: 'nonce' };
+  db.prepare(`INSERT INTO assistant_interviews
+    (interview_id,request_id,request_hash,project_id,nonce,thread_id,state,created_at,updated_at)
+    VALUES ('interview','start','hash',?,'nonce',?,'open',1,1)`).run(thread.projectId, thread.id);
+  assert.deepEqual(grantFor(architect, thread, metadata, plugin), architect);
+  db.prepare(`INSERT INTO assistant_work_launches
+    (request_id,assistant_id,kind,project_id,request_hash,state,thread_id,created_at,updated_at,observe_state)
+    VALUES ('request',?,'launched-thread',?,'h','linked',?,1,1,'linked')`).run(assistantId, thread.projectId, thread.id);
+  assert.equal(confirmedWork(thread, claim, plugin), null);
+  assert.deepEqual(grantFor(architect, thread, metadata, plugin), none);
+  assert.deepEqual(grantFor({ role: 'foreign' }, thread, claim, plugin), none);
+  db.exec('DELETE FROM assistant_work_launches');
+  db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run(thread.id, assistantId);
+  assert.deepEqual(grantFor(architect, thread, metadata, plugin), none);
+});
