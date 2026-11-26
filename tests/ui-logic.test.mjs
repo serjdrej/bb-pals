@@ -15,7 +15,7 @@ import {
   watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
   assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, firstHandoffSubmission, handoffFocusedThread, handoffMenuPanel, handoffMessageSource,
-  handoffSourceAllowed, rootAttention, setAssistantsTabScreen,
+  handoffSourceAllowed, handoffTabVisible, rootAttention, setAssistantsTabScreen,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
@@ -119,13 +119,24 @@ test('the Assistants fixed tab accepts only a v1 handoff target with two nonempt
     { v: 1, draftId: 'draft_a', extra: 'thr_a' }]) assert.equal(validate(value), false);
 });
 
-test('the thread tab visibility fails closed while loading, on error and on missing or denied decisions', () => {
+test('the Assistants tab stays visible when the composer refetches eligibility for the same thread', () => {
+  const data = { ok: true, data: { eligible: [{ threadId: 'thr_a', allowed: true }] } };
+  const ready = { data, error: null, isLoading: false, isFetching: false };
+  assert.equal(handoffTabVisible('thr_a', ready), true);
+  assert.equal(handoffTabVisible('thr_a', { ...ready, isFetching: true }), true);
+});
+
+test('tab visibility requires a matching allowed decision and the composer requires a fresh decision', () => {
   const data = { ok: true, data: { eligible: [{ threadId: 'thr_a', allowed: true }, { threadId: 'thr_b', allowed: false }] } };
   const ready = { data, error: null, isLoading: false, isFetching: false };
+  const refetching = { ...ready, isFetching: true };
   assert.equal(handoffSourceAllowed('thr_a', ready), true);
-  for (const id of ['thr_b', 'thr_missing']) assert.equal(handoffSourceAllowed(id, ready), false);
-  for (const patch of [{ isLoading: true }, { isFetching: true }, { error: new Error() }, { data: undefined }, { data: { ok: false } }])
-    assert.equal(handoffSourceAllowed('thr_a', { ...ready, ...patch }), false);
+  assert.equal(handoffSourceAllowed('thr_a', refetching), false);
+  for (const id of ['thr_b', 'thr_missing']) assert.equal(handoffTabVisible(id, refetching), false);
+  for (const patch of [
+    { isLoading: true, data: undefined }, { error: new Error() }, { data: { ok: false } },
+    { data: { ok: true, data: { eligible: [{ threadId: 'thr_a', allowed: false }] } } },
+  ]) assert.equal(handoffTabVisible('thr_a', { ...refetching, ...patch }), false);
 });
 
 test('the thread tab preserves independent screens during A → B → A and mounts only the visible selected root', () => {

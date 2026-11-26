@@ -686,6 +686,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       }
       return Object.fromEntries(decisions);
     },
+    handoffPreview: input => result(() => handoff.preview(input)),
     handoffPrepare: input => result(() => handoff.prepare(input)),
     handoffSend: input => result(() => handoff.send(input)),
     routineList: input => result(() => routines.list(input)),

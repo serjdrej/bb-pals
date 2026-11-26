@@ -5,7 +5,7 @@ import {
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type AttentionSummary } from '../rpc.ts';
 import {
-  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, handoffEligibilityInput, handoffRecipientAvailable, handoffSourceAllowed,
+  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, handoffEligibilityInput, handoffRecipientAvailable, handoffTabVisible,
   inboxBadge, profileStatus, rootAttention, setAssistantsTabScreen, type AssistantsTabScreen,
 } from '../ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from '../use-assistant-attention.ts';
@@ -21,7 +21,7 @@ const listScreen = { kind: 'list' } as const;
 export function useAssistantsTabVisible({ threadId }: ExperimentalThreadTabProps) {
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'handoffEligibility',
     input: handoffEligibilityInput([threadId]) });
-  return handoffSourceAllowed(threadId, query);
+  return handoffTabVisible(threadId, query);
 }
 
 function TabProfileGroup({ title, profiles, threads, attention, onOpen }: {
@@ -74,12 +74,14 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
   }, [threadId]);
   const { active } = useSyncExternalStore(channel.subscribe, channel.snapshot);
   const targetState = experimental_useFixedTabTarget(assistantsThreadTabRef);
-  const applied = useRef(new Map<string, number>());
+  const applied = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (!tabVisible || !targetState || applied.current.get(threadId) === targetState.sequence) return;
-    applied.current.set(threadId, targetState.sequence);
+    if (!tabVisible || !targetState) return;
     const { target } = targetState;
-    if (validateHandoffTabTarget(target)) {
+    // BB 0.50.1 restarts the sequence after clear(). The draft ID identifies
+    // the request across effect replays and consecutive opens.
+    if (validateHandoffTabTarget(target) && applied.current !== target.draftId) {
+      applied.current = target.draftId;
       const draft = takeHandoffDraft(target);
       if (target.sourceThreadId === threadId) channel.open(draft ?? { id: target.draftId, source: null, initiator: null });
       else if (draft) overlayHandoff.open(draft);

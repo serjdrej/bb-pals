@@ -103,10 +103,18 @@ export function firstHandoffSubmission(request: NewThreadRequest) {
   return execution.success ? { comment, execution: execution.data } : null;
 }
 
-export function handoffSourceAllowed(threadId: string,
-  query: Pick<ExperimentalRpcQueryState<Result<RpcData<'handoffEligibility'>>>, 'data' | 'error' | 'isLoading' | 'isFetching'>) {
-  return !query.isLoading && !query.isFetching && !query.error && query.data?.ok === true &&
+type HandoffEligibilityQuery = Pick<ExperimentalRpcQueryState<Result<RpcData<'handoffEligibility'>>>,
+  'data' | 'error' | 'isLoading' | 'isFetching'>;
+
+export function handoffTabVisible(threadId: string, query: HandoffEligibilityQuery) {
+  // Mounting the handoff composer can refetch this same query. Keep the fixed
+  // tab registered while its last successful decision still allows the thread.
+  return !query.error && query.data?.ok === true &&
     query.data.data.eligible.some(entry => entry.threadId === threadId && entry.allowed);
+}
+
+export function handoffSourceAllowed(threadId: string, query: HandoffEligibilityQuery) {
+  return !query.isLoading && !query.isFetching && handoffTabVisible(threadId, query);
 }
 
 const shortDate = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short' });

@@ -238,6 +238,20 @@ test('handoff reads the exact steer seq and delivers only the confirmed selectio
   assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('attention')));
 });
 
+test('handoff previews the source before recipient selection using the same projection as confirmation', async t => {
+  const h = await transferFixture(t);
+  for (const source of [h.messageSource, { kind: 'thread', threadId: h.source.id }]) {
+    const preview = await h.call('handoffPreview', { source });
+    assert.equal(preview.ok, true);
+    assert.equal(preview.data.kind, source.kind);
+    assert.deepEqual(preview.data, (await h.ticket(source)).preview);
+  }
+  const mismatch = await h.call('handoffPreview', { source: { ...h.messageSource, selectedText: 'Нет такой подстроки' } });
+  assert.equal(mismatch.code, 'SELECTION_MISMATCH');
+  assert.equal(Object.hasOwn(mismatch, 'data'), false);
+  assert.equal(h.threads.send.mock.calls.length, 0);
+});
+
 test('handoff detects selection mismatch and only previews the whole message on a separate request', async t => {
   const h = await transferFixture(t);
   const result = await h.prepare({ ...h.messageSource, selectedText: 'Нет такой подстроки' });

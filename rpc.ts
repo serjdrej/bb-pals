@@ -723,6 +723,11 @@ export const assistantsRpc = defineRpcContract({
     keyTags: (id: string) => [handoffSourceTag(id)],
     output: z.record(entityId, z.boolean()),
   },
+  handoffPreview: {
+    input: z.strictObject({ source: handoffSource }),
+    tags: ({ source }) => [handoffSourceTag(source.threadId)],
+    output: resultSchema(handoffPreview),
+  },
   handoffPrepare: {
     input: z.strictObject({ ...owner, source: handoffSource }),
     output: resultSchema(z.strictObject({ ...handoffTicket, expiresAt: ms, destination: handoffDestination, preview: handoffPreview })),

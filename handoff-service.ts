@@ -258,5 +258,12 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
     return attempt.promise;
   }
 
-  return { eligibility, prepare, send };
+  return {
+    eligibility,
+    async preview({ source }: RpcInput<'handoffPreview'>) {
+      return (await projectSource(source)).preview;
+    },
+    prepare,
+    send,
+  };
 }

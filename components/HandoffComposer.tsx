@@ -3,7 +3,7 @@ import { experimental_NewThreadComposer as NewThreadComposer, experimental_Plugi
   useBbNavigate, useRpc, type NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { type HandoffChannel } from '../handoff-store.ts';
 import { handoffComment, handoffLimits } from '../handoff-text.ts';
-import { assistantsRpc, type AssistantPreferences, type AssistantProfile, type Result, type RpcData, type RpcInput } from '../rpc.ts';
+import { assistantsRpc, type AssistantPreferences, type AssistantProfile, type HandoffSource, type Result, type RpcData, type RpcInput } from '../rpc.ts';
 import { firstHandoffSubmission, handoffEligibilityInput, handoffPrepareInput, handoffRecipientAvailable, handoffSendInput, handoffSourceAllowed } from '../ui-logic.ts';
 import { ComposerCatalogState, useAssistantComposerDefaults } from './FirstChat.tsx';
 
@@ -52,6 +52,21 @@ function PreviewCard({ preview }: { preview: Prepared['preview'] }) {
     <pre>{token}{preview.kind === 'message' && ` (${token}#msg=${preview.seq})`}{'\n\n'}{preview.attachment}</pre>
     {preview.truncated && <p className="assistants-hint">Текст предпросмотра усечён.</p>}
   </section>;
+}
+
+function SourcePreview({ source, onWholeMessage }: { source: HandoffSource; onWholeMessage(): void }) {
+  const { data, error, isFetching, refetch } = experimental_useRpcQuery({
+    contract: assistantsRpc, method: 'handoffPreview', input: { source },
+  });
+  if (error || data?.ok === false) return <div>
+    <p role="alert" className="assistants-error">{data?.ok === false ? data.message : 'Не удалось загрузить предпросмотр.'}</p>
+    {data?.ok === false && data.code === 'SELECTION_MISMATCH'
+      ? <button type="button" className="assistants-button" onClick={onWholeMessage}>Предпросмотреть целое сообщение</button>
+      : <button type="button" className="assistants-button" disabled={isFetching}
+          onClick={() => void refetch()}>Обновить предпросмотр</button>}
+  </div>;
+  return data?.ok ? <PreviewCard preview={data.data} /> :
+    <p role="status">Подготовка предпросмотра…</p>;
 }
 
 function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retryAccess, visible, onClose }: {
@@ -199,8 +214,9 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
           </option>)}
         </select>
       </label>
-      {prepared && <PreviewCard preview={prepared.preview} />}
-      {profile && reply?.key !== key && !selectionTooLong && <p role="status">Подготовка предпросмотра…</p>}
+      {prepared ? <PreviewCard preview={prepared.preview} /> :
+        !selectionTooLong && !prepareError && <SourcePreview source={source} onWholeMessage={prepareWholeMessage} />}
+      {profile && reply?.key !== key && !selectionTooLong && <p role="status">Проверка получателя…</p>}
       {selectionTooLong && <p role="alert" className="assistants-error">Выделение слишком длинное. Выделите более короткий фрагмент.</p>}
       {prepareError && <p role="alert" className="assistants-error">{prepareError.message}</p>}
       {(selectionTooLong || prepareError?.code === 'SELECTION_MISMATCH') &&
