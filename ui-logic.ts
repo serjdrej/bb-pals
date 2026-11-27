@@ -12,6 +12,11 @@ export function autonomySaveInput(assistantId: string, expectedRevision: number,
   return { assistantId, expectedRevision, requestId, ...policy, ...(confirm ? { confirm: true } : {}) };
 }
 
+export function sessionApplyInput(assistantId: string, expectedDigest: string, mode: RpcInput<'sessionApply'>['mode'],
+  requestId: string): RpcInput<'sessionApply'> {
+  return { assistantId, expectedDigest, mode, requestId, ...(mode === 'clear' ? { confirm: true } : {}) };
+}
+
 export function approvalFormSubmission({ approvalId, nonce, hash }: ApprovalFormPayload,
   choice: RpcInput<'approvalDecide'>['choice'], note: string) {
   const text = note.trim();

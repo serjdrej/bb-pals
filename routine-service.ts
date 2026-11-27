@@ -62,7 +62,7 @@ function executionConfig(execution: AutomationDetail['execution'] | AutomationEx
 }
 
 type ExternalConfig = Pick<AutomationDetail, 'name' | 'enabled' | 'trigger' | 'execution'>;
-function fingerprint({ name, enabled, trigger, execution }: ExternalConfig) {
+export function fingerprint({ name, enabled, trigger, execution }: ExternalConfig) {
   return hash({ name, enabled, trigger, execution: executionConfig(execution) });
 }
 

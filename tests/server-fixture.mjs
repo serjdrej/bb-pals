@@ -54,7 +54,7 @@ export function makeThread(id, patch = {}) {
   return {
     id, title: null, titleFallback: null, visibility: 'hidden', originPluginId: pluginId,
     projectId: 'proj_test', createdAt: 100, updatedAt: 200, archivedAt: null, deletedAt: null,
-    status: 'active', environmentId: null, hasPendingInteraction: false, queuedWork: 'none',
+    status: 'active', environmentId: null, hasPendingInteraction: false, queuedWork: 'none', queuedMessageCount: 0,
     activity: { activeBackgroundAgentCount: 0, activeBackgroundCommandCount: 0, activeWorkflowCount: 0 },
     parentThreadId: null, sourceThreadId: null, lifecycleOwnerThreadId: null, canSpawnChild: true, ...patch,
   };
@@ -135,6 +135,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   const dispose = () => { for (const hook of hooks.splice(0).reverse()) hook(); events.clear(); };
   t.after(() => { dispose(); db.close(); });
   const plugins = {
+    experimental_discoverRpc: t.mock.fn(async () => []),
     getSettings: t.mock.fn(async () => ({ ok: true, values: { webEnabled: true, mobileEnabled: true, desktopEnabled: true, defaultLevel: 'all' } })),
     callRpc: t.mock.fn(async args => {
       const { pluginId, method, input, outputSchema } = args;

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { immediateTransaction, type StoredProfile } from './assistant-storage.ts';
 import { registerAssistantTools } from './assistant-tools.ts';
-import { architectToolNames, autonomyToolNames, workRoles, rootToolNames, workToolNames } from './work-roles.ts';
+import { architectToolNames, autonomyToolNames, workRoles, workToolNames } from './work-roles.ts';
 import { architectService } from './architect-service.ts';
 import { architectProtocol, registerArchitectTools } from './architect-tools.ts';
 import { workObserver, type ObserverOptions } from './work-observer.ts';
@@ -16,7 +16,7 @@ import { memoryService } from './memory-service.ts';
 import { spawnInputRejected, workLaunchService } from './work-launch-service.ts';
 import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
-import { assistantAvatar, assistantsRpc, handoffSourceTag, preferences, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
+import { assistantAvatar, assistantsRpc, handoffSourceTag, preferences, sessionTag, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
 import { automaticAvatar, resolveAvatarDisplay } from './avatars.ts';
 import { automationsAdapter, failure, recipient, WatchFault, type Automation } from './automations-adapter.ts';
 import { acceptWatchBatch, inboxUpgradeReason, inspectInstallation, pilotVersion, watchPilotTarget, watchService } from './watch-service.ts';
@@ -25,15 +25,17 @@ import { attentionService } from './attention-service.ts';
 import { handoffDeliveryError, handoffService } from './handoff-service.ts';
 import { modelAdvisor, modelPlacements } from './model-advisor.ts';
 import { templateService } from './template-service.ts';
-import { autonomyService, readAutonomy, readGlobalAutonomy } from './autonomy-service.ts';
+import { autonomyService, readGlobalAutonomy } from './autonomy-service.ts';
 import { autonomyGate } from './autonomy-gate.ts';
-import { effectiveLevel } from './autonomy-policy.ts';
 import { approvalProtocol, diagnosticProtocol, registerAutonomyTools } from './autonomy-tools.ts';
 import { approvalService } from './approval-service.ts';
 import type { executePullAction } from './pr-executor.ts';
 import { dispatchHook } from './dispatch-hook.ts';
 import { worktreeGuard } from './worktree-guard.ts';
 import { getDecision, listDecisions, pruneDecisions } from './decision-log.ts';
+import { pauseService } from './pause-service.ts';
+import { quotaService } from './quota-service.ts';
+import { sessionFreshness } from './session-freshness.ts';
 
 async function result<T>(action: () => Promise<T> | T): Promise<Result<T>> {
   try { return { ok: true, data: await action() }; } catch (error) { return failure(error); }
@@ -100,12 +102,21 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const deleteProfile = db.prepare('DELETE FROM assistant_profiles WHERE id = ?');
   const operations = new Set<string>();
   const invalidate = (tags: string[]) => bb.rpc.experimental_invalidate(tags);
+  function invalidateConfiguration(tags: string[]) {
+    const memoryIndex = tags.indexOf('memory');
+    const assistantId = memoryIndex < 0 ? tags.find(tag => tag.startsWith('autonomy:'))?.slice('autonomy:'.length) : tags[memoryIndex + 1];
+    if (assistantId) {
+      try { sessions.changed(assistantId); }
+      catch { bb.log.warn('Не удалось сохранить состояние конфигурации корневого чата.'); }
+      invalidate(memoryIndex < 0 ? [...tags, sessionTag(assistantId)] : tags);
+    } else invalidate(tags);
+  }
   const refresh = () => invalidate(['assistants', 'attention']);
   settings.onChange(refresh);
 
   const transaction = immediateTransaction(db);
   bb.experimental_hooks.on('message.dispatch', dispatchHook(bb, db, transaction, options.now));
-  const autonomy = autonomyService(bb, db, transaction, invalidate, options.now, () => gate.policyChanged());
+  const autonomy = autonomyService(bb, db, transaction, invalidateConfiguration, options.now, () => gate.policyChanged());
   function pruneDecisionLog() {
     try {
       if (pruneDecisions(db, (options.now ?? Date.now)())) invalidate(['decisions']);
@@ -444,7 +455,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       void routines.resumeWaiting(id).catch(() => bb.log.warn('Не удалось восстановить ожидающие ритуалы.'));
   }
   const prRefresh = prEnrichment(bb, db);
-  const guard = worktreeGuard(bb, db, transaction, push.tripwire, options.now);
+  const guard = worktreeGuard(bb, db, transaction, push.tripwire, options.now, invalidateConfiguration);
   const observer = workObserver(bb, db, transaction, prRefresh, push, options, { check: guard, slotReleased: () => gate.wake() });
   const startupScan = scan();
   void startupScan.then(observer.reconcile).catch(error => bb.log.warn(`Сверка при старте отложена: ${String(error)}`));
@@ -523,7 +534,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     return roots;
   }
   const attention = attentionService(bb, db, inbox, invalidate, confirmedRoots);
-  const memory = memoryService(db, transaction, profile, invalidate);
+  const memory = memoryService(db, transaction, profile, invalidateConfiguration);
   async function activeAssistant(id: string) {
     const { threads, conflicts } = await scan();
     const row = profile(id);
@@ -542,6 +553,15 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const roles = workRoles(db, bb.pluginId, message => bb.log.warn(message));
   const models = modelAdvisor(bb.sdk);
   const gate = autonomyGate(bb, db, transaction, models, work, roles, observeAutonomousLink, options.now);
+  const confirmedRoot = (id: string) => targetRoot(profile(id));
+  const sessions = sessionFreshness(bb, db, transaction, invalidate, {
+    readMemory: memory.context, confirmedRoot, withProfileOperation, now: options.now,
+  });
+  const pause = pauseService(bb, db, transaction, adapter, invalidate, {
+    abortSettledForms: approvals.abortSettledForms, recheck: gate.policyChanged,
+    checkRoot: confirmedRoot, withProfileOperation, now: options.now,
+  });
+  const quotas = quotaService(bb, db, transaction, invalidate, options.now);
   const saveBlueprintProfile = (id: string, { name, instructions, preferences, avatar }: Parameters<
     Parameters<typeof architectService>[4]['saveProfile']>[1]) =>
     writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar));
@@ -609,7 +629,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     }
   }
 
-  const architect = architectService(bb, db, transaction, invalidate, {
+  const architect = architectService(bb, db, transaction, invalidateConfiguration, {
     hasRoleConflict: id => !!rootOwner.get(id) || knownWork(id),
     saveProfile: saveBlueprintProfile, activeAssistant, profile, push, memory, routines, models,
     checkTemplate: templates.current, targetRoot, withProfileOperation,
@@ -687,12 +707,9 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         refresh();
         resumeAfterBinding(role.assistantId);
       }
-      const { state } = readAutonomy(db, grant.assistantId);
-      const level = effectiveLevel(state.level, state.trippedAt);
-      const tools: string[] = rootToolNames.filter(name => level !== 'L0' || name !== rootToolNames[1]);
-      tools.push(autonomyToolNames.status);
-      if (level >= 'L2' && !readGlobalAutonomy(db).paused) tools.push(autonomyToolNames.launch);
-      return { tools, skills: [], instructions: memory.instructions(grant.assistantId) };
+      const { configuration, digest } = sessions.desired(grant.assistantId);
+      sessions.prepare(grant.assistantId, thread.id, digest);
+      return configuration;
     } catch (error) {
       bb.log.warn(`Не удалось определить профиль треда ${thread.id}: ${String(error)}`);
       return { tools: [], skills: [] };
@@ -760,6 +777,21 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     autonomyResetTrip: input => result(() => autonomy.resetTrip(input)),
     globalSettingsGet: () => result(() => readGlobalAutonomy(db)),
     globalSettingsSave: input => result(() => autonomy.globalSave(input)),
+    pauseGet: () => result(pause.get),
+    pauseSet: (input, { experimental_caller }) => result(() => {
+      if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
+      return pause.set(input);
+    }),
+    pauseResumeRoutines: (input, { experimental_caller }) => result(() => {
+      if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
+      return pause.resume(input);
+    }),
+    quotaList: input => result(() => quotas.list(input)),
+    sessionStatus: input => result(() => sessions.status(input)),
+    sessionApply: (input, { experimental_caller }) => result(() => {
+      if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
+      return sessions.apply(input);
+    }),
     decisionList: input => result(() => listDecisions(db, input)),
     decisionGet: ({ decisionId }) => result(() => getDecision(db, decisionId)),
     approvalList: input => result(() => approvals.approvalList(input)),
@@ -840,7 +872,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           operations.delete(id);
         }
       }
-      invalidate(previous && (previous.name !== name || previous.instructions !== instructions)
+      invalidateConfiguration(previous && (previous.name !== name || previous.instructions !== instructions)
         ? ['assistants', 'memory', id] : previous ? ['assistants'] : ['assistants', 'attention']);
       return { id };
     },

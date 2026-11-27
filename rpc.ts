@@ -241,6 +241,39 @@ const globalFields = { maxParallel: z.int().min(1).max(10), decisionRetentionDay
 const globalState = z.strictObject({
   ...globalFields, paused: z.boolean(), epoch: revision, pausedAt: ms.nullable(), revision, updatedAt: ms,
 });
+const pauseRoutine = z.strictObject({
+  routineId: entityId, assistantId: entityId, wasEnabled: z.boolean(),
+  pauseResult: z.enum(['pending', 'paused', 'already_paused', 'failed', 'missing']), resumedAt: ms.nullable(),
+});
+const pauseState = globalState.pick({ paused: true, epoch: true, revision: true, pausedAt: true }).extend({
+  activeAutonomousCount: revision, routines: z.array(pauseRoutine),
+});
+const pauseSetResult = pauseState.extend({
+  stoppedCount: revision, stopFailures: z.array(z.strictObject({
+    threadId: entityId.nullable(), code: z.enum(['unavailable', 'failed', 'interrupted']),
+  })),
+});
+const pauseResumeResult = z.strictObject({
+  epoch: revision, items: z.array(z.strictObject({
+    routineId: entityId,
+    status: z.enum(['resumed', 'already_resumed', 'ineligible', 'changed', 'archived', 'missing', 'failed']),
+  })).max(50),
+});
+const quotaSnapshot = z.strictObject({
+  resourceId: entityId, pluginId: entityId, providerId: entityId, hostId: entityId.nullable(),
+  status: z.enum(['ok', 'unknown', 'error', 'not_installed', 'unauthenticated', 'expired']),
+  remainingPct: z.number().min(0).max(100).nullable(), resetsAt: ms.nullable(),
+  observedAt: ms.nullable(), fetchedAt: ms,
+});
+const sessionDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const sessionMode = z.enum(['release', 'clear']);
+const sessionStatus = z.strictObject({
+  status: z.enum(['fresh', 'stale', 'applying', 'unknown']), desiredDigest: sessionDigest,
+  confirmedDigest: sessionDigest.nullable(), preparedDigest: sessionDigest.nullable(),
+  omittedActiveCount: revision, canRelease: z.boolean(), canClear: z.boolean(),
+  blockedReason: z.string().optional(), presumedByIdleReaper: z.boolean(),
+});
+export const sessionTag = (assistantId: string) => 'session:' + assistantId;
 const decisionAction = z.enum(['launch', 'approval', 'egress', 'pause', 'resume', 'tripwire', 'config_apply']);
 const decisionOutcome = z.enum(['pending', 'allowed', 'deferred', 'rejected', 'approved', 'denied', 'stopped', 'expired']);
 const decisionPolicy = z.string().min(1);
@@ -931,6 +964,29 @@ export const assistantsRpc = defineRpcContract({
   globalSettingsGet: { tags: () => ['autonomy-global'], input: z.strictObject({}), output: resultSchema(globalState) },
   globalSettingsSave: {
     input: z.strictObject({ ...globalFields, expectedRevision: revision, requestId: uuid }), output: resultSchema(globalState),
+  },
+  pauseGet: { tags: () => ['pause'], input: z.strictObject({}), output: resultSchema(pauseState) },
+  pauseSet: {
+    input: z.strictObject({ expectedRevision: revision, requestId: uuid, paused: z.boolean(), stopRunning: z.boolean().optional() }),
+    output: resultSchema(pauseSetResult),
+  },
+  pauseResumeRoutines: {
+    input: z.strictObject({ epoch: revision, requestId: uuid,
+      routineIds: z.array(entityId).min(1).max(50).refine(ids => new Set(ids).size === ids.length) }),
+    output: resultSchema(pauseResumeResult),
+  },
+  quotaList: {
+    tags: () => ['quotas'], input: z.strictObject({ refresh: z.boolean().optional() }),
+    output: resultSchema(z.strictObject({ items: z.array(quotaSnapshot) })),
+  },
+  sessionStatus: {
+    tags: ({ assistantId }) => ['session', assistantId, sessionTag(assistantId), 'approvals'], input: z.strictObject(owner),
+    output: resultSchema(sessionStatus),
+  },
+  sessionApply: {
+    input: z.strictObject({ ...owner, expectedDigest: sessionDigest, mode: sessionMode,
+      confirm: z.boolean().optional(), requestId: uuid }),
+    output: resultSchema(z.strictObject({ status: z.literal('applying'), mode: sessionMode })),
   },
   decisionList: {
     tags: () => ['decisions'],

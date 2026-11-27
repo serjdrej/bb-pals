@@ -288,6 +288,12 @@ export function approvalService(bb: BbPluginApi, db: Database, transaction: Tran
     return result;
   }
 
+  function abortSettledForms() {
+    for (const [id, form] of forms) {
+      if (read(id)?.status !== 'pending') form.controller.abort();
+    }
+  }
+
   async function reconcileApprovals(startup = false) {
     if (lifetime.signal.aborted) return;
     const at = now();
@@ -301,9 +307,7 @@ export function approvalService(bb: BbPluginApi, db: Database, transaction: Tran
       return interrupted.length + expired.length;
     });
     if (changed) invalidate();
-    for (const [id, form] of forms) {
-      if (read(id)?.status !== 'pending') form.controller.abort();
-    }
+    abortSettledForms();
     const rows = db.prepare(`SELECT id FROM assistant_approvals WHERE status='pending' ORDER BY created_at,id`).all() as { id: string }[];
     for (const { id } of rows) {
       if (lifetime.signal.aborted) return;
@@ -335,7 +339,7 @@ export function approvalService(bb: BbPluginApi, db: Database, transaction: Tran
     for (const { controller } of forms.values()) controller.abort();
   });
   return {
-    canConfigure, requestApproval, reconcileApprovals,
+    canConfigure, requestApproval, reconcileApprovals, abortSettledForms,
     approvalList({ assistantId, status, cursor, limit = 50 }: RpcInput<'approvalList'>): RpcData<'approvalList'> {
       const filter = hashDto({ assistantId, status });
       const last = cursor === undefined ? null : readCursor(cursor, filter);

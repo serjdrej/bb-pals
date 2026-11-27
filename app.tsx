@@ -20,7 +20,7 @@ import { prepareTemplateInterview } from './panel-session.ts';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
 import { assistantsThreadTabRef } from './handoff-target.ts';
 import { approvalRendererId, assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
-import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, handoffMenuPanel, handoffMessageSource, inboxBadge, inboxPath, profileStatus, resolveProfile,
+import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, handoffMenuPanel, handoffMessageSource, inboxBadge, inboxPath, profileStatus, resolveProfile, sessionApplyInput,
   sidebarViewport, templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from './use-assistant-attention.ts';
 import { useVisiblePolling } from './use-visible-polling.ts';
@@ -167,6 +167,55 @@ function ReadScreen({ state, fetching, onAction }: {
       </section>
     </div>
   );
+}
+
+function SessionFreshnessBanner({ assistantId }: { assistantId: string }) {
+  const rpc = useRpc<typeof assistantsRpc>();
+  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'sessionStatus', input: { assistantId } });
+  const [confirmDigest, setConfirmDigest] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const submitting = useRef(false);
+  const session = query.data?.ok ? query.data.data : undefined;
+  if (!session || (session.status !== 'stale' && session.status !== 'applying') && !error) return null;
+  const confirming = confirmDigest === session.desiredDigest;
+
+  async function apply(mode: 'release' | 'clear') {
+    if (!session || submitting.current || (mode === 'release' ? !session.canRelease : !session.canClear || !confirming)) return;
+    submitting.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const input = sessionApplyInput(assistantId, session.desiredDigest, mode, crypto.randomUUID());
+      const response = await rpc.call('sessionApply', input);
+      if (!response.ok) setError(response.message);
+      setConfirmDigest(undefined);
+      await query.refetch();
+    } catch { setError('Не удалось проверить применение настроек.'); }
+    finally { submitting.current = false; setBusy(false); }
+  }
+
+  return <div className="assistants-session-banner" aria-live="polite">
+    {session.status === 'applying' && <span>Применятся со следующим сообщением</span>}
+    {session.status === 'stale' && <>
+      <div className="assistants-session-actions">
+        <span>Настройки обновлены</span>
+        <button type="button" className="assistants-button" disabled={busy || !session.canRelease}
+          title="Применится со следующим сообщением, история сохранится" onClick={() => void apply('release')}>Применить к чату</button>
+        <button type="button" className="assistants-button" disabled={busy || !session.canClear} aria-expanded={confirming}
+          onClick={() => setConfirmDigest(confirming ? undefined : session.desiredDigest)}>Начать с чистого контекста</button>
+      </div>
+      {session.blockedReason && <small>{session.blockedReason}</small>}
+      {confirming && <div className="assistants-session-actions">
+        <span>История останется видна вам. Модель начнёт новый контекст со следующим сообщением.</span>
+        <button type="button" className="assistants-button" disabled={busy}
+          onClick={() => setConfirmDigest(undefined)}>Отмена</button>
+        <button type="button" className="assistants-button" disabled={busy || !session.canClear}
+          onClick={() => void apply('clear')}>Подтвердить сброс</button>
+      </div>}
+    </>}
+    {error && <small role="alert">{error}</small>}
+  </div>;
 }
 
 function Assistants({ subPath }: PluginNavPanelProps) {
@@ -499,7 +548,10 @@ function Assistants({ subPath }: PluginNavPanelProps) {
       {view === 'routines' ? <RoutinesPanel key={profile.id} profile={profile} onBadgeChange={refreshBadges}
         onOpenRoot={() => open(profile.id, 'heading')} /> :
         view === 'memory' ? <MemoryPanel key={selected.id} assistantId={selected.id} /> : selected.threadId ? (
-        <ThreadChat key={selected.threadId} threadId={selected.threadId} variant="full" className="min-h-0 flex-1" />
+        <>
+          {!selected.archived && <SessionFreshnessBanner key={'session:' + selected.threadId} assistantId={selected.id} />}
+          <ThreadChat key={selected.threadId} threadId={selected.threadId} variant="full" className="min-h-0 flex-1" />
+        </>
       ) : (
         <FirstChat key={selected.id} profile={selected} onAdapt={() => open(profile.id + '/adapt', 'heading')} onStarted={async threadId => {
           await list.refetch();

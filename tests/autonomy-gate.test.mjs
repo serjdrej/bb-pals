@@ -193,7 +193,7 @@ test('expiry creates an ordinary inbox card alongside the expired decision', asy
 test('a cached quota can defer without dispatch and a policy save rechecks it immediately', async t => {
   const h = await autonomyFixture(t);
   h.db.prepare(`INSERT INTO assistant_quota_snapshots(resource_id,plugin_id,provider_id,host_id,status,remaining_pct,observed_at,fetched_at,raw_json)
-    VALUES ('resource','provider-codex','codex','host_test','available',2,?,?,'{}')`).run(h.now(), h.now());
+    VALUES ('resource','provider-codex','codex','host_test','ok',2,?,?,'{}')`).run(h.now(), h.now());
   const deferred = await h.invokeTool(tools.launch, h.task);
   assert.equal(deferred.status, 'deferred');
   assert.ok(deferred.deferredUntil > h.now());

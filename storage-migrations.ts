@@ -405,4 +405,10 @@ CREATE TABLE assistant_autonomy_receipts (
   created_at INTEGER NOT NULL
 );
 `,
+`ALTER TABLE assistant_pause_routines ADD COLUMN binding_digest TEXT;
+ALTER TABLE assistant_pause_routines ADD COLUMN paused_fingerprint TEXT;
+ALTER TABLE assistant_root_sessions ADD COLUMN desired_digest TEXT;
+ALTER TABLE assistant_root_sessions ADD COLUMN prepared_at INTEGER;
+ALTER TABLE assistant_root_sessions ADD COLUMN confirmed_by TEXT;
+ALTER TABLE assistant_root_sessions ADD COLUMN idle_since INTEGER;`,
 ];

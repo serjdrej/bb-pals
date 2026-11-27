@@ -126,7 +126,7 @@ test('migration v1 → v8 preserves the profile and records all eight pinned SQL
   reload();
   assert.deepEqual(await call('list'), expected);
   const hashes = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(r => r.statement_hash);
-  assert.deepEqual(hashes, [
+  assert.deepEqual(hashes.slice(0, 8), [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
     '2c38e821433f0c3d7c36d66a3bd5db66d223a7a2f7c6907035fd3c5a182dc356',
@@ -249,6 +249,7 @@ test('populated v6 → v7 rolls back on error, preserves old rows, and reopens c
 });
 
 test('fresh v7 and populated v7 → v8 databases pass integrity checks and reopen idempotently', t => {
+  const v8 = storageMigrations.slice(0, 8);
   const directory = mkdtempDisposableSync(join(tmpdir(), 'assistants-v8-'));
   const path = join(directory.path, 'fixture.db');
   let db = new DatabaseSync(path);
@@ -270,7 +271,7 @@ test('fresh v7 and populated v7 → v8 databases pass integrity checks and reope
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
   const before = new Map(tables.map(({ name }) => [name, rows(name)]));
   const trigger = db.prepare("SELECT sql FROM sqlite_schema WHERE name='profile_edit_revision'").get();
-  migrate(db, storageMigrations);
+  migrate(db, v8);
   const journal = rows('_bb_migrations');
   assert.equal(journal.length, 8);
   for (const [table, entries] of before) {
@@ -289,7 +290,7 @@ test('fresh v7 and populated v7 → v8 databases pass integrity checks and reope
   verify();
   db.close();
   db = new DatabaseSync(path);
-  migrate(db, storageMigrations);
+  migrate(db, v8);
   verify();
   assert.deepEqual(rows('_bb_migrations'), journal);
   assert.equal(rows('assistant_profiles')[0].autonomy_revision, 1);

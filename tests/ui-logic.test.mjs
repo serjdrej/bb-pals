@@ -11,7 +11,7 @@ import {
   builderInputs, editBlueprintProfile, finishSidebarDrag, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
-  rootStartInput, routineInputs, sidebarDragWidth, sidebarKeyWidth, sidebarViewport, snoozeOptions, syncSidebarRail, timeToMinutes, toggleSidebarRail,
+  rootStartInput, routineInputs, sessionApplyInput, sidebarDragWidth, sidebarKeyWidth, sidebarViewport, snoozeOptions, syncSidebarRail, timeToMinutes, toggleSidebarRail,
   watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
   assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, firstHandoffSubmission, handoffFocusedThread, handoffMenuPanel, handoffMessageSource,
@@ -21,6 +21,17 @@ import { architectBlueprint, assistantId, composerRequest, profileInput } from '
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
 const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+
+test('chat session actions send strict JSON and include confirmation only for clear', () => {
+  const expectedDigest = 'a'.repeat(64);
+  const input = { assistantId, expectedDigest, requestId };
+  for (const [mode, fields] of [['release', {}], ['clear', { confirm: true }]]) {
+    const payload = sessionApplyInput(assistantId, expectedDigest, mode, requestId);
+    assert.deepEqual(payload, { ...input, mode, ...fields });
+    const encoded = JSON.stringify(z.json().parse(payload));
+    assert.deepEqual(assistantsRpc.sessionApply.input.parse(JSON.parse(encoded)), payload);
+  }
+});
 
 test('approval form replies carry only the proof, choice and an optional nonblank note', () => {
   const proof = { approvalId: interviewId, nonce: requestId, hash: 'a'.repeat(64) };

@@ -90,7 +90,10 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
       invalidate(['memory', assistantId, 'work:' + itemId]);
       return result;
     },
-    instructions: (id: string) => snapshot(id).instructions,
+    context(id: string) {
+      const { instructions, omittedActiveCount } = snapshot(id);
+      return { instructions, omittedActiveCount };
+    },
     list({ assistantId }: RpcInput<'memoryList'>) {
       const { instructions, ...view } = snapshot(assistantId);
       return { ...view, maxBlocks: maxMemoryBlocks };

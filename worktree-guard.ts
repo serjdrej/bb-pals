@@ -44,7 +44,8 @@ async function readWorktreePr(bb: BbPluginApi, environmentId: string, signal: Ab
 }
 
 export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transaction,
-  pushTrip: (threadId: string, reason: string) => Promise<unknown>, now = Date.now) {
+  pushTrip: (threadId: string, reason: string) => Promise<unknown>, now = Date.now,
+  invalidate = (tags: string[]) => bb.rpc.experimental_invalidate(tags)) {
   const byId = db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=? AND autonomy_level IS NOT NULL');
   const approval = db.prepare(`SELECT 1 FROM assistant_approvals WHERE assistant_id=? AND thread_id=? AND kind=?
     AND status IN ('approved','executed') AND decided_at>=? AND decided_at<=? LIMIT 1`);
@@ -105,7 +106,7 @@ export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transa
     if (!saved) return;
     if (saved.state === 'tripped') {
       void pushTrip(saved.threadId, saved.summary).catch(() => bb.log.warn('Не удалось отправить срочный push о worktree.'));
-      bb.rpc.experimental_invalidate([autonomyTag(saved.assistantId), 'decisions', 'approvals']);
+      invalidate([autonomyTag(saved.assistantId), 'decisions', 'approvals']);
     }
     if (saved.itemId) bb.rpc.experimental_invalidate(['work:' + saved.itemId, 'inbox']);
   }

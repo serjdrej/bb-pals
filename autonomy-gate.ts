@@ -8,6 +8,7 @@ import { recordDecision } from './decision-log.ts';
 import { activeAutonomySlots, deferredTtlMs, isManagedWorktree, parallelMessage, ticketTtlMs, worktreeProvider } from './dispatch-hook.ts';
 import { inboxTags, readInboxItem, writeInboxItem } from './inbox-service.ts';
 import { modelAdvisor, modelTierOf, recommend } from './model-advisor.ts';
+import { readAdmissionQuota } from './quota-service.ts';
 import { autonomyTag, preferences, type ModelSelection } from './rpc.ts';
 import { payloadHash, spawnInputRejected, type workLaunchService } from './work-launch-service.ts';
 import { autonomyToolNames, type workRoles } from './work-roles.ts';
@@ -65,11 +66,7 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
         if (!manual) model ??= recommend(catalog, 'light').recommendation ?? recommend(catalog, 'deep').recommendation;
       }
     }
-    const quota = model && (db.prepare(`SELECT remaining_pct AS remainingPct, observed_at AS observedAt,resets_at AS resetsAt
-      FROM assistant_quota_snapshots WHERE provider_id=? AND (host_id=? OR host_id IS NULL)
-      ORDER BY fetched_at DESC, observed_at DESC, host_id IS NOT NULL DESC, resource_id LIMIT 1`).get(model.providerId, hostId) as
-      Parameters<typeof evaluateAdmission>[0]['quota'] | undefined);
-    return { projectId, hostId, model, hasCheckout: availability.status === 'available', quota: quota ?? null };
+    return { projectId, hostId, model, hasCheckout: availability.status === 'available' };
   }
 
   async function requestAutonomousLaunch({ assistantId, ...task }: Request, ctx?: PluginAgentToolContext, retryId?: string, recheck = false) {
@@ -100,18 +97,18 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
       const duplicate = !!db.prepare(`SELECT 1 FROM assistant_decisions WHERE assistant_id=? AND dedupe_key=? AND id<>?
         AND action='launch' AND outcome IN ('pending','allowed','deferred')
         AND (outcome='deferred' OR updated_at>?) LIMIT 1`).get(assistantId, task.key, id, at - state.loopWindowHours * 3600000);
+      const quota = target.model && target.hostId ? readAdmissionQuota(db, target.model.providerId, target.hostId, at) : null;
       const admission = evaluateAdmission({ ...state, now: at, timezone, quietHours, globalPaused: global.paused,
         tripped: state.trippedAt !== null, effectiveLevel: level, hasGitWorkspace: target.hasCheckout && !!target.model &&
           !!current.root_thread_id && samePlacement(placement, current), hasHost: !!target.hostId,
         loopBlocked: duplicate || itemTaken, derivedFromAutonomous: derived, maxParallel: global.maxParallel,
         usedToday: usedAutonomyToday(db, assistantId, localDayStartMs(at, timezone), at),
-        activeSlots: activeAutonomySlots(db), quota: target.quota });
+        activeSlots: activeAutonomySlots(db), quota });
       const allowed = admission.outcome === 'allow';
       const outcome = allowed ? 'pending' : admission.outcome;
-      const knownQuota = target.quota?.observedAt != null && target.quota.remainingPct != null &&
-        at - target.quota.observedAt <= 900000 && target.quota.observedAt <= at;
-      const policy = admission.policy ?? (knownQuota ? 'admission' : 'quota_unknown');
-      const reason = admission.policy ? reasons[admission.policy] : 'Зарезервирован автономный запуск.';
+      const policy = admission.policy ?? (quota ? 'admission' : 'quota_unknown');
+      const reason = admission.policy ? reasons[admission.policy] : quota ? 'Зарезервирован автономный запуск.'
+        : 'Запуск зарезервирован. Свежий снимок квоты недоступен.';
       const ticket = allowed ? randomUUID() : null, claimTicket = allowed ? randomUUID() : null;
       const expiresAt = previous?.expires_at ?? (outcome === 'deferred' ? at + deferredTtlMs : null);
       if (previous) db.prepare(`UPDATE assistant_decisions SET level=?,policy=?,outcome=?,reason=?,ticket=?,claim_ticket=?,

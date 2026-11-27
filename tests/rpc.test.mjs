@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { RE2 } from 're2-wasm';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -11,12 +13,89 @@ import { handoffEligibilityInput, handoffPrepareInput, handoffSendInput, templat
   workPrepareInput, workStartInput } from '../ui-logic.ts';
 import { builtinTemplates } from '../builtin-templates.ts';
 import { architectBlueprint, architectWatcher, assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
-import { harness } from './server-fixture.mjs';
+import { harness, migrate } from './server-fixture.mjs';
+import { storageMigrations } from '../storage-migrations.ts';
 
 const save = assistantsRpc.save.input;
 const list = assistantsRpc.list.output;
 const start = assistantsRpc.start.input;
 const initialProfile = { profileRevision: 0, templateId: null, onboardingState: 'none' };
+
+test('pause, quota and session RPC schemas are strict and preserve JSON on the wire', () => {
+  const requestId = 'a931020b-9872-45ac-a8ca-00669fa640a7';
+  const routineId = 'pilot:' + assistantId;
+  const pause = { paused: true, epoch: 1, revision: 1, pausedAt: 50, activeAutonomousCount: 0,
+    routines: [{ routineId, assistantId, wasEnabled: true, pauseResult: 'paused', resumedAt: null }] };
+  const desiredDigest = 'a'.repeat(64);
+  const cases = [
+    ['pauseGet', {}, pause],
+    ['pauseSet', { requestId, expectedRevision: 0, paused: true, stopRunning: true },
+      { ...pause, stoppedCount: 1, stopFailures: [{ threadId: 'thr_auto', code: 'failed' }] }],
+    ['pauseResumeRoutines', { requestId, epoch: 1, routineIds: [routineId] },
+      { epoch: 1, items: [{ routineId, status: 'resumed' }] }],
+    ['quotaList', { refresh: true }, { items: [{ resourceId: 'quota', pluginId: 'provider-codex', providerId: 'codex',
+      hostId: null, status: 'ok', remainingPct: 12.5, resetsAt: 100, observedAt: 50, fetchedAt: 51 }] }],
+    ['sessionStatus', { assistantId }, { status: 'stale', desiredDigest, confirmedDigest: null, preparedDigest: null,
+      omittedActiveCount: 1, canRelease: true, canClear: true, presumedByIdleReaper: false }],
+    ['sessionApply', { requestId, assistantId, expectedDigest: desiredDigest, mode: 'release' },
+      { status: 'applying', mode: 'release' }],
+  ];
+  const roundTrip = value => JSON.parse(JSON.stringify(z.json().parse(value)));
+  for (const [method, input, data] of cases) {
+    const { input: inputSchema, output } = assistantsRpc[method];
+    assert.deepEqual(roundTrip(inputSchema.parse(input)), input, method);
+    const success = { ok: true, data };
+    assert.deepEqual(roundTrip(output.parse(success)), success, method);
+    const failure = { ok: false, code: 'CONFLICT', message: 'Changed', retryable: false, currentRevision: 1 };
+    assert.deepEqual(roundTrip(output.parse(failure)), failure, method);
+    assert.equal(inputSchema.safeParse({ ...input, extra: true }).success, false, method);
+    assert.equal(output.safeParse({ ok: true, data: { ...data, extra: true } }).success, false, method);
+  }
+  assert.deepEqual(assistantsRpc.pauseGet.tags(), ['pause']);
+  assert.deepEqual(assistantsRpc.quotaList.tags(), ['quotas']);
+  assert.ok(assistantsRpc.sessionStatus.tags({ assistantId }).includes(assistantId));
+  assert.deepEqual(assistantsRpc.quotaList.input.parse({}), {});
+  const resume = assistantsRpc.pauseResumeRoutines.input;
+  assert.equal(resume.safeParse({ requestId, epoch: -1, routineIds: [routineId] }).success, false);
+  assert.equal(resume.safeParse({ requestId, epoch: 1, routineIds: Array.from({ length: 51 }, (_, i) => 'routine-' + i) }).success, false);
+  assert.equal(resume.safeParse({ requestId, epoch: 1, routineIds: [routineId, routineId] }).success, false);
+  assert.equal(assistantsRpc.sessionApply.input.safeParse({ ...cases[5][1], expectedDigest: 'invalid' }).success, false);
+  assert.equal(assistantsRpc.quotaList.output.safeParse({ ok: true, data: { items: [
+    { ...cases[3][2].items[0], accountKey: 'private' },
+  ] } }).success, false);
+});
+
+test('Step 4 upgrades existing v8 data and preserves all eight pinned migration hashes', () => {
+  const hashes = [
+    '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
+    '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
+    '2c38e821433f0c3d7c36d66a3bd5db66d223a7a2f7c6907035fd3c5a182dc356',
+    '7e27a0d9cedaa9fccae2b9e2e74f0dc020a4dcfd94126a39e1ff3ffd14632b48',
+    'bf37f803715004fd4e909696e9fa9d2844831d5f109a1e19b819bf83ab2f029f',
+    '988ab3088cc3c26d95625f7e872021d993eb6047b2b2190e5c592305e45d43a6',
+    '0d37b7e32556c07eddd8390b6160b90115ce8c8d88daca6fbf5ba70f2f13ac67',
+    'cc65e40ac57aba589a002a470bbd73905829ccfee0d70a9555c1ce1407f814f4',
+  ];
+  assert.deepEqual(storageMigrations.slice(0, 8).map(sql => createHash('sha256').update(sql).digest('hex')), hashes);
+  const db = new DatabaseSync(':memory:');
+  try {
+    migrate(db, storageMigrations.slice(0, 8));
+    db.exec(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at) VALUES ('p','Profile','SOP','{}',1);
+      INSERT INTO assistant_root_sessions(assistant_id,root_thread_id,updated_at) VALUES ('p','thr_root',1);
+      INSERT INTO assistant_pause_routines(epoch, routine_id,assistant_id,was_enabled,pause_result,created_at)
+      VALUES (1,'pilot:p','p',1,'paused',1);`);
+    migrate(db, storageMigrations);
+    migrate(db, storageMigrations);
+    assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(db.prepare('SELECT status FROM assistant_root_sessions').get().status, 'unknown');
+    assert.equal(db.prepare('SELECT pause_result FROM assistant_pause_routines').get().pause_result, 'paused');
+    const applied = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(row => row.statement_hash);
+    assert.deepEqual(applied.slice(0, 8), hashes);
+    assert.equal(applied.length, 9);
+  } finally { db.close(); }
+});
 
 test('all autonomy and decision RPC contracts have strict JSON inputs and result schemas', () => {
   const requestId = 'a931020b-9872-45ac-a8ca-00669fa640a7';
