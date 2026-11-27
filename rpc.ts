@@ -227,6 +227,31 @@ const entityId = z.string().min(1).max(128);
 export const handoffSourceTag = (threadId: string) => 'handoff-source:' + threadId;
 const owner = { assistantId: profileId.max(128) };
 const cursor = z.string().min(1).max(2048);
+const autonomyLevel = z.enum(['L0', 'L1', 'L2', 'L3']);
+const autonomyPolicy = z.strictObject({
+  level: autonomyLevel, dailyBudget: z.int().min(1).max(20), loopWindowHours: z.int().min(1).max(72),
+  quotaFloorPct: z.int().min(0).max(95), quotaAction: z.enum(['wait', 'reject']), respectQuiet: z.boolean(),
+});
+export type AutonomyPolicy = z.infer<typeof autonomyPolicy>;
+const autonomyState = autonomyPolicy.extend({
+  autonomyRevision: revision, trippedAt: ms.nullable(), trippedReason: z.string().min(1).nullable(),
+});
+const autonomyMutation = { ...owner, expectedRevision: revision, requestId: uuid };
+const globalFields = { maxParallel: z.int().min(1).max(10), decisionRetentionDays: z.int().min(7).max(365) };
+const globalState = z.strictObject({
+  ...globalFields, paused: z.boolean(), epoch: revision, pausedAt: ms.nullable(), revision, updatedAt: ms,
+});
+const decisionAction = z.enum(['launch', 'approval', 'egress', 'pause', 'resume', 'tripwire', 'config_apply']);
+const decisionOutcome = z.enum(['pending', 'allowed', 'deferred', 'rejected', 'approved', 'denied', 'stopped', 'expired']);
+const decisionPolicy = z.string().min(1);
+const decision = z.strictObject({
+  id: entityId, epoch: revision, assistantId: entityId.nullable(), level: autonomyLevel.nullable(),
+  action: decisionAction, policy: decisionPolicy, outcome: decisionOutcome, reason: z.string(),
+  sourceItemId: entityId.nullable(), threadId: entityId.nullable(), dedupeKey: z.string().nullable(),
+  deferredUntil: ms.nullable(), expiresAt: ms.nullable(), metadata: z.json(), createdAt: ms, updatedAt: ms,
+});
+export type DecisionView = z.infer<typeof decision>;
+export const autonomyTag = (assistantId: string) => 'autonomy:' + assistantId;
 const inboxStatus = z.enum(['open', 'snoozed', 'resolved']);
 export const sourceRef = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('chat') }),
@@ -849,6 +874,32 @@ export const assistantsRpc = defineRpcContract({
     })),
   },
   pushTest: { input: z.strictObject(owner), output: resultSchema(z.strictObject({ channels })) },
+  autonomyGet: {
+    tags: ({ assistantId }) => [autonomyTag(assistantId), 'assistants', 'push', 'decisions'], input: z.strictObject(owner),
+    output: resultSchema(autonomyState.extend({
+      effectiveLevel: autonomyLevel, usedToday: revision, localDayStartMs: ms, timezone: z.string(),
+      availability: z.strictObject({ projectId: entityId.nullable(), hostId: entityId.nullable(),
+        status: z.enum(['available', 'no_git_workspace', 'no_host', 'unavailable']) }),
+    })),
+  },
+  autonomySave: {
+    input: autonomyPolicy.extend({ ...autonomyMutation, confirm: z.boolean().optional() }),
+    output: resultSchema(autonomyState),
+  },
+  autonomyResetTrip: { input: z.strictObject(autonomyMutation), output: resultSchema(autonomyState) },
+  globalSettingsGet: { tags: () => ['autonomy-global'], input: z.strictObject({}), output: resultSchema(globalState) },
+  globalSettingsSave: {
+    input: z.strictObject({ ...globalFields, expectedRevision: revision, requestId: uuid }), output: resultSchema(globalState),
+  },
+  decisionList: {
+    tags: () => ['decisions'],
+    input: z.strictObject({ assistantId: owner.assistantId.optional(), action: decisionAction.optional(),
+      policy: decisionPolicy.max(128).optional(), outcome: decisionOutcome.optional(), since: ms.optional(), until: ms.optional(),
+      cursor: cursor.optional(), limit: z.int().min(1).max(100).optional(),
+    }).refine(input => input.since === undefined || input.until === undefined || input.since <= input.until),
+    output: resultSchema(z.strictObject({ items: z.array(decision).max(100), nextCursor: cursor.nullable() })),
+  },
+  decisionGet: { tags: () => ['decisions'], input: z.strictObject({ decisionId: entityId }), output: resultSchema(decision) },
   memoryList: {
     tags: ({ assistantId }) => ['memory', assistantId],
     input: z.strictObject(owner),

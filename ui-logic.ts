@@ -5,7 +5,12 @@ import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, t
   type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
 import { assistantsRpc, ghPull, handoffExecution, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
-  type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
+  type AutonomyPolicy, type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
+
+export function autonomySaveInput(assistantId: string, expectedRevision: number, requestId: string,
+  policy: AutonomyPolicy, confirm: boolean): RpcInput<'autonomySave'> {
+  return { assistantId, expectedRevision, requestId, ...policy, ...(confirm ? { confirm: true } : {}) };
+}
 
 export const profileGroups = [
   ['active', 'Активные'],

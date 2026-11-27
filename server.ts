@@ -25,6 +25,8 @@ import { attentionService } from './attention-service.ts';
 import { handoffDeliveryError, handoffService } from './handoff-service.ts';
 import { modelAdvisor, modelPlacements } from './model-advisor.ts';
 import { templateService } from './template-service.ts';
+import { autonomyService, readGlobalAutonomy } from './autonomy-service.ts';
+import { getDecision, listDecisions, pruneDecisions } from './decision-log.ts';
 
 async function result<T>(action: () => Promise<T> | T): Promise<Result<T>> {
   try { return { ok: true, data: await action() }; } catch (error) { return failure(error); }
@@ -93,6 +95,17 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   settings.onChange(refresh);
 
   const transaction = immediateTransaction(db);
+  const autonomy = autonomyService(bb, db, transaction, invalidate, options.now);
+  function pruneDecisionLog() {
+    try {
+      if (pruneDecisions(db, (options.now ?? Date.now)())) invalidate(['decisions']);
+    } catch {
+      bb.log.warn('Не удалось очистить журнал решений.');
+    }
+  }
+  pruneDecisionLog();
+  const retentionTimer = setInterval(pruneDecisionLog, 60 * 60 * 1000).unref();
+  bb.onDispose(() => clearInterval(retentionTimer));
   const workThread = db.prepare(`SELECT 1 FROM assistant_work_launches WHERE thread_id=?
     UNION ALL SELECT 1 FROM assistant_inbox_items WHERE work_thread_id=? LIMIT 1`);
   const knownWork = (threadId: string) => !!workThread.get(threadId, threadId);
@@ -708,6 +721,13 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     pushSettingsSave: input => result(() => push.pushSettingsSave(input)),
     pushStatus: () => result(push.pushStatus),
     pushTest: input => result(() => push.pushTest(input)),
+    autonomyGet: input => result(() => autonomy.get(input)),
+    autonomySave: input => result(() => autonomy.save(input)),
+    autonomyResetTrip: input => result(() => autonomy.resetTrip(input)),
+    globalSettingsGet: () => result(() => readGlobalAutonomy(db)),
+    globalSettingsSave: input => result(() => autonomy.globalSave(input)),
+    decisionList: input => result(() => listDecisions(db, input)),
+    decisionGet: ({ decisionId }) => result(() => getDecision(db, decisionId)),
     inboxList: input => result(() => inbox.list(input)),
     inboxGet: input => result(() => inbox.get(input)),
     inboxCounts: input => result(() => inbox.counts(input)),

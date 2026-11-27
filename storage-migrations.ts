@@ -257,4 +257,152 @@ CREATE TABLE assistant_template_receipts (
   created_at INTEGER NOT NULL
 );
 `,
+  `ALTER TABLE assistant_profiles ADD COLUMN autonomy_level TEXT NOT NULL DEFAULT 'L1'
+  CHECK(autonomy_level IN ('L0','L1','L2','L3'));
+ALTER TABLE assistant_profiles ADD COLUMN autonomy_daily_budget INTEGER NOT NULL DEFAULT 3
+  CHECK(typeof(autonomy_daily_budget)='integer' AND autonomy_daily_budget BETWEEN 1 AND 20);
+ALTER TABLE assistant_profiles ADD COLUMN autonomy_loop_window_hours INTEGER NOT NULL DEFAULT 6
+  CHECK(typeof(autonomy_loop_window_hours)='integer' AND autonomy_loop_window_hours BETWEEN 1 AND 72);
+ALTER TABLE assistant_profiles ADD COLUMN autonomy_quota_floor_pct INTEGER NOT NULL DEFAULT 15
+  CHECK(typeof(autonomy_quota_floor_pct)='integer' AND autonomy_quota_floor_pct BETWEEN 0 AND 95);
+ALTER TABLE assistant_profiles ADD COLUMN autonomy_quota_action TEXT NOT NULL DEFAULT 'wait'
+  CHECK(autonomy_quota_action IN ('wait','reject'));
+ALTER TABLE assistant_profiles ADD COLUMN autonomy_respect_quiet INTEGER NOT NULL DEFAULT 1
+  CHECK(autonomy_respect_quiet IN (0,1));
+ALTER TABLE assistant_profiles ADD COLUMN autonomy_tripped_at INTEGER
+  CHECK(autonomy_tripped_at IS NULL OR (typeof(autonomy_tripped_at)='integer' AND autonomy_tripped_at>=0));
+ALTER TABLE assistant_profiles ADD COLUMN autonomy_tripped_reason TEXT
+  CHECK(autonomy_tripped_reason IS NULL OR length(trim(autonomy_tripped_reason))>0);
+ALTER TABLE assistant_profiles ADD COLUMN autonomy_revision INTEGER NOT NULL DEFAULT 0
+  CHECK(typeof(autonomy_revision)='integer' AND autonomy_revision>=0);
+
+CREATE TRIGGER assistant_autonomy_trip_insert BEFORE INSERT ON assistant_profiles
+WHEN (NEW.autonomy_tripped_at IS NULL)<>(NEW.autonomy_tripped_reason IS NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'autonomy trip timestamp and reason must be set together');
+END;
+CREATE TRIGGER assistant_autonomy_trip_update BEFORE UPDATE OF autonomy_tripped_at,autonomy_tripped_reason ON assistant_profiles
+WHEN (NEW.autonomy_tripped_at IS NULL)<>(NEW.autonomy_tripped_reason IS NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'autonomy trip timestamp and reason must be set together');
+END;
+
+ALTER TABLE assistant_work_launches ADD COLUMN autonomy_level TEXT CHECK(autonomy_level IN ('L2','L3'));
+ALTER TABLE assistant_work_launches ADD COLUMN decision_id TEXT;
+ALTER TABLE assistant_work_launches ADD COLUMN claim_ticket TEXT;
+ALTER TABLE assistant_work_launches ADD COLUMN claim_claimed_at INTEGER;
+ALTER TABLE assistant_work_launches ADD COLUMN baseline_head_sha TEXT;
+ALTER TABLE assistant_work_launches ADD COLUMN guard_state TEXT
+  CHECK(guard_state IN ('pending','clean','changed','tripped','unknown'));
+ALTER TABLE assistant_work_launches ADD COLUMN guard_json TEXT;
+ALTER TABLE assistant_work_launches ADD COLUMN guard_checked_at INTEGER;
+CREATE UNIQUE INDEX idx_launch_claim_ticket ON assistant_work_launches(claim_ticket) WHERE claim_ticket IS NOT NULL;
+CREATE INDEX idx_launch_autonomy ON assistant_work_launches(assistant_id,autonomy_level,state);
+
+CREATE TABLE assistant_global_state (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
+  epoch INTEGER NOT NULL DEFAULT 0 CHECK(typeof(epoch)='integer' AND epoch>=0),
+  max_parallel INTEGER NOT NULL DEFAULT 2 CHECK(typeof(max_parallel)='integer' AND max_parallel BETWEEN 1 AND 10),
+  decision_retention_days INTEGER NOT NULL DEFAULT 30
+    CHECK(typeof(decision_retention_days)='integer' AND decision_retention_days BETWEEN 7 AND 365),
+  paused_at INTEGER,
+  revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(revision)='integer' AND revision>=0),
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO assistant_global_state(id) VALUES (1);
+
+CREATE TABLE assistant_pause_routines (
+  epoch INTEGER NOT NULL,
+  routine_id TEXT NOT NULL,
+  assistant_id TEXT NOT NULL,
+  was_enabled INTEGER NOT NULL CHECK(was_enabled IN (0,1)),
+  pause_result TEXT NOT NULL,
+  resumed_at INTEGER,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(epoch,routine_id)
+);
+
+CREATE TABLE assistant_decisions (
+  id TEXT PRIMARY KEY NOT NULL,
+  epoch INTEGER NOT NULL,
+  assistant_id TEXT,
+  level TEXT CHECK(level IN ('L0','L1','L2','L3')),
+  action TEXT NOT NULL CHECK(action IN ('launch','approval','egress','pause','resume','tripwire','config_apply')),
+  policy TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK(outcome IN ('pending','allowed','deferred','rejected','approved','denied','stopped','expired')),
+  reason TEXT NOT NULL,
+  source_item_id TEXT,
+  thread_id TEXT,
+  dedupe_key TEXT,
+  ticket TEXT UNIQUE,
+  claim_ticket TEXT UNIQUE,
+  deferred_until INTEGER,
+  expires_at INTEGER,
+  metadata_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(metadata_json) AND length(CAST(metadata_json AS BLOB))<=8192),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_decisions_created ON assistant_decisions(created_at DESC,id);
+CREATE INDEX idx_decisions_assistant ON assistant_decisions(assistant_id,created_at DESC,id);
+CREATE INDEX idx_decisions_deferred ON assistant_decisions(outcome,deferred_until);
+CREATE INDEX idx_decisions_dedupe ON assistant_decisions(assistant_id,dedupe_key,created_at DESC);
+CREATE INDEX idx_decisions_thread ON assistant_decisions(thread_id);
+
+CREATE TABLE assistant_approvals (
+  id TEXT PRIMARY KEY NOT NULL,
+  decision_id TEXT NOT NULL REFERENCES assistant_decisions(id) ON DELETE CASCADE,
+  assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND length(CAST(payload_json AS BLOB))<=65536),
+  payload_hash TEXT NOT NULL,
+  nonce TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL CHECK(status IN ('pending','approved','denied','executing','executed','failed','uncertain','cancelled','expired')),
+  note TEXT,
+  exec_result_json TEXT,
+  revision INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  executed_at INTEGER,
+  UNIQUE(thread_id,payload_hash)
+);
+CREATE UNIQUE INDEX idx_approvals_pending_thread ON assistant_approvals(thread_id) WHERE status='pending';
+CREATE INDEX idx_approvals_decision ON assistant_approvals(decision_id);
+
+CREATE TABLE assistant_quota_snapshots (
+  resource_id TEXT PRIMARY KEY NOT NULL,
+  plugin_id TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  host_id TEXT,
+  account_key TEXT,
+  status TEXT NOT NULL,
+  remaining_pct REAL,
+  resets_at INTEGER,
+  observed_at INTEGER,
+  raw_json TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL
+);
+
+CREATE TABLE assistant_root_sessions (
+  assistant_id TEXT PRIMARY KEY NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+  root_thread_id TEXT NOT NULL,
+  prepared_digest TEXT,
+  confirmed_digest TEXT,
+  status TEXT NOT NULL DEFAULT 'unknown' CHECK(status IN ('fresh','stale','applying','unknown')),
+  last_applied_mode TEXT,
+  pending_apply_at INTEGER,
+  last_active_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE assistant_autonomy_receipts (
+  request_id TEXT PRIMARY KEY NOT NULL,
+  request_hash TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+`,
 ];

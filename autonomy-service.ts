@@ -1,0 +1,175 @@
+import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import { hashDto, readAutonomyReceipt, writeAutonomyReceipt, type Database, type Invalidate,
+  type StoredProfile, type Transaction } from './assistant-storage.ts';
+import { autonomyRanks, effectiveLevel, localDayStartMs } from './autonomy-policy.ts';
+import { WatchFault } from './automations-adapter.ts';
+import { recordDecision } from './decision-log.ts';
+import { autonomyTag, preferences, type RpcData, type RpcInput } from './rpc.ts';
+
+type ProfileState = RpcData<'autonomySave'>;
+type GlobalState = RpcData<'globalSettingsGet'>;
+type Availability = RpcData<'autonomyGet'>['availability'];
+type Placement = Pick<StoredProfile, 'root_thread_id' | 'preferences_json'>;
+
+function samePlacement(a: Placement, b: Placement) {
+  return a.root_thread_id === b.root_thread_id && a.preferences_json === b.preferences_json;
+}
+
+function promotes(current: ProfileState, target: ProfileState['level']) {
+  return autonomyRanks[target] >= autonomyRanks.L2 && autonomyRanks[target] > autonomyRanks[current.level];
+}
+
+function checkRevision(currentRevision: number, expectedRevision: number) {
+  if (currentRevision !== expectedRevision) throw new WatchFault('CONFLICT', undefined, currentRevision);
+}
+
+export function readGlobalAutonomy(db: Database): GlobalState {
+  const { paused, ...settings } = db.prepare(`SELECT paused,epoch,max_parallel AS maxParallel,
+    decision_retention_days AS decisionRetentionDays,paused_at AS pausedAt,revision,updated_at AS updatedAt
+    FROM assistant_global_state WHERE id=1`).get() as Omit<GlobalState, 'paused'> & { paused: number };
+  return { ...settings, paused: paused === 1 };
+}
+
+export function readAutonomy(db: Database, assistantId: string) {
+  const row = db.prepare(`SELECT autonomy_level AS level,autonomy_daily_budget AS dailyBudget,
+    autonomy_loop_window_hours AS loopWindowHours,autonomy_quota_floor_pct AS quotaFloorPct,
+    autonomy_quota_action AS quotaAction,autonomy_respect_quiet AS respectQuiet,autonomy_revision AS autonomyRevision,
+    autonomy_tripped_at AS trippedAt,autonomy_tripped_reason AS trippedReason,
+    root_thread_id,preferences_json,push_timezone,push_quiet_start,push_quiet_end FROM assistant_profiles WHERE id=?`)
+    .get(assistantId) as (Omit<ProfileState, 'respectQuiet'> & Placement & {
+      respectQuiet: number; push_timezone: string | null; push_quiet_start: number | null; push_quiet_end: number | null;
+    }) | undefined;
+  if (!row) throw new WatchFault('NOT_FOUND');
+  const { root_thread_id, preferences_json, push_timezone, push_quiet_start, push_quiet_end, respectQuiet, ...fields } = row;
+  const state: ProfileState = { ...fields, respectQuiet: respectQuiet === 1 };
+  return {
+    state, root_thread_id, preferences_json,
+    timezone: push_timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    quietHours: push_quiet_start === null || push_quiet_end === null ? null : { start: push_quiet_start, end: push_quiet_end },
+  };
+}
+
+export function usedAutonomyToday(db: Database, assistantId: string, start: number, now: number): number {
+  return (db.prepare(`SELECT count(*) AS count FROM assistant_decisions WHERE assistant_id=? AND action='launch'
+    AND outcome IN ('pending','allowed') AND created_at BETWEEN ? AND ?`).get(assistantId, start, now) as { count: number }).count;
+}
+
+export function autonomyService(bb: BbPluginApi, db: Database, transaction: Transaction, invalidate: Invalidate, now = Date.now) {
+  async function availability(row: Placement): Promise<Availability> {
+    const selected = preferences.parse(JSON.parse(row.preferences_json));
+    let projectId = selected.projectId;
+    let hostId: string | null = null;
+    const signal = AbortSignal.timeout(5000);
+    try {
+      if (row.root_thread_id) {
+        const thread = await bb.sdk.threads.get({ threadId: row.root_thread_id, signal });
+        projectId = thread.projectId;
+        if (thread.archivedAt != null || thread.deletedAt != null) return { projectId, hostId, status: 'unavailable' };
+      }
+      if (!projectId || projectId === 'proj_personal') return { projectId, hostId, status: 'no_git_workspace' };
+      const project = await bb.sdk.projects.get({ projectId, signal });
+      if (project.kind === 'personal' || !project.sources.length) return { projectId, hostId, status: 'no_git_workspace' };
+      const hosts = new Set((await bb.sdk.hosts.list({ signal })).filter(host => host.status === 'connected'
+        && host.lifecycle.phase === 'active').map(host => host.id));
+      const sources = project.sources.filter(source => hosts.has(source.hostId)
+        && (!selected.hostId || selected.hostId === source.hostId));
+      hostId = (sources.find(source => source.isDefault) ?? sources[0])?.hostId ?? null;
+      if (!hostId) return { projectId, hostId, status: 'no_host' };
+      const { checkout } = await bb.sdk.projects.branches({ projectId, hostId, limit: '1', signal });
+      // A worktree needs a base commit. A remote URL alone does not prove a checkout exists.
+      return { projectId, hostId, status: (checkout.kind === 'branch' || checkout.kind === 'detached') && checkout.headSha
+        ? 'available' : 'no_git_workspace' };
+    } catch (cause) {
+      const status = (cause as { status?: number } | null)?.status;
+      return { projectId, hostId, status: status === 404 && hostId ? 'no_git_workspace' : 'unavailable' };
+    }
+  }
+
+  function saveOnce<T extends object>(requestId: string, hash: string, action: (at: number) => T) {
+    return transaction(() => {
+      const receipt = readAutonomyReceipt<T>(db, requestId, hash);
+      if (receipt) return { changed: false, data: receipt };
+      const at = now();
+      const data = action(at);
+      writeAutonomyReceipt(db, requestId, hash, data, at);
+      return { changed: true, data };
+    });
+  }
+
+  return {
+    async get({ assistantId }: RpcInput<'autonomyGet'>): Promise<RpcData<'autonomyGet'>> {
+      const placement = readAutonomy(db, assistantId);
+      const environment = await availability(placement);
+      const { state, timezone, ...current } = readAutonomy(db, assistantId);
+      const at = now();
+      const start = localDayStartMs(at, timezone);
+      return { ...state, timezone, localDayStartMs: start, usedToday: usedAutonomyToday(db, assistantId, start, at),
+        effectiveLevel: effectiveLevel(state.level, state.trippedAt),
+        availability: samePlacement(placement, current) ? environment : { projectId: null, hostId: null, status: 'unavailable' } };
+    },
+    async save(input: RpcInput<'autonomySave'>) {
+      const { assistantId, expectedRevision, requestId, confirm, ...policy } = input;
+      const hash = hashDto({ method: 'autonomySave', input });
+      const receipt = readAutonomyReceipt<ProfileState>(db, requestId, hash);
+      if (receipt) return receipt;
+      const placement = readAutonomy(db, assistantId);
+      checkRevision(placement.state.autonomyRevision, expectedRevision);
+      const promotion = promotes(placement.state, policy.level);
+      if (promotion && confirm !== true) throw new WatchFault('INVALID_CONFIG', 'Подтвердите повышение уровня автономности.');
+      const environment = promotion ? await availability(placement) : null;
+      const saved = saveOnce(requestId, hash, at => {
+        const current = readAutonomy(db, assistantId);
+        const { autonomyRevision, trippedAt, trippedReason, ...previousPolicy } = current.state;
+        checkRevision(autonomyRevision, expectedRevision);
+        if (promotion && !samePlacement(placement, current)) throw new WatchFault('TARGET_CHANGED', 'Проект профиля изменился. Обновите панель.');
+        if (environment && environment.status !== 'available') throw new WatchFault('UNAVAILABLE',
+          'Для уровней L2 и L3 нужны Git-проект и доступная машина.');
+        if (hashDto(policy) === hashDto(previousPolicy)) return current.state;
+        db.prepare(`UPDATE assistant_profiles SET autonomy_level=?,autonomy_daily_budget=?,autonomy_loop_window_hours=?,
+          autonomy_quota_floor_pct=?,autonomy_quota_action=?,autonomy_respect_quiet=?,autonomy_revision=autonomy_revision+1
+          WHERE id=? AND autonomy_revision=?`).run(policy.level, policy.dailyBudget, policy.loopWindowHours, policy.quotaFloorPct,
+          policy.quotaAction, Number(policy.respectQuiet), assistantId, expectedRevision);
+        recordDecision(db, { epoch: readGlobalAutonomy(db).epoch, assistantId, level: policy.level, action: 'config_apply',
+          policy: 'autonomy_settings', outcome: 'allowed', reason: 'Изменены настройки автономности.',
+          metadata: { before: previousPolicy, after: policy } }, at);
+        return { ...policy, autonomyRevision: autonomyRevision + 1, trippedAt, trippedReason };
+      });
+      if (saved.changed && saved.data.autonomyRevision !== expectedRevision) invalidate([autonomyTag(assistantId), 'decisions']);
+      return saved.data;
+    },
+    resetTrip(input: RpcInput<'autonomyResetTrip'>) {
+      const { assistantId, expectedRevision, requestId } = input;
+      const saved = saveOnce(requestId, hashDto({ method: 'autonomyResetTrip', input }), at => {
+        const { state } = readAutonomy(db, assistantId);
+        checkRevision(state.autonomyRevision, expectedRevision);
+        if (state.trippedAt === null) return state;
+        db.prepare(`UPDATE assistant_profiles SET autonomy_tripped_at=NULL,autonomy_tripped_reason=NULL,
+          autonomy_revision=autonomy_revision+1 WHERE id=? AND autonomy_revision=?`).run(assistantId, expectedRevision);
+        recordDecision(db, { epoch: readGlobalAutonomy(db).epoch, assistantId, level: state.level, action: 'tripwire',
+          policy: 'trip_reset', outcome: 'allowed', reason: 'Ограничение автономности снято вручную.',
+          metadata: { trippedAt: state.trippedAt, trippedReason: state.trippedReason } }, at);
+        return { ...state, autonomyRevision: expectedRevision + 1, trippedAt: null, trippedReason: null };
+      });
+      if (saved.changed && saved.data.autonomyRevision !== expectedRevision) invalidate([autonomyTag(assistantId), 'decisions']);
+      return saved.data;
+    },
+    globalSave(input: RpcInput<'globalSettingsSave'>) {
+      const { expectedRevision, requestId, maxParallel, decisionRetentionDays } = input;
+      const saved = saveOnce(requestId, hashDto({ method: 'globalSettingsSave', input }), at => {
+        const current = readGlobalAutonomy(db);
+        checkRevision(current.revision, expectedRevision);
+        if (current.maxParallel === maxParallel && current.decisionRetentionDays === decisionRetentionDays) return current;
+        db.prepare(`UPDATE assistant_global_state SET max_parallel=?,decision_retention_days=?,revision=revision+1,updated_at=?
+          WHERE id=1 AND revision=?`).run(maxParallel, decisionRetentionDays, at, expectedRevision);
+        recordDecision(db, { epoch: current.epoch, action: 'config_apply', policy: 'global_settings', outcome: 'allowed',
+          reason: 'Изменены общие настройки автономности.', metadata: {
+            before: { maxParallel: current.maxParallel, decisionRetentionDays: current.decisionRetentionDays },
+            after: { maxParallel, decisionRetentionDays },
+          } }, at);
+        return { ...current, maxParallel, decisionRetentionDays, updatedAt: at, revision: expectedRevision + 1 };
+      });
+      if (saved.changed && saved.data.revision !== expectedRevision) invalidate(['autonomy-global', 'decisions']);
+      return saved.data;
+    },
+  };
+}

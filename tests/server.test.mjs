@@ -107,7 +107,7 @@ test('v4 indexes scope dedupe by profile and keep a single active launch per ite
   block.run('second', otherId);
 });
 
-test('migration v1 → v7 preserves the profile and records all seven pinned SQL hashes', async t => {
+test('migration v1 → v8 preserves the profile and records all eight pinned SQL hashes', async t => {
   const { call, db, reload } = harness(t, { legacy: true });
   const expected = [{ ...profileInput, ...initialSop, ...initialProfile, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
   assert.deepEqual(await call('list'), expected);
@@ -118,6 +118,9 @@ test('migration v1 → v7 preserves the profile and records all seven pinned SQL
     root_thread_id: null, root_start_nonce: null, instructions_revision: 0, instructions_updated_at: null,
     push_mode: 'off', push_quiet_start: null, push_quiet_end: null, push_timezone: null, push_daily_limit: 10, push_revision: 0,
     template_id: null, onboarding_state: 'none', profile_revision: 0,
+    autonomy_level: 'L1', autonomy_daily_budget: 3, autonomy_loop_window_hours: 6, autonomy_quota_floor_pct: 15,
+    autonomy_quota_action: 'wait', autonomy_respect_quiet: 1, autonomy_tripped_at: null, autonomy_tripped_reason: null,
+    autonomy_revision: 0,
   });
   reload();
   assert.deepEqual(await call('list'), expected);
@@ -130,6 +133,7 @@ test('migration v1 → v7 preserves the profile and records all seven pinned SQL
     'bf37f803715004fd4e909696e9fa9d2844831d5f109a1e19b819bf83ab2f029f',
     '988ab3088cc3c26d95625f7e872021d993eb6047b2b2190e5c592305e45d43a6',
     '0d37b7e32556c07eddd8390b6160b90115ce8c8d88daca6fbf5ba70f2f13ac67',
+    'cc65e40ac57aba589a002a470bbd73905829ccfee0d70a9555c1ce1407f814f4',
   ]);
 });
 
@@ -207,6 +211,7 @@ test('populated v6 → v7 rolls back on error, preserves old rows, and reopens c
   });
   const rows = table => db.prepare('SELECT * FROM ' + table + ' ORDER BY 1').all().map(row => ({ ...row }));
   const v6 = storageMigrations.slice(0, 6);
+  const v7 = storageMigrations.slice(0, 7);
   assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
   migrate(db, v6);
   db.exec(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,watch_revision)
@@ -223,12 +228,12 @@ test('populated v6 → v7 rolls back on error, preserves old rows, and reopens c
   assert.deepEqual(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all(), structure);
   for (const [table, entries] of before) assert.deepEqual(rows(table), entries);
 
-  migrate(db, storageMigrations);
+  migrate(db, v7);
   const journal = rows('_bb_migrations');
   assert.equal(journal.length, 7);
   db.close();
   db = new DatabaseSync(path);
-  migrate(db, storageMigrations);
+  migrate(db, v7);
   assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
   assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
@@ -240,6 +245,92 @@ test('populated v6 → v7 rolls back on error, preserves old rows, and reopens c
   }
   assert.deepEqual({ ...db.prepare('SELECT template_id,onboarding_state,profile_revision FROM assistant_profiles WHERE id=?').get('a') },
     { template_id: null, onboarding_state: 'none', profile_revision: 0 });
+});
+
+test('fresh v7 and populated v7 → v8 databases pass integrity checks and reopen idempotently', t => {
+  const directory = mkdtempDisposableSync(join(tmpdir(), 'assistants-v8-'));
+  const path = join(directory.path, 'fixture.db');
+  let db = new DatabaseSync(path);
+  t.after(() => { try { db.close(); } finally { directory.remove(); } });
+  const rows = table => db.prepare('SELECT * FROM ' + table + ' ORDER BY 1').all();
+  function verify() {
+    assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+    assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  }
+  migrate(db, storageMigrations.slice(0, 7));
+  verify();
+  assert.equal(rows('_bb_migrations').length, 7);
+  db.exec(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,profile_revision)
+    VALUES ('p','Profile','SOP','{}',4,12);
+    INSERT INTO assistant_work_launches(request_id,assistant_id,kind,project_id,request_hash,state,created_at,updated_at)
+    VALUES ('launch','p','work-thread','proj_a','hash','failed',3,4);`);
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
+  const before = new Map(tables.map(({ name }) => [name, rows(name)]));
+  const trigger = db.prepare("SELECT sql FROM sqlite_schema WHERE name='profile_edit_revision'").get();
+  migrate(db, storageMigrations);
+  const journal = rows('_bb_migrations');
+  assert.equal(journal.length, 8);
+  for (const [table, entries] of before) {
+    if (!entries.length) assert.equal(rows(table).length, 0, table);
+    else if (table !== '_bb_migrations') {
+      const cols = Object.keys(entries[0]).join(',');
+      assert.deepEqual(db.prepare(`SELECT ${cols} FROM ${table} ORDER BY 1`).all(), entries, table);
+    }
+  }
+  assert.equal(rows('assistant_work_launches')[0].autonomy_level, null);
+  assert.equal(rows('assistant_profiles')[0].autonomy_level, 'L1');
+  assert.deepEqual(db.prepare("SELECT sql FROM sqlite_schema WHERE name='profile_edit_revision'").get(), trigger);
+  db.exec(`UPDATE assistant_profiles SET autonomy_level='L2',autonomy_daily_budget=5,autonomy_revision=1,
+    autonomy_tripped_at=100,autonomy_tripped_reason='Guard' WHERE id='p'`);
+  assert.equal(rows('assistant_profiles')[0].profile_revision, 12);
+  verify();
+  db.close();
+  db = new DatabaseSync(path);
+  migrate(db, storageMigrations);
+  verify();
+  assert.deepEqual(rows('_bb_migrations'), journal);
+  assert.equal(rows('assistant_profiles')[0].autonomy_revision, 1);
+  assert.equal(rows('assistant_global_state')[0].decision_retention_days, 30);
+});
+
+test('v8 checks autonomy ranges, trip pairs, singleton, tickets and UTF-8 JSON limits', t => {
+  const { db } = harness(t, { legacy: true });
+  for (const assignment of ["autonomy_level='L4'", 'autonomy_daily_budget=0', 'autonomy_daily_budget=20.1',
+    'autonomy_loop_window_hours=73', 'autonomy_quota_floor_pct=96', "autonomy_quota_action='retry'",
+    'autonomy_respect_quiet=2', 'autonomy_revision=-1', "autonomy_tripped_at=-1,autonomy_tripped_reason='reason'",
+    "autonomy_tripped_at=1,autonomy_tripped_reason=''", 'autonomy_tripped_at=1', "autonomy_tripped_reason='reason'"])
+    assert.throws(() => db.exec(`UPDATE assistant_profiles SET ${assignment}`), /CHECK|set together/, assignment);
+  assert.throws(() => db.exec(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,autonomy_tripped_at)
+    VALUES ('p','N','','{}',0,1)`), /set together/);
+  assert.throws(() => db.exec('INSERT INTO assistant_global_state(id) VALUES (2)'), /CHECK/);
+  for (const assignment of ['max_parallel=11','decision_retention_days=6','epoch=-1','paused=2','revision=-1'])
+    assert.throws(() => db.exec(`UPDATE assistant_global_state SET ${assignment}`), /CHECK/, assignment);
+
+  const launch = db.prepare(`INSERT INTO assistant_work_launches(request_id,assistant_id,kind,project_id,request_hash,state,
+    created_at,updated_at,autonomy_level,claim_ticket,guard_state) VALUES (?,?,'work-thread','proj_test','hash','failed',0,0,?,?,?)`);
+  launch.run('r1', assistantId, 'L2', 'ticket', 'pending');
+  assert.throws(() => launch.run('r2', assistantId, 'L3', 'ticket', 'clean'), /UNIQUE/);
+  assert.throws(() => launch.run('r2', assistantId, 'L1', null, 'clean'), /CHECK/);
+  assert.throws(() => launch.run('r2', assistantId, null, null, 'invalid'), /CHECK/);
+
+  const decision = db.prepare(`INSERT INTO assistant_decisions(id,epoch,action,policy,outcome,reason,metadata_json,created_at,updated_at)
+    VALUES (?,0,?,'test',?,'',?,0,0)`);
+  decision.run('d', 'approval', 'pending', JSON.stringify('Ж'.repeat(4095)));
+  assert.throws(() => decision.run('d2', 'launch', 'allowed', JSON.stringify('Ж'.repeat(4096))), /CHECK/);
+  assert.throws(() => decision.run('d2', 'launch', 'allowed', '{'), /CHECK/);
+  assert.throws(() => decision.run('d2', 'spawn', 'allowed', '{}'), /CHECK/);
+  assert.throws(() => decision.run('d2', 'launch', 'none', '{}'), /CHECK/);
+
+  const approval = db.prepare(`INSERT INTO assistant_approvals(id,decision_id,assistant_id,thread_id,kind,title,payload_json,
+    payload_hash,nonce,status,expires_at,created_at) VALUES (?,?,?,'thr_a','command','Title',?,?,?,'pending',1,0)`);
+  approval.run('a', 'd', assistantId, JSON.stringify('Ж'.repeat(32767)), 'hash', 'a');
+  assert.throws(() => approval.run('b', 'd', assistantId, '{}', 'other', 'b'), /UNIQUE/);
+  db.exec("UPDATE assistant_approvals SET status='denied'");
+  assert.throws(() => approval.run('b', 'd', assistantId, '{}', 'hash', 'b'), /UNIQUE/);
+  assert.throws(() => approval.run('b', 'd', assistantId, JSON.stringify('Ж'.repeat(32768)), 'hash2', 'b'), /CHECK/);
+  assert.throws(() => approval.run('b', 'absent', assistantId, '{}', 'hash2', 'b'), /FOREIGN KEY/);
 });
 
 test('v7 enforces origin, UTF-8 object limits, revisions, and cascading targets independently of templates', async t => {

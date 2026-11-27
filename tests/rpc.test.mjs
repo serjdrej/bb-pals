@@ -18,6 +18,53 @@ const list = assistantsRpc.list.output;
 const start = assistantsRpc.start.input;
 const initialProfile = { profileRevision: 0, templateId: null, onboardingState: 'none' };
 
+test('all autonomy and decision RPC contracts have strict JSON inputs and result schemas', () => {
+  const requestId = 'a931020b-9872-45ac-a8ca-00669fa640a7';
+  const expectedRevision = 0;
+  const policy = { level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true };
+  const state = { ...policy, autonomyRevision: 1, trippedAt: null, trippedReason: null };
+  const global = { maxParallel: 2, decisionRetentionDays: 30, paused: false, epoch: 0, pausedAt: null, updatedAt: 0, revision: 0 };
+  const decision = { id: 'decision', epoch: 0, assistantId, level: 'L2', action: 'config_apply', policy: 'autonomy_settings',
+    outcome: 'allowed', reason: 'Saved', sourceItemId: null, threadId: null, dedupeKey: null, deferredUntil: null,
+    expiresAt: null, metadata: { before: 'L1' }, createdAt: 1, updatedAt: 1 };
+  const failure = { ok: false, code: 'CONFLICT', message: 'Revision changed', retryable: false, currentRevision: 1 };
+  const cases = [
+    ['autonomyGet', { assistantId }, { ...state, effectiveLevel: 'L2', usedToday: 0, localDayStartMs: 0, timezone: 'UTC',
+      availability: { projectId: 'proj_test', hostId: 'host_test', status: 'available' } }],
+    ['autonomySave', { assistantId, requestId, expectedRevision, ...policy, confirm: true }, state],
+    ['autonomyResetTrip', { assistantId, requestId, expectedRevision }, state],
+    ['globalSettingsGet', {}, global],
+    ['globalSettingsSave', { requestId, expectedRevision, maxParallel: 2, decisionRetentionDays: 30 }, global],
+    ['decisionList', {}, { items: [decision], nextCursor: null }],
+    ['decisionGet', { decisionId: decision.id }, decision],
+  ];
+  const jsonRoundTrip = value => JSON.parse(JSON.stringify(z.json().parse(value)));
+  for (const [method, input, data] of cases) {
+    const spec = assistantsRpc[method];
+    assert.deepEqual(spec.input.parse(jsonRoundTrip(input)), input, method);
+    const success = { ok: true, data };
+    assert.deepEqual(spec.output.parse(jsonRoundTrip(success)), success, method);
+    assert.deepEqual(spec.output.parse(jsonRoundTrip(failure)), failure, method);
+    assert.equal(spec.input.safeParse({ ...input, extra: true }).success, false, method);
+    assert.equal(spec.output.safeParse({ ok: true, data: { ...data, extra: true } }).success, false, method);
+    assert.equal(spec.output.safeParse({ ...failure, extra: true }).success, false, method);
+  }
+  const invalid = [
+    ['autonomyGet', { assistantId: 'none' }],
+    ...[{ expectedRevision: -1 }, { requestId: 'bad' }, { dailyBudget: 21 }, { dailyBudget: 1.5 }, { loopWindowHours: 0 },
+      { quotaFloorPct: 96 }, { quotaAction: 'continue' }, { level: 'L4' }, { confirm: 'true' }]
+      .map(patch => ['autonomySave', { ...cases[1][1], ...patch }]),
+    ['autonomyResetTrip', { assistantId, requestId }],
+    ['globalSettingsSave', { ...cases[4][1], maxParallel: 0 }],
+    ['globalSettingsSave', { ...cases[4][1], decisionRetentionDays: 366 }],
+    ['decisionList', { since: 2, until: 1 }], ['decisionList', { action: 'spawn' }], ['decisionList', { outcome: 'failed' }],
+    ['decisionList', { limit: 101 }], ['decisionGet', { decisionId: '' }],
+  ];
+  for (const [method, input] of invalid) assert.equal(assistantsRpc[method].input.safeParse(input).success, false, method);
+  assert.equal(assistantsRpc.decisionGet.output.safeParse({ ok: true, data: { ...decision, ticket: 'secret' } }).success, false);
+  assert.equal(assistantsRpc.decisionList.output.safeParse({ ok: true, data: { items: [{ ...decision, claimTicket: 'secret' }], nextCursor: null } }).success, false);
+});
+
 test('handoff RPC inputs are strict and client-built values survive JSON round trips', () => {
   const thread = { kind: 'thread', threadId: 'thr_source' };
   const message = { ...thread, kind: 'message', seq: 4, messageId: 'msg_4' };

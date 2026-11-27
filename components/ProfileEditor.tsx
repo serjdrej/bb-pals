@@ -7,6 +7,7 @@ import { fullTime, omitUndefined, profilePresets } from '../ui-logic.ts';
 import { AssistantAvatar as Avatar } from './AssistantAvatar.tsx';
 import { AvatarPicker } from './AvatarPicker.tsx';
 import { PushSettings } from './PushSettings.tsx';
+import { AutonomySettings } from './AutonomySettings.tsx';
 import { SaveAsTemplateDialog } from './SaveAsTemplateDialog.tsx';
 import { ProjectModelPicker } from './ProjectModelPicker.tsx';
 
@@ -501,6 +502,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         </div>}
       </form>
       {profile && savingTemplate && <SaveAsTemplateDialog profile={profile} onClose={() => setSavingTemplate(false)} />}
+      {profile && <AutonomySettings key={profile.id} assistantId={profile.id} now={now} />}
       {profile && <PushSettings assistantId={profile.id} now={now} />}
     </div>
   );

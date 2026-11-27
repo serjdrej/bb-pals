@@ -40,6 +40,19 @@ export function writeTemplateReceipt(db: Database, requestId: string, hash: stri
     .run(requestId, hash, JSON.stringify(result), now);
 }
 
+export function readAutonomyReceipt<T>(db: Database, requestId: string, hash: string): T | undefined {
+  const row = db.prepare('SELECT request_hash,result_json FROM assistant_autonomy_receipts WHERE request_id=?')
+    .get(requestId) as { request_hash: string; result_json: string } | undefined;
+  if (!row) return undefined;
+  if (row.request_hash !== hash) throw new WatchFault('CONFLICT', 'Ключ запроса уже использован для другой операции.');
+  return JSON.parse(row.result_json) as T;
+}
+
+export function writeAutonomyReceipt(db: Database, requestId: string, hash: string, result: object, now: number) {
+  db.prepare('INSERT INTO assistant_autonomy_receipts(request_id,request_hash,result_json,created_at) VALUES (?,?,?,?)')
+    .run(requestId, hash, JSON.stringify(result), now);
+}
+
 type StoredSeed = { id: string; assistant_id: string; revision: number; definition_json: string };
 
 export function seedView(row: StoredSeed): RoutineSeedView {

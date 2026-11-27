@@ -7,7 +7,7 @@ import { assistantsThreadTabRef } from '../handoff-target.ts';
 import { createHandoffChannel, newHandoffDraft, stashHandoffDraft, takeHandoffDraft } from '../handoff-store.ts';
 import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
 import {
-  appliedRoutineState, assistantRoute, attentionBadge, automaticRailScope, automationUrl, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
+  appliedRoutineState, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
   builderInputs, editBlueprintProfile, finishSidebarDrag, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
@@ -21,6 +21,19 @@ import { architectBlueprint, assistantId, composerRequest, profileInput } from '
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
 const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+
+test('autonomy read, save and reset payloads are JSON-safe with and without promotion confirmation', () => {
+  const policy = { level: 'L1', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 0, quotaAction: 'reject', respectQuiet: false };
+  const save = autonomySaveInput(assistantId, 12, requestId, policy, false);
+  const promote = autonomySaveInput(assistantId, 12, requestId, { ...policy, level: 'L3' }, true);
+  assert.deepEqual(save, { assistantId, expectedRevision: 12, requestId, ...policy });
+  assert.equal(Object.hasOwn(save, 'confirm'), false);
+  assert.equal(promote.confirm, true);
+  for (const [method, input] of [['autonomyGet', { assistantId }], ['autonomySave', save], ['autonomySave', promote],
+    ['autonomyResetTrip', { assistantId, expectedRevision: 12, requestId }]]) {
+    assert.deepEqual(assistantsRpc[method].input.parse(JSON.parse(JSON.stringify(z.json().parse(input)))), input, method);
+  }
+});
 
 test('message actions bind the original thread and steer sequence, and quarantine oversized selections', () => {
   const threadId = 'thr_source';
