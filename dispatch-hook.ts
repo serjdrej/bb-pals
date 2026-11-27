@@ -31,7 +31,8 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, tr
   const binding = db.prepare(`SELECT p.id, p.autonomy_level AS level, p.autonomy_tripped_at AS trippedAt
     FROM assistant_profiles p WHERE p.root_thread_id=?
     UNION ALL
-    SELECT p.id, min(p.autonomy_level,l.autonomy_level), p.autonomy_tripped_at
+    SELECT p.id, min(p.autonomy_level,l.autonomy_level),
+      CASE WHEN l.guard_state='tripped' THEN l.guard_checked_at ELSE p.autonomy_tripped_at END
     FROM assistant_work_launches l JOIN assistant_profiles p ON p.id=l.assistant_id
       LEFT JOIN assistant_decisions d ON d.id=l.decision_id AND d.outcome='allowed'
     WHERE l.autonomy_level IS NOT NULL AND ((l.state='linked' AND l.thread_id=?) OR
@@ -80,14 +81,6 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, tr
       });
       if (ctx.initiator === 'system' || (ctx.initiator === 'user' && ctx.originPluginId !== 'automations')) return proceed;
       const { paused, epoch } = readGlobalAutonomy(db);
-      if (paused && ctx.originPluginId === 'automations' &&
-        db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=?').get(ctx.thread.id))
-        return reject('Автономность помощников приостановлена.');
-      if (paused && ctx.initiator !== 'user' && db.prepare(`SELECT 1 FROM assistant_work_launches
-        WHERE thread_id=? AND autonomy_level IS NOT NULL
-        UNION ALL SELECT 1 FROM assistant_decisions d JOIN assistant_work_launches l ON l.decision_id=d.id
-        WHERE d.thread_id=? AND l.state='submitting' AND l.autonomy_level IS NOT NULL LIMIT 1`).get(ctx.thread.id, ctx.thread.id))
-        return reject('Автономность помощников приостановлена.');
       if (ctx.initiator === 'agent' && ctx.senderThreadId && ctx.senderThreadId !== ctx.thread.id) {
         const sender = findBinding(ctx.senderThreadId);
         if (sender) {
@@ -101,6 +94,14 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, tr
           return allowed ? proceed : reject(reason);
         }
       }
+      if (paused && ctx.originPluginId === 'automations' &&
+        db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=?').get(ctx.thread.id))
+        return reject('Автономность помощников приостановлена.');
+      if (paused && db.prepare(`SELECT 1 FROM assistant_work_launches
+        WHERE thread_id=? AND autonomy_level IS NOT NULL
+        UNION ALL SELECT 1 FROM assistant_decisions d JOIN assistant_work_launches l ON l.decision_id=d.id
+        WHERE d.thread_id=? AND l.state='submitting' AND l.autonomy_level IS NOT NULL LIMIT 1`).get(ctx.thread.id, ctx.thread.id))
+        return reject('Автономность помощников приостановлена.');
       return proceed;
     } catch {
       return ours ? reject('Не удалось проверить билет автономного запуска.') : proceed;

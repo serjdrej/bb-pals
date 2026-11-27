@@ -90,6 +90,9 @@ test('pause commits the epoch, cancels approvals and their forms, and stops only
     reason: '', metadata: h.task }, h.now());
 
   assert.equal((await h.rpc('pauseGet', {})).activeAutonomousCount, 2);
+  const reads = h.threads.list.mock.calls.map(({ arguments: [args] }) => args)
+    .filter(args => args.threadIds?.includes(active.id) && args.originPluginId);
+  assert.equal(reads.at(-1).limit, 200);
   const input = { paused: true, expectedRevision: 0, stopRunning: true, requestId: randomUUID() };
   assert.equal((await h.call('pauseSet', input, { kind: 'plugin', pluginId: 'foreign' })).code, 'FORBIDDEN');
   const [result, replay] = await Promise.all([h.rpc('pauseSet', input), h.rpc('pauseSet', input)]);

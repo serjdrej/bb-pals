@@ -30,7 +30,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
   }) {
   const bindings = db.prepare(`SELECT id AS routineId,assistant_id AS assistantId,project_id AS projectId,
     automation_id AS automationId,revision,external_fingerprint AS fingerprint,state FROM assistant_routines
-    WHERE state NOT IN ('deleted','detached')
+    WHERE automation_id IS NOT NULL AND state NOT IN ('deleted','detached')
     UNION ALL
     SELECT 'pilot:' || p.id,p.id,p.watch_project_id,p.watch_automation_id,p.watch_revision,NULL,'pilot'
     FROM assistant_profiles p WHERE p.watch_project_id IS NOT NULL AND p.watch_automation_id IS NOT NULL
@@ -94,7 +94,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       try {
         const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]);
         const rows = await bb.sdk.threads.list({ threadIds: [...projects.keys()], originPluginId: bb.pluginId,
-          archived: false, includeHidden: true, signal });
+          archived: false, includeHidden: true, limit: 200, signal });
         found.push(...rows.filter(row => projects.get(row.id) === row.projectId && row.originPluginId === bb.pluginId &&
           row.archivedAt == null && row.deletedAt == null && !row.parentThreadId && !row.sourceThreadId &&
           row.originKind !== 'fork' && row.lifecycleOwnerThreadId == null && (row.status === 'active' || row.status === 'starting')));

@@ -293,6 +293,37 @@ test('reserved requests replay after reload and competing configuration edits ar
   assert.equal((await h.call('routineUpdate', { ...cas(row), patch: { name: 'stale' } })).code, 'CONFLICT');
 });
 
+test('pause prevents enable and automatic ritual creation when a waiting root binds', async t => {
+  const h = await fixture(t);
+  const row = unwrap(await h.create({ ...spec, enabled: false }));
+  const ritual = unwrap(await h.create({ kind: 'ritual', projectId, name: 'Pending', trigger, enabled: true, prompt: 'Summary' }));
+  const paused = unwrap(await h.call('pauseSet', { paused: true, expectedRevision: 0, requestId: rid() }));
+  assert.ok(!paused.routines.some(item => item.routineId === ritual.routineId));
+  const operations = h.rows('assistant_routine_ops').length;
+  assert.equal((await h.call('routineSetEnabled', { ...cas(row), enabled: true })).code, 'BUSY');
+  assert.equal((await h.create()).code, 'BUSY');
+  await h.call('start', { id: assistantId, request: composerRequest });
+  await flush();
+  assert.equal(h.rows('assistant_routine_ops').length, operations);
+  assert.equal(h.records.size, 1);
+});
+
+test('paused and revoked scheduled watcher ticks cannot publish a new observation', async t => {
+  const h = await fixture(t);
+  const row = unwrap(await h.create());
+  await h.tick(row, 'run_first');
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  h.sample(async args => { entered.resolve(); await release.promise; return sample('v2')(args); });
+  const tick = h.tick(row, 'run_collecting');
+  await entered.promise;
+  h.db.exec('UPDATE assistant_global_state SET epoch=epoch+1,paused=1');
+  assert.equal((await h.tick(row, 'run_paused')).stdout, '');
+  h.db.exec('UPDATE assistant_global_state SET paused=0');
+  release.resolve();
+  assert.equal((await tick).stdout, '');
+  assert.deepEqual(h.rows('assistant_routine_ops').filter(op => op.action === 'tick').map(op => op.request_id), ['tick/run_first']);
+});
+
 test('ritual waits for a root then uses the actual root environment and execution options', async t => {
   const rootProject = 'proj_actual';
   const h = await fixture(t, { extraProjects: [rootProject] });

@@ -26,7 +26,9 @@ const publicFields = `id,epoch,assistant_id AS assistantId,level,action,policy,o
   metadata_json,created_at AS createdAt,updated_at AS updatedAt`;
 type DecisionRow = Omit<DecisionView, 'metadata'> & { metadata_json: string };
 function view({ metadata_json, ...row }: DecisionRow): DecisionView {
-  return { ...row, metadata: JSON.parse(metadata_json) };
+  const metadata = JSON.parse(metadata_json, (key, value) =>
+    ['ticket', 'claim_ticket', 'claimTicket', 'nonce'].includes(key) ? undefined : value);
+  return { ...row, metadata };
 }
 
 const position = z.strictObject({ id: z.string().min(1).max(128), createdAt: z.int().nonnegative(), filter: z.string().length(64) });
@@ -75,10 +77,14 @@ export function getDecision(db: Database, id: string): DecisionView {
 }
 
 const complete = `outcome NOT IN ('pending','deferred')`;
+const activeLinked = `l.state='linked' AND l.settled_at IS NULL AND l.observe_state NOT IN ('failed','gone','settled_idle')
+  AND d.epoch=(SELECT epoch FROM assistant_global_state)`;
 const prunable = `${complete} AND NOT EXISTS (SELECT 1 FROM assistant_approvals a
   WHERE a.decision_id=d.id AND a.status IN ('pending','executing')) AND NOT EXISTS (
     SELECT 1 FROM assistant_work_launches l WHERE l.assistant_id=d.assistant_id AND l.autonomy_level IS NOT NULL
-    AND l.decision_id=d.id AND l.state IN ('reserved','submitting'))`;
+    AND l.decision_id=d.id AND (l.state IN ('reserved','submitting') OR (${activeLinked}))) AND NOT EXISTS (
+    SELECT 1 FROM assistant_work_launches l WHERE d.action='approval' AND l.thread_id=d.thread_id
+      AND l.autonomy_level='L3' AND ${activeLinked})`;
 const batchSize = 500;
 const completedLimit = 20_000;
 const dayMs = 24 * 60 * 60 * 1000;

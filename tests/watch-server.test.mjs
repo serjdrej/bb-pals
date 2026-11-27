@@ -377,6 +377,14 @@ test('badge summaries group by project, expire, invalidate and degrade independe
   assert.equal((await read())[0].paused, true);
 });
 
+test('the legacy watch panel cannot enable the pilot during emergency pause', async t => {
+  const h = await setup(t);
+  h.a.enabled = false;
+  h.db.exec('UPDATE assistant_global_state SET paused=1');
+  assert.equal((await h.call('watchSetEnabled', { ...bound, expectedEnabled: false, enabled: true })).code, 'BUSY');
+  assert.ok(!h.calls.some(call => call.method === 'automations_resume'));
+});
+
 test('an invalidated badge request cannot report the old schedule state', async t => {
   const h = await setup(t);
   const beforePause = structuredClone(h.a);

@@ -94,6 +94,10 @@ test('pause or a changed epoch revokes autonomous tickets while manual and syste
   h.db.exec("UPDATE assistant_work_launches SET state='linked',observe_state='working',thread_id='thr_target'");
   const autonomous = { experimental_submission: null, originPluginId: null };
   assert.equal(h.answer({ ...autonomous, initiator: 'agent' }), 'reject');
+  assert.equal(h.answer({ ...autonomous, initiator: 'user', originPluginId: 'automations' }), 'reject');
+  assert.equal(h.answer({ ...autonomous, initiator: 'agent', senderThreadId: h.root.id }), 'reject');
+  const egress = await h.rpc('decisionList', { action: 'egress', policy: 'global_pause' });
+  assert.equal(egress.items[0].threadId, target.id);
   assert.equal(h.answer(autonomous), 'proceed');
   h.db.exec("UPDATE assistant_work_launches SET state='submitting',observe_state=NULL,thread_id=NULL; UPDATE assistant_global_state SET paused=0,epoch=1");
   assert.equal(h.answer(), 'reject');

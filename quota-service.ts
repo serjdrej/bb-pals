@@ -69,17 +69,18 @@ export function quotaService(bb: BbPluginApi, db: Database, transaction: Transac
 
   async function poll(refresh: boolean) {
     if (lifetime.signal.aborted) return;
-    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(refreshTimeoutMs)]);
+    const requestSignal = () => AbortSignal.any([lifetime.signal, AbortSignal.timeout(refreshTimeoutMs)]);
     const sdk = bb.sdk.plugins;
     let pluginIds: string[];
     try {
-      const discovered = await sdk.experimental_discoverRpc({ method: listMethod, signal });
+      const discovered = await sdk.experimental_discoverRpc({ method: listMethod, signal: requestSignal() });
       pluginIds = [...new Set(discovered.flatMap(({ pluginId }) => entityId.safeParse(pluginId).success ? [pluginId] : []))];
     } catch {
       if (!lifetime.signal.aborted) bb.log.debug('Не удалось обнаружить источники квот.');
       return;
     }
     const inventories = await collect(pluginIds, async pluginId => {
+      const signal = requestSignal();
       try {
         signal.throwIfAborted();
         const { resources } = await sdk.callRpc({ pluginId, method: listMethod, input: {}, outputSchema: inventory, signal });
@@ -89,6 +90,7 @@ export function quotaService(bb: BbPluginApi, db: Database, transaction: Transac
     const snapshots = await collect(inventories.flatMap(({ pluginId, resources }) =>
       (resources ?? []).map(item => ({ pluginId, item }))), async ({ pluginId, item }) => {
       let response: z.infer<typeof measurement> | null = null;
+      const signal = requestSignal();
       try {
         signal.throwIfAborted();
         response = await sdk.callRpc({ pluginId, method: getMethod, input: { resourceId: item.id, refresh },

@@ -10,7 +10,7 @@ export type AutonomyLevel = keyof typeof autonomyRanks;
 export type QuietHours = { start: number; end: number };
 
 export function effectiveLevel(level: AutonomyLevel, trippedAt: number | null): AutonomyLevel {
-  return trippedAt === null ? level : 'L1';
+  return trippedAt !== null && level > 'L1' ? 'L1' : level;
 }
 
 function wallClock(timezone: string) {

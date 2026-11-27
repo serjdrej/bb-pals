@@ -56,6 +56,8 @@ test('today and decision journal RPC inputs satisfy strict JSON before round-tri
   assert.equal(Object.hasOwn(invocations[3][1], 'note'), false);
   assert.equal(invocations[4][1].note, 'revise');
   assert.equal(Object.hasOwn(invocations[7][1], 'stopRunning'), false);
+  assert.equal(todayInputs.pause(0, requestId, true).stopRunning, true);
+  assert.equal(todayInputs.pause(0, requestId, true, false).stopRunning, false);
   assert.deepEqual(invocations[10][1], {});
   assert.deepEqual(invocations[11][1], { ...filters, cursor: 'page' });
 });

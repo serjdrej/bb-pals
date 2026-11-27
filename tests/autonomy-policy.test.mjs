@@ -97,9 +97,9 @@ for (const [timezone, at, start, end, expected] of [
   assert.equal(quietWindowEndMs(Date.parse(at), timezone, { start, end }), expected === null ? null : Date.parse(expected));
 });
 
-test('tripwire effective level is L1 independently of the configured level', () => {
+test('tripwire caps autonomy at L1 and preserves an explicit L0 downgrade', () => {
   for (const level of ['L0', 'L1', 'L2', 'L3']) {
     assert.equal(effectiveLevel(level, null), level);
-    assert.equal(effectiveLevel(level, 0), 'L1');
+    assert.equal(effectiveLevel(level, 0), level === 'L0' ? 'L0' : 'L1');
   }
 });

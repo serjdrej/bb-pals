@@ -32,7 +32,8 @@ test('decision log writes JSON, filters by all selectors and paginates determini
   const log = (id, at, patch = {}) => recordDecision(h.db, { ...baseDecision, ...owner, id, ...patch }, at);
   log('earlier', now - day);
   log('same-b', now);
-  log('same-a', now, { ticket: 'submission-secret', claimTicket: 'claim-secret', metadata: { notes: ['Ж', null] } });
+  log('same-a', now, { ticket: 'submission-secret', claimTicket: 'claim-secret',
+    metadata: { notes: ['Ж', null, { ticket: 'submission-secret', claim_ticket: 'claim-secret', nonce: 'form-secret' }] } });
   log('too-new', now + 1);
   log('too-old', now - day - 1);
   log('another-assistant', now, { assistantId: 'thr_other' });
@@ -51,10 +52,21 @@ test('decision log writes JSON, filters by all selectors and paginates determini
     assert.equal((await h.call('decisionList', input)).code, 'INVALID_CONFIG');
   const view = await h.rpc('decisionGet', { decisionId: 'same-a' });
   assert.deepEqual(view, getDecision(h.db, 'same-a'));
-  assert.deepEqual(view.metadata, { notes: ['Ж', null] });
+  assert.deepEqual(view.metadata, { notes: ['Ж', null, {}] });
+  assert.doesNotMatch(JSON.stringify([view, items]), /submission-secret|claim-secret|form-secret/);
   assert.equal(Object.hasOwn(view, 'ticket'), false);
   assert.equal(Object.hasOwn(view, 'claimTicket'), false);
   assert.equal((await h.call('decisionGet', { decisionId: 'absent' })).code, 'NOT_FOUND');
+});
+
+test('policy changes, trip reset and global limits require a client caller', async t => {
+  const h = fixture(t);
+  for (const [method, input] of [['autonomySave', { ...owner, ...policy, level: 'L3', confirm: true }],
+    ['autonomyResetTrip', owner], ['globalSettingsSave', { maxParallel: 10, decisionRetentionDays: 7 }]]) {
+    const reply = await h.call(method, { ...input, ...mutation() }, { kind: 'plugin', pluginId: 'foreign' });
+    assert.equal(reply.code, 'FORBIDDEN');
+  }
+  assert.equal(h.count('assistant_autonomy_receipts'), 0);
 });
 
 test('profile policy uses independent CAS, persistent receipts and audit entries only on changes', async t => {

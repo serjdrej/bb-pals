@@ -58,6 +58,12 @@ export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: T
           const hash = payloadHash(params), latest = lastReport(db, grant.requestId);
           if (latest?.payload_hash === hash && launch.result_item_id)
             return { itemId: launch.result_item_id, reportSeq: latest.seq, requestId: grant.requestId, autonomy: launch.autonomy_level };
+          if (launch.autonomy_level && !db.prepare(`SELECT 1 FROM assistant_work_launches l
+            JOIN assistant_decisions d ON d.id=l.decision_id JOIN assistant_global_state g ON g.epoch=d.epoch
+            JOIN assistant_profiles p ON p.id=l.assistant_id WHERE l.request_id=? AND d.outcome='allowed'
+            AND g.paused=0 AND p.autonomy_level IN ('L2','L3') AND p.autonomy_tripped_at IS NULL
+            AND l.guard_state IS NOT 'tripped' AND l.environment_id=?`).get(grant.requestId, thread.environmentId))
+            return { revoked: true as const, requestId: grant.requestId };
           const now = Date.now();
           db.prepare('DELETE FROM assistant_report_writes WHERE at<=?').run(now - 600000);
           const recent = db.prepare('SELECT count(*) AS n FROM assistant_report_writes WHERE request_id=?').get(grant.requestId) as { n: number };
@@ -77,6 +83,10 @@ export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: T
           return { itemId: item.id, reportSeq, requestId: grant.requestId, revision: item.revision, autonomy: launch.autonomy_level };
         });
         observed(threadId);
+        if (saved.revoked) {
+          await guard(saved.requestId, thread.environmentId);
+          throw new WatchFault('FORBIDDEN', 'Допуск к автономной работе отозван.');
+        }
         const { itemId, reportSeq } = saved;
         if (saved.autonomy) await guard(saved.requestId, thread.environmentId);
         if (saved.revision !== undefined) {

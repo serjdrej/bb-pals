@@ -169,7 +169,8 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
 
   function blockedReason(id: string, root: Awaited<ReturnType<typeof liveRoot>>, status: Status['status']) {
     if (status === 'applying') return 'Изменения ожидают следующего сообщения.';
-    if (root.status !== 'idle' && root.status !== 'error') return 'Дождитесь, пока чат освободится.';
+    if (root.status !== 'idle' || root.activity.activeBackgroundAgentCount || root.activity.activeBackgroundCommandCount ||
+      root.activity.activeWorkflowCount) return 'Дождитесь, пока чат освободится.';
     if (root.queuedWork !== 'none' || root.queuedMessageCount > 0) return 'Сначала освободите очередь сообщений.';
     if (root.hasPendingInteraction || pendingApproval.get(id)) return 'Сначала завершите открытые формы и одобрения.';
   }

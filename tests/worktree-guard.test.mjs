@@ -76,7 +76,32 @@ test('guard reports unknown when Git or the PR lookup cannot be verified', async
   assert.equal(view.guardState, 'unknown');
   assert.match(view.guardSummary, /недоступна/);
   assert.equal((await h.invokeTool(tools.status, {})).effectiveLevel, 'L2');
+  h.rpcReplies[gitRpc] = h.git({ workingTree: { fileCount: 1, hasUncommittedChanges: true } });
+  assert.equal((await h.report()).guardState, 'changed');
 });
+
+test('moving the thread cannot hide commits left in the claimed worktree', async t => {
+  const h = await claimed(t);
+  const original = h.thread.environmentId;
+  h.thread.environmentId = 'env_other';
+  h.rpcReplies[gitRpc] = ({ input }) => {
+    assert.equal(input.environmentId, original);
+    return h.git({ mergeBase: { aheadCount: 1 } });
+  };
+  const denied = await h.invokeTool(workToolNames[0], done, h.thread);
+  assert.equal(denied.code, 'FORBIDDEN');
+  assert.equal(h.launch().guard_state, 'tripped');
+});
+
+for (const policy of ["autonomy_level='L1'", "autonomy_tripped_at=1,autonomy_tripped_reason='other worktree'"]) {
+  test('a revoked autonomous grant cannot publish a new report: ' + policy, async t => {
+    const h = await claimed(t);
+    h.db.exec('UPDATE assistant_profiles SET ' + policy);
+    assert.equal((await h.invokeTool(workToolNames[0], done, h.thread)).code, 'FORBIDDEN');
+    assert.equal(h.launch().report_count, 0);
+    assert.ok(h.launch().guard_checked_at);
+  });
+}
 
 test('an unavailable recheck preserves already observed changes in the visible warning', async t => {
   const h = await claimed(t);
@@ -107,3 +132,21 @@ test('L3 approvals are scoped to the thread and action kind', async t => {
   h.rpcReplies[prRpc] = { [h.thread.environmentId]: { outcome: 'available', pullRequest: { number: 11 } } };
   assert.equal((await h.report()).guardState, 'tripped');
 });
+
+for (const kind of ['git_commit', 'pr_create']) {
+  test('one L3 approval cannot cover two observed actions of kind ' + kind, async t => {
+    const h = await claimed(t, { level: 'L3' });
+    h.db.prepare(`INSERT INTO assistant_approvals(id,decision_id,assistant_id,thread_id,kind,title,payload_json,
+      payload_hash,nonce,status,expires_at,created_at,decided_at) VALUES ('grant',?,?,?,?,?,'{}','hash','nonce','approved',?,?,?)`)
+      .run(h.started.decisionId, assistantId, h.thread.id, kind, kind, h.now() + 1000, h.now(), h.now());
+    if (kind === 'git_commit') h.rpcReplies[gitRpc] = h.git({ mergeBase: { aheadCount: 2 } });
+    else {
+      const pr = number => ({ [h.thread.environmentId]: { outcome: 'available', pullRequest: { number } } });
+      h.rpcReplies[prRpc] = pr(42);
+      assert.equal((await h.report()).guardState, 'clean');
+      assert.equal((await h.report()).guardState, 'clean');
+      h.rpcReplies[prRpc] = pr(43);
+    }
+    assert.equal((await h.report()).guardState, 'tripped');
+  });
+}

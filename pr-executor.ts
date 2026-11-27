@@ -39,9 +39,10 @@ export async function executePullAction(scope: PullAction, beforeWrite: () => Pr
     return runGh(argv, { signal, timeoutMs });
   }
   let pr: z.infer<typeof pull>;
+  const read = async () => pull.parse(JSON.parse(await run(['pr', 'view', ...args, '--json',
+    'number,url,headRefOid,headRefName,state,isDraft,autoMergeRequest'])));
   try {
-    pr = pull.parse(JSON.parse(await run(['pr', 'view', ...args, '--json',
-      'number,url,headRefOid,headRefName,state,isDraft,autoMergeRequest'])));
+    pr = await read();
   } catch {
     return failed('Не удалось проверить состояние PR в GitHub.');
   }
@@ -59,6 +60,13 @@ export async function executePullAction(scope: PullAction, beforeWrite: () => Pr
   try {
     await run(kind === 'pr_ready' ? ['pr', 'ready', ...args] :
       ['pr', 'merge', ...args, '--match-head-commit', pr.headRefOid, '--' + mergeMethod]);
+    if (kind === 'pr_ready') {
+      // gh pr ready has no atomic head precondition. Verify the acknowledged effect before issuing a receipt.
+      const after = await read().catch(() => null);
+      if (!after || after.url !== pr.url || after.number !== prNumber || after.headRefOid !== pr.headRefOid ||
+        after.headRefName !== pr.headRefName || after.isDraft || after.state !== 'OPEN')
+        return { status: 'uncertain', message: 'Команда Ready отправлена. Проверьте ревизию и состояние PR в GitHub.' };
+    }
     return { status: 'executed', message: 'GitHub принял команду ' + kind + '.' };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;

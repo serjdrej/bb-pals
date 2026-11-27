@@ -113,7 +113,9 @@ test('a completed turn that reused the released session offers the explicit clea
 test('apply blocks a busy root, an occupied queue, an open interaction and pending L3 approval', async t => {
   const h = await fixture(t, { level: 'L3' });
   const before = await h.status();
-  for (const patch of [{ status: 'active' }, { queuedWork: 'waiting' }, { queuedMessageCount: 1 }, { hasPendingInteraction: true }]) {
+  for (const patch of [{ status: 'active' }, { status: 'error' }, { queuedWork: 'waiting' },
+    { queuedMessageCount: 1 }, { hasPendingInteraction: true },
+    ...Object.keys(h.root.activity).map(key => ({ activity: { ...h.root.activity, [key]: 1 } }))]) {
     const previous = { ...h.root };
     Object.assign(h.root, patch);
     const status = await h.status();

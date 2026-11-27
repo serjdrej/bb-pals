@@ -23,7 +23,7 @@ function usageFixture(h, sources, getUsage) {
   });
   for (const [pluginId, resources] of Object.entries(sources)) {
     for (const method of [list, get]) h.rpcReplies[pluginId + '/' + method] = async ({ input, signal }) => {
-      calls.push({ pluginId, method, input });
+      calls.push({ pluginId, method, input, signal });
       assert.ok(signal instanceof AbortSignal && !signal.aborted);
       peak = Math.max(peak, ++concurrent);
       try {
@@ -65,6 +65,7 @@ test('quota discovers providers, namespaces source resource IDs, and caps the to
   const [first, second] = await Promise.all([h.rpc('quotaList', { refresh: true }), h.rpc('quotaList', { refresh: true })]);
   assert.deepEqual(first, second);
   assert.equal(fixture.peak(), 3);
+  assert.equal(new Set(fixture.calls.map(call => call.signal)).size, fixture.calls.length);
   assert.equal(fixture.calls.filter(call => call.method === get && call.input.refresh === true).length, 6);
   assert.equal(first.items.length, 6);
   assert.equal(new Set(first.items.map(row => row.resourceId)).size, 6);
@@ -109,4 +110,7 @@ test('admission uses the exact provider and fresh host/shared scope and allows s
   const allowed = await h.invokeTool(tools.launch, { ...h.task, key: 'stale-quota' });
   assert.equal(allowed.status, 'launched');
   assert.equal((await h.rpc('decisionGet', { decisionId: allowed.decisionId })).policy, 'quota_unknown');
+  await h.tick();
+  assert.equal(h.launchRow(deferred.decisionId).state, 'linked');
+  assert.equal((await h.rpc('decisionGet', { decisionId: deferred.decisionId })).policy, 'quota_unknown');
 });

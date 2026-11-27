@@ -70,7 +70,7 @@ export function approvalService(bb: BbPluginApi, db: Database, transaction: Tran
   const launchFor = db.prepare(`SELECT l.request_id AS requestId,l.project_id AS projectId,l.assistant_id AS assistantId,
     l.environment_id AS environmentId,l.claim_claimed_at AS claimedAt,d.epoch,d.thread_id AS threadId,l.state
     FROM assistant_work_launches l JOIN assistant_decisions d ON d.id=l.decision_id
-    WHERE d.thread_id=? AND l.autonomy_level='L3' AND d.outcome='allowed'
+    WHERE d.thread_id=? AND l.autonomy_level='L3' AND d.outcome='allowed' AND l.guard_state IS NOT 'tripped'
     AND ((l.state='linked' AND l.thread_id=d.thread_id AND l.observe_state<>'gone') OR l.state='submitting')
     AND NOT EXISTS (SELECT 1 FROM assistant_profiles p WHERE p.root_thread_id=d.thread_id)
     AND NOT EXISTS (SELECT 1 FROM assistant_interviews i WHERE i.thread_id=d.thread_id)`);

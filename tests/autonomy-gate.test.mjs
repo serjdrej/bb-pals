@@ -93,7 +93,7 @@ test('a confirmed 409 releases the reservation and revokes both tickets', async 
   assert.equal((await h.invokeTool(tools.launch, h.task)).status, 'launched');
 });
 
-for (const reason of ['paused', 'epoch', 'expired', 'dirty', 'unavailable', 'wrong environment', 'Send now']) {
+for (const reason of ['paused', 'epoch', 'expired', 'dirty', 'unavailable', 'unknown ahead', 'wrong environment', 'Send now']) {
   test(`diagnostic claim withholds the assignment for ${reason}`, async t => {
     const h = await autonomyFixture(t);
     if (reason === 'Send now') t.mock.method(h.threads, 'spawn', input => h.autoSpawn(input, { bypassHook: true }));
@@ -105,12 +105,13 @@ for (const reason of ['paused', 'epoch', 'expired', 'dirty', 'unavailable', 'wro
     if (reason === 'expired') h.advance(ticketTtlMs + 1);
     if (reason === 'dirty') h.rpcReplies['bb--git/workspaceStatus'] = h.git({ workingTree: { fileCount: 1, hasUncommittedChanges: false } });
     if (reason === 'unavailable') delete h.rpcReplies['bb--git/workspaceStatus'];
+    if (reason === 'unknown ahead') h.rpcReplies['bb--git/workspaceStatus'] = h.git({ mergeBase: null });
     if (reason === 'wrong environment') {
       const get = h.sdk.environments.get;
       h.sdk.environments.get = async args => ({ ...await get(args), isWorktree: false });
     }
     const claim = await h.invokeTool(tools.claim, { ticket: launch.claim_ticket }, thread);
-    assert.equal(claim.code, reason === 'unavailable' ? 'UNAVAILABLE' : 'FORBIDDEN');
+    assert.equal(claim.code, ['unavailable', 'unknown ahead'].includes(reason) ? 'UNAVAILABLE' : 'FORBIDDEN');
     assert.equal(h.launchRow(accepted.decisionId).claim_claimed_at, null);
     assert.ok(!JSON.stringify(claim).includes(h.task.objective));
   });
@@ -118,10 +119,12 @@ for (const reason of ['paused', 'epoch', 'expired', 'dirty', 'unavailable', 'wro
 
 test('L0 only creates event cards even through an old propose_thread tool, and L1 retains proposals', async t => {
   const h = await autonomyFixture(t, { level: 'L0' });
+  h.db.exec("UPDATE assistant_profiles SET autonomy_tripped_at=1,autonomy_tripped_reason='previous trip'");
   assert.deepEqual(h.configure(context(h, h.root)).tools, [rootToolNames[0], rootToolNames[2], tools.status]);
   const proposal = { key: h.task.key, title: h.task.title, objective: h.task.objective, expectedResult: h.task.expectedResult };
   const old = await h.invokeTool(rootToolNames[1], proposal);
   assert.equal((await h.rpc('inboxGet', { itemId: old.itemId })).kind, 'event');
+  h.db.exec('UPDATE assistant_profiles SET autonomy_tripped_at=NULL,autonomy_tripped_reason=NULL');
   const denied = await h.invokeTool(tools.launch, h.task);
   assert.equal(denied.status, 'rejected');
   assert.equal((await h.rpc('decisionGet', { decisionId: denied.decisionId })).policy, 'level');

@@ -23,7 +23,7 @@ function readTask(json: string): DiagnosticTask {
   const { key, title, objective, expectedResult, mode, sourceItemId } = JSON.parse(json) as DiagnosticTask;
   return { key, title, objective, expectedResult, mode, ...(sourceItemId === undefined ? {} : { sourceItemId }) };
 }
-type Decision = { id: string; epoch: number; assistant_id: string; outcome: string; deferred_until: number | null;
+type Decision = { id: string; epoch: number; assistant_id: string; outcome: string; policy: string; deferred_until: number | null;
   expires_at: number | null; metadata_json: string; thread_id: string | null; ticket: string | null; updated_at: number };
 type Placement = ReturnType<typeof readAutonomy>;
 type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>;
@@ -206,7 +206,7 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
       db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=?').get(ctx.threadId)) throw new WatchFault('FORBIDDEN');
     const launch = db.prepare(`SELECT l.decision_id,l.claim_claimed_at,l.created_at,l.autonomy_level,l.environment_id
       FROM assistant_work_launches l JOIN assistant_decisions d ON d.id=l.decision_id
-      WHERE l.request_id=? AND l.project_id=? AND l.claim_ticket=? AND d.claim_ticket=?`)
+      WHERE l.request_id=? AND l.project_id=? AND l.claim_ticket=? AND d.claim_ticket=? AND l.guard_state IS NOT 'tripped'`)
       .get(grant.requestId, ctx.projectId, ticket, ticket) as { decision_id: string; claim_claimed_at: number | null;
         created_at: number; autonomy_level: AutonomyLevel | null; environment_id: string | null } | undefined;
     const d = launch && currentDecision(launch.decision_id);
@@ -225,8 +225,8 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
     if (env.id !== environmentId || env.projectId !== ctx.projectId || env.lifecycle.phase !== 'active' || !isManagedWorktree(env))
       throw new WatchFault('FORBIDDEN', 'Задание доступно только в выделенном worktree проекта.');
     const baseline = await readWorktreeGit(bb, environmentId, AbortSignal.any([ctx.signal, AbortSignal.timeout(10_000)]));
-    if (!baseline) throw new WatchFault('UNAVAILABLE', 'Не удалось прочитать исходное состояние Git.');
-    if (baseline.dirty || (baseline.ahead ?? 0) > 0) throw new WatchFault('FORBIDDEN', 'Исходный worktree содержит изменения или коммиты.');
+    if (!baseline || baseline.ahead === null) throw new WatchFault('UNAVAILABLE', 'Не удалось подтвердить исходное состояние Git.');
+    if (baseline.dirty || baseline.ahead > 0) throw new WatchFault('FORBIDDEN', 'Исходный worktree содержит изменения или коммиты.');
     const actual = await bb.sdk.threads.get({ threadId: ctx.threadId, signal: ctx.signal });
     if (actual.environmentId !== environmentId) throw new WatchFault('TARGET_CHANGED');
     const saved = transaction(() => {
@@ -273,7 +273,7 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
   async function sweep(recheck: boolean) {
     await reconcileUncertain();
     const rows = db.prepare(`SELECT * FROM assistant_decisions WHERE action='launch' AND outcome='deferred'
-      AND (expires_at<=? OR deferred_until IS NULL OR deferred_until<=? OR ?) ORDER BY created_at,id`)
+      AND (expires_at<=? OR deferred_until IS NULL OR deferred_until<=? OR policy='quota' OR ?) ORDER BY created_at,id`)
       .all(now(), now(), Number(recheck)) as Decision[];
     for (const row of rows) {
       if (disposed) return;
@@ -293,7 +293,7 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
           });
           notify(row.assistant_id, inboxTags);
         } else if (!readGlobalAutonomy(db).paused) {
-          await requestAutonomousLaunch({ ...task, assistantId: row.assistant_id }, undefined, row.id, recheck);
+          await requestAutonomousLaunch({ ...task, assistantId: row.assistant_id }, undefined, row.id, recheck || row.policy === 'quota');
         }
       } catch (error) {
         if (error instanceof WatchFault && (error.code === 'NOT_FOUND' || error.code === 'FORBIDDEN')) {

@@ -32,8 +32,8 @@ export const todayInputs = {
     const text = note.trim();
     return { approvalId, expectedRevision, requestId, choice, ...(text ? { note: text } : {}) };
   },
-  pause: (expectedRevision: number, requestId: string, paused: boolean, stopRunning?: boolean): RpcInput<'pauseSet'> =>
-    ({ expectedRevision, requestId, paused, ...(paused && stopRunning !== undefined ? { stopRunning } : {}) }),
+  pause: (expectedRevision: number, requestId: string, paused: boolean, stopRunning = true): RpcInput<'pauseSet'> =>
+    ({ expectedRevision, requestId, paused, ...(paused ? { stopRunning } : {}) }),
   resume: (epoch: number, requestId: string, routineIds: string[]): RpcInput<'pauseResumeRoutines'> =>
     ({ epoch, requestId, routineIds }),
   settings: (expectedRevision: number, requestId: string, maxParallel: number,

@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData, type TodaySnapshot } from '../rpc.ts';
 import { fullTime, todayInputs } from '../ui-logic.ts';
 import { PanelIcon } from './PanelUi.tsx';
@@ -20,8 +20,9 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
 }) {
   const rpc = useRpc<typeof assistantsRpc>();
   const confirmId = useId();
-  const { epoch, revision, paused, pausedAt, activeAutonomousCount, unresumedCount, routines } = snapshot;
+  const { epoch, revision, paused, pausedAt, unresumedCount, routines } = snapshot;
   const [confirming, setConfirming] = useState(false);
+  const live = experimental_useRpcQuery({ contract: assistantsRpc, method: 'pauseGet', input: {}, enabled: confirming && !paused });
   const [stopRunning, setStopRunning] = useState(true);
   const [selection, setSelection] = useState<{ epoch: number; ids: string[] }>({ epoch, ids: [] });
   const [pauseResult, setPauseResult] = useState<RpcData<'pauseSet'>>();
@@ -33,9 +34,8 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
   const names = new Map(routines.map(row => [row.routineId, `${row.assistantName} · ${row.name}`]));
 
   async function setPause(next: boolean) {
-    const stop = next && activeAutonomousCount > 0 ? stopRunning : undefined;
-    const result = await action.run(`pause:${revision}:${next}:${stop}`,
-      id => rpc.call('pauseSet', todayInputs.pause(revision, id, next, stop)));
+    const result = await action.run(`pause:${revision}:${next}:${stopRunning}`,
+      id => rpc.call('pauseSet', todayInputs.pause(revision, id, next, stopRunning)));
     if (result) {
       setPauseResult(result);
       setConfirming(false);
@@ -76,10 +76,10 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
     </p>}
     <div id={confirmId} hidden={!confirming || paused}>
       <p>Автономные запуски и одобрения будут остановлены, управляемые рутины встанут на паузу.</p>
-      {activeAutonomousCount > 0 && <label className="assistants-console-check">
+      <label className="assistants-console-check">
         <input type="checkbox" checked={stopRunning} disabled={action.busy} onChange={e => setStopRunning(e.target.checked)} />
-        Остановить идущие автономные треды ({activeAutonomousCount})
-      </label>}
+        Остановить идущие автономные треды{live.data?.ok && ` (${live.data.data.activeAutonomousCount})`}
+      </label>
       <div className="assistants-console-actions">
         <button type="button" className="assistants-button assistants-emergency-button" disabled={action.busy}
           onClick={() => void setPause(true)}>Включить стоп-кран</button>

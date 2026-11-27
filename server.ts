@@ -776,10 +776,19 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     pushStatus: () => result(push.pushStatus),
     pushTest: input => result(() => push.pushTest(input)),
     autonomyGet: input => result(() => autonomy.get(input)),
-    autonomySave: input => result(() => autonomy.save(input)),
-    autonomyResetTrip: input => result(() => autonomy.resetTrip(input)),
+    autonomySave: (input, { experimental_caller }) => result(() => {
+      if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
+      return autonomy.save(input);
+    }),
+    autonomyResetTrip: (input, { experimental_caller }) => result(() => {
+      if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
+      return autonomy.resetTrip(input);
+    }),
     globalSettingsGet: () => result(() => readGlobalAutonomy(db)),
-    globalSettingsSave: input => result(() => autonomy.globalSave(input)),
+    globalSettingsSave: (input, { experimental_caller }) => result(() => {
+      if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
+      return autonomy.globalSave(input);
+    }),
     pauseGet: () => result(pause.get),
     todayGet: () => result(today.get),
     todayRefreshRoutines: () => result(today.refreshRoutines),
@@ -996,6 +1005,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         const { k, a } = await actionContext(id, expectedRevision);
         if (a.enabled === enabled) return { enabled, nextRunAt: a.nextRunAt };
         if (a.enabled !== expectedEnabled) throw new WatchFault('CONFLICT');
+        if (enabled && readGlobalAutonomy(db).paused) throw new WatchFault('BUSY', 'Сначала снимите общую паузу.');
         try {
           await adapter.setEnabled(k, enabled);
         } finally {

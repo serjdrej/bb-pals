@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { approvalFormPayload } from '../rpc.ts';
+import { pruneDecisions } from '../decision-log.ts';
 import { approvalFormSubmission } from '../ui-logic.ts';
 import { autonomyToolNames as tools, rootToolNames, workToolNames } from '../work-roles.ts';
 import { assistantId } from './fixtures.mjs';
@@ -317,7 +318,7 @@ for (const kind of ['pr_ready', 'pr_merge']) {
     const github = t.mock.fn((args, { signal, timeoutMs }) => {
       assert.ok(signal instanceof AbortSignal);
       assert.equal(timeoutMs, 25_000);
-      if (args[1] === 'view') return JSON.stringify({ ...pull, isDraft: kind === 'pr_ready' });
+      if (args[1] === 'view') return JSON.stringify({ ...pull, isDraft: kind === 'pr_ready' && !release });
       return new Promise(resolve => { release = () => resolve('GitHub ACK'); });
     });
     const h = await fixture(t, { approvalGithub: github });
@@ -339,7 +340,7 @@ for (const kind of ['pr_ready', 'pr_merge']) {
     assert.equal(detail.revision, 3);
     assert.equal(detail.execution.status, 'executed');
     assert.equal((await h.rpc('decisionGet', { decisionId: detail.decisionId })).metadata.execution.status, 'executed');
-    assert.equal(github.mock.callCount(), 2);
+    assert.equal(github.mock.callCount(), kind === 'pr_ready' ? 3 : 2);
   });
 }
 
@@ -357,6 +358,52 @@ for (const change of [{ headRefOid: 'b'.repeat(40) }, { url: 'https://github.com
     assert.equal((await h.get(form.payload.approvalId)).execution.status, 'failed');
   });
 }
+
+test('Ready with a changed head after the write stays uncertain across replay', async t => {
+  let writes = 0;
+  const github = t.mock.fn(async args => {
+    if (args[1] === 'ready') { writes++; return ''; }
+    return JSON.stringify({ ...pull, isDraft: !writes, headRefOid: writes ? 'b'.repeat(40) : sha });
+  });
+  const h = await fixture(t, { approvalGithub: github });
+  const thread = await h.start();
+  const { work, form } = await h.open(thread, ready);
+  form.submit('approve');
+  assert.equal((await work).status, 'uncertain');
+  assert.equal((await h.request(thread, ready)).status, 'uncertain');
+  assert.equal(writes, 1);
+});
+
+test('retention preserves live L3 eligibility and the receipt for an observed commit', async t => {
+  const h = await fixture(t);
+  const thread = await h.start();
+  const { work, form } = await h.open(thread);
+  form.submit('approve');
+  assert.equal((await work).approved, true);
+  h.advance(31 * day);
+  pruneDecisions(h.db, h.now());
+  const report = async () => {
+    const { itemId } = await h.invokeTool(workToolNames[0], { status: 'done', summary: 'Checked' }, thread);
+    return (await h.rpc('workResultGet', { itemId })).guardState;
+  };
+  h.rpcReplies['bb--git/workspaceStatus'] = h.git({ mergeBase: { aheadCount: 1 }, checkout: { headSha: sha } });
+  assert.equal(await report(), 'clean');
+  assert.equal(await report(), 'clean');
+  assert.equal((await h.request(thread)).status, 'executed');
+  h.rpcReplies['bb--git/workspaceStatus'] = h.git({ mergeBase: { aheadCount: 2 }, checkout: { headSha: 'b'.repeat(40) } });
+  assert.equal(await report(), 'tripped');
+  await h.rpc('autonomyResetTrip', { assistantId, expectedRevision: 1, requestId: randomUUID() });
+  assert.equal((await h.invokeTool(tools.status, {})).effectiveLevel, 'L3');
+  assert.equal((await h.invokeTool(tools.status, {}, thread)).effectiveLevel, 'L1');
+  assert.ok(!h.configure(thread).tools.includes(tools.approval));
+  assert.equal((await h.request(thread)).code, 'FORBIDDEN');
+  assert.equal(h.dispatchHooks.get('message.dispatch')({ attempt: 'start-turn', initiator: 'agent',
+    senderThreadId: thread.id, thread: h.root }).action, 'reject');
+  h.db.prepare("UPDATE assistant_work_launches SET settled_at=?,observe_state='settled_idle' WHERE thread_id=?")
+    .run(h.now(), thread.id);
+  pruneDecisions(h.db, h.now());
+  assert.equal((await h.call('approvalGet', { approvalId: form.payload.approvalId })).code, 'NOT_FOUND');
+});
 
 test('the executor rechecks policy after reading the PR and before mutating it', async t => {
   const github = t.mock.fn(async () => {

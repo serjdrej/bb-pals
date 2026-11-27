@@ -10,6 +10,7 @@ import {
   failure, recipient, validateFutureTrigger, WatchFault,
 } from './automations-adapter.ts';
 import { inboxTags, writeInboxItem } from './inbox-service.ts';
+import { readGlobalAutonomy } from './autonomy-service.ts';
 import { routineId, routineSpec, routineTrigger, watchTarget,
   type RoutineSpec, type RoutineView, type RpcData, type RpcFailure, type RpcInput, type WatchConfig, type WatchTarget } from './rpc.ts';
 import { collect, compare, parseConfig, parseSnapshot, snapshotReleases } from './watcher-engine.ts';
@@ -234,6 +235,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         ('routineId' in input && row.id !== input.routineId)) throw new WatchFault('CONFLICT');
       return previous;
     }
+    if (((intent.action === 'enable' && intent.enabled) || (intent.action === 'create' && intent.spec.enabled)) &&
+      readGlobalAutonomy(db).paused) throw new WatchFault('BUSY', 'Сначала снимите общую паузу.');
     if ([...dry.values()].some(job => job.expires > now() && job.requestId === input.requestId))
       throw new WatchFault('CONFLICT');
     if (!insideArchive && legacyBusy(input.assistantId)) throw new WatchFault('BUSY');
@@ -380,6 +383,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if (!a || step.before !== fingerprint(a)) throw new WatchFault('CONFLICT');
       const m = step.mutation;
       if (check) await check(a);
+      if (m.type === 'enable' && m.enabled && readGlobalAutonomy(db).paused)
+        throw new WatchFault('BUSY', 'Сначала снимите общую паузу.');
       try {
         if (m.type === 'delete') await adapter.delete(target);
         else if (m.type === 'enable') await adapter.setEnabled(target, m.enabled);
@@ -674,6 +679,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     if (!ownedScript(a, id) || fingerprint(a) !== row.external_fingerprint)
       throw new WatchFault('TARGET_CHANGED');
     const trigger = await adapter.requireActiveScriptRun(target, runId);
+    const admission = readGlobalAutonomy(db);
+    if (trigger !== 'manual' && admission.paused) return { state: 'stale', count: 0 } as const;
     if (!a.enabled && trigger !== 'manual') throw new WatchFault('UNBOUND');
     const sample = await collect(config, github, { signal, now: () => new Date(now()) });
     const changes = compare(previous, sample);
@@ -685,6 +692,9 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const committed = tx(() => {
       const existing = replay();
       if (existing) return { result: existing, inboxChanged: false };
+      const global = readGlobalAutonomy(db);
+      if (trigger !== 'manual' && (global.paused || global.epoch !== admission.epoch))
+        return { result: { state: 'stale', count: 0 } as const, inboxChanged: false };
       const current = readRoutine(db, id);
       const op = unfinished(id);
       if (!current || current.state !== 'ready' || current.revision !== row.revision || !samePair(pair(current), target) ||
@@ -721,6 +731,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const waiting = db.prepare("SELECT id FROM assistant_routines WHERE assistant_id=? AND state='waiting_root'")
       .all(assistantId) as { id: string }[];
     for (const { id } of waiting) {
+      if (readGlobalAutonomy(db).paused) return;
       try { await retry({ assistantId, routineId: id, requestId: randomUUID() }); }
       catch { /* The routine row and operation expose the result to the panel. */ }
     }

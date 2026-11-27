@@ -66,15 +66,18 @@ export function registerAutonomyTools(bb: BbPluginApi, db: Database, gate: Retur
     parameters: z.strictObject({}), execute: (_params, ctx) => execute(ctx, ({ role, grant }) => {
       if (grant.role !== 'root' && grant.role !== 'work') throw new WatchFault('FORBIDDEN');
       if (grant.role === 'root' && role.role !== 'root') throw new WatchFault('FORBIDDEN');
-      const launch = grant.role === 'work' ? db.prepare(`SELECT autonomy_level FROM assistant_work_launches
-        WHERE request_id=? AND project_id=?`).get(grant.requestId, ctx.projectId) as { autonomy_level: 'L2' | 'L3' | null } | undefined
+      const launch = grant.role === 'work' ? db.prepare(`SELECT autonomy_level,
+        CASE WHEN guard_state='tripped' THEN guard_checked_at END AS trippedAt FROM assistant_work_launches
+        WHERE request_id=? AND project_id=?`).get(grant.requestId, ctx.projectId) as
+        { autonomy_level: 'L2' | 'L3' | null; trippedAt: number | null } | undefined
         : undefined;
       if (grant.role === 'work' && !launch?.autonomy_level) throw new WatchFault('FORBIDDEN');
       const { state, timezone } = readAutonomy(db, grant.assistantId);
       const global = readGlobalAutonomy(db), at = now();
       const level = launch?.autonomy_level && launch.autonomy_level < state.level ? launch.autonomy_level : state.level;
-      return { level: state.level, effectiveLevel: effectiveLevel(level, state.trippedAt),
-        paused: global.paused, tripped: state.trippedAt !== null, dailyBudget: state.dailyBudget,
+      const trippedAt = state.trippedAt ?? launch?.trippedAt ?? null;
+      return { level: state.level, effectiveLevel: effectiveLevel(level, trippedAt),
+        paused: global.paused, tripped: trippedAt !== null, dailyBudget: state.dailyBudget,
         usedToday: usedAutonomyToday(db, grant.assistantId, localDayStartMs(at, timezone), at),
         activeSlots: activeAutonomySlots(db), maxParallel: global.maxParallel };
     }) });
