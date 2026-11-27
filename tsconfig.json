@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["*.ts", "automation/*.d.mts", "*.tsx", "components/**/*.ts", "components/**/*.tsx"]
+  "include": ["*.ts", "*.tsx", "components/**/*.ts", "components/**/*.tsx"]
 }

@@ -13,9 +13,9 @@ type Interview = RpcData<'interviewGet'>;
 type Tab = 'interview' | 'blueprint';
 
 const tabs = [['interview', 'Интервью'], ['blueprint', 'Черновик']] as const;
-const pendingKey = 'bb-assistants.interview.pending';
-const historyKey = 'bb-assistants.interview.history';
-const composerKey = 'bb-assistants.interview.composer';
+const pendingKey = 'bb-pals.interview.pending';
+const historyKey = 'bb-pals.interview.history';
+const composerKey = 'bb-pals.interview.composer';
 const emptyId = '00000000-0000-4000-8000-000000000000';
 const stateOrder = { starting: 0, uncertain: 1, failed: 2, open: 3, archived: 4 };
 
@@ -37,7 +37,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = '
   const rpc = useRpc<typeof assistantsRpc>();
   const scope: RpcInput<'interviewActive'>['scope'] = target ? { targetAssistantId: target.id } : template ? { templateId: template.id } : undefined;
   const suffix = target ? '.target.' + target.id : template ? '.template.' + template.id : '';
-  const scopedSelection = 'bb-assistants.interview.selected' + suffix;
+  const scopedSelection = 'bb-pals.interview.selected' + suffix;
   const active = experimental_useRpcQuery({ contract: assistantsRpc, method: 'interviewActive', input: builderInputs.interviewActive(scope) });
   const [selection, setSelection] = useState<string | null | undefined>(() => {
     if (!scope) return selectedInterview();
@@ -83,7 +83,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = '
   const draftPane = useRef<HTMLDivElement>(null);
   const focusManual = useRef(false);
   const recoveryButton = useRef<HTMLButtonElement>(null);
-  const archiveKey = interviewId ? 'bb-assistants.archive.' + interviewId : '';
+  const archiveKey = interviewId ? 'bb-pals.archive.' + interviewId : '';
   const [archiveRetry, setArchiveRetry] = useState<string>();
   const readError = (selection === undefined && !interview && !interviewId)
     ? active.data?.ok === false ? active.data.message : active.error ? 'Не удалось проверить активное интервью.' : ''

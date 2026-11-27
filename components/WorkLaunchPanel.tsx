@@ -25,7 +25,7 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
   const [seed, setSeed] = useState(() => waitingForCatalog ? undefined : props);
   if (!seed && !waitingForCatalog) setSeed(props);
   const draftKey = seededDraftKey ?? (owner.itemId ? 'assistant-work-item-' + owner.itemId : 'assistant-work-profile-' + owner.assistantId);
-  const reservationKey = 'bb-assistants.pending.' + draftKey;
+  const reservationKey = 'bb-pals.pending.' + draftKey;
   const [requestId, setRequestId] = useState(() => sessionValue(reservationKey));
   const statusQuery = experimental_useRpcQuery({
     contract: assistantsRpc, method: 'workGet', input: owner.itemId ? { itemId: owner.itemId } : { requestId: requestId ?? prepared.requestId },

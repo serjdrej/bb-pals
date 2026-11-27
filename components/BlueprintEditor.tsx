@@ -41,7 +41,7 @@ function useApplyRequest(interviewId: string) {
     if (!attempt.current || attempt.current.expectedRevision !== revision || attempt.current.baseDigest !== target?.baseDigest ||
       attempt.current.confirmedRootId !== target?.currentRootId) {
       const suffix = target ? '.' + target.baseDigest + '.' + (target.currentRootId ?? 'no-root') : '';
-      const key = 'bb-assistants.blueprint-apply.' + interviewId + '.' + revision + suffix;
+      const key = 'bb-pals.blueprint-apply.' + interviewId + '.' + revision + suffix;
       const requestId = sessionValue(key) ?? crypto.randomUUID();
       sessionValue(key, requestId);
       attempt.current = builderInputs.blueprintApply(interviewId, revision, requestId, target);

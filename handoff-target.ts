@@ -12,7 +12,7 @@ export function validateHandoffTabTarget(value: unknown): value is HandoffTabTar
 }
 
 export const assistantsThreadTabRef = {
-  id: 'assistants',
+  id: 'pals',
   context: { kind: 'thread' },
   availability: 'fixed',
   experimental_target: { validate: validateHandoffTabTarget },

@@ -72,7 +72,7 @@ test('only an admitted and claimed L3 work thread can use the approval tool', as
   const h = await fixture(t);
   const thread = await h.start(false);
   assert.ok(h.configure(thread).tools.includes(tools.approval));
-  assert.match(h.configure(thread).instructions, /bb_assistants_request_approval/);
+  assert.match(h.configure(thread).instructions, /bb_pals_request_approval/);
   assert.equal((await h.request(thread)).code, 'FORBIDDEN');
   const launched = h.db.prepare('SELECT claim_ticket FROM assistant_work_launches WHERE thread_id=?').get(thread.id);
   assert.ok((await h.invokeTool(tools.claim, { ticket: launched.claim_ticket }, thread)).objective);

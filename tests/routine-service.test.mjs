@@ -226,6 +226,7 @@ for (const candidates of [0, 1, 2]) {
       assert.equal(unwrap(reply).automation.enabled, true);
       const [record] = h.records.values();
       assert.equal(record.execution.script, watcherCommand(row.routineId));
+      assert.ok(record.execution.script.startsWith('exec "${BB_CLI:-bb}" pals watch run ' + row.routineId));
       assert.equal(record.name, '🚀'.repeat(100));
     } else {
       assert.equal(row.state, 'uncertain');
@@ -544,7 +545,7 @@ test('run now replays by request ID and exposes paginated, bounded history', asy
   h.reload();
   assert.deepEqual(unwrap(await h.call('routineRunNow', input)), first);
   assert.equal(h.calls.filter(c => c.method === 'automations_run').length, 1);
-  assert.equal(h.calls.find(c => c.method === 'automations_run').input.idempotencyKey, 'bb-assistants:' + input.requestId);
+  assert.equal(h.calls.find(c => c.method === 'automations_run').input.idempotencyKey, 'bb-pals:' + input.requestId);
   const record = h.running.get(first.run.id);
   record.status = 'succeeded';
   record.exitCode = 0;
@@ -558,7 +559,7 @@ test('run now replays by request ID and exposes paginated, bounded history', asy
 test('concurrent snapshots discard a late result and replay the committed run without GitHub or side effects', async t => {
   const h = await fixture(t);
   const row = unwrap(await h.create());
-  assert.match((await h.runCli(['watch', 'run', '--help'])).stdout, /bb assistants watch run/);
+  assert.match((await h.runCli(['watch', 'run', '--help'])).stdout, /bb pals watch run/);
   const baseline = await h.tick(row, 'run_baseline');
   assert.equal(baseline.exitCode, 0);
   assert.equal(Buffer.byteLength(baseline.stdout), 0);

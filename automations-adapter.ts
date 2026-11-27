@@ -449,7 +449,7 @@ export function automationsAdapter(sdk: BbPluginApi['sdk']) {
     async run(k: WatchTarget, requestId: string, recognized: boolean) {
       const result = await rpc(
         'automations_run',
-        { ...k, idempotencyKey: 'bb-assistants:' + requestId },
+        { ...k, idempotencyKey: 'bb-pals:' + requestId },
         z.strictObject({ run }),
       );
       if (result.run.automationId !== k.automationId) throw new WatchFault('TARGET_CHANGED');

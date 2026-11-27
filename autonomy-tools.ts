@@ -12,12 +12,12 @@ import { approvalParameters, entityId, unsafeChars } from './rpc.ts';
 import type { ThreadRole, ThreadRoleInput } from './thread-roles.ts';
 import { autonomyToolNames, type workRoles } from './work-roles.ts';
 
-const claimProtocol = 'Сначала вызови bb_assistants_diagnostic_claim с билетом из первого сообщения. ' +
-  'Если назначение не выдано, остановись. После диагностики передай итог через bb_assistants_work_report.';
+const claimProtocol = 'Сначала вызови bb_pals_diagnostic_claim с билетом из первого сообщения. ' +
+  'Если назначение не выдано, остановись. После диагностики передай итог через bb_pals_work_report.';
 export const diagnosticProtocol = claimProtocol + ' Автономная диагностика в режиме только чтения. Разрешено читать и анализировать проект. ' +
   'Не меняй файлы, Git и pull requests.';
 export const approvalProtocol = claimProtocol + ' Для любого изменения или внешнего действия сначала вызови ' +
-  'bb_assistants_request_approval с точным планом и дождись решения. Выполняй только одобренный объём (scope). ' +
+  'bb_pals_request_approval с точным планом и дождись решения. Выполняй только одобренный объём (scope). ' +
   'pr_ready и pr_merge выполняет сам плагин. После статуса uncertain запроси проверку результата у пользователя.';
 
 const launchParameters = z.strictObject({

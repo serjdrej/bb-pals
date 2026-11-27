@@ -1,17 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
-import { watchStagingSuffix } from '../automation/bb-watch.mjs';
 import { watchService } from '../watch-service.ts';
 import { registerAssistants } from '../server.ts';
 import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
-const pluginId = 'bb-assistants';
+const pluginId = 'bb-pals';
 const v1 = `CREATE TABLE assistant_profiles (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -89,6 +83,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   let handlers;
   let contract;
   let cli;
+  let mention;
   let configure;
   let onSettingsChange;
   const tools = new Map();
@@ -160,7 +155,10 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     } },
     experimental_hooks: { on: (name, callback) => dispatchHooks.set(name, callback) },
     background: { schedule: (name, _cron, callback) => schedules.set(name, callback) },
-    ui: { requestInput: t.mock.fn(async () => ({ outcome: 'cancelled', reason: 'user' })) },
+    ui: {
+      requestInput: t.mock.fn(async () => ({ outcome: 'cancelled', reason: 'user' })),
+      registerMentionProvider: t.mock.fn(provider => { mention = provider; }),
+    },
     settings: { define: () => ({
       get: async () => ({ threadId: importedId }),
       onChange: callback => { onSettingsChange = callback; },
@@ -194,6 +192,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     async emit(name, event) { await new Promise(resolve => setImmediate(resolve)); await events.get(name)?.(event); },
     invalidate, warn, kv, tools,
     cliName: cli.name,
+    get mention() { return mention; },
     runCli: (args, ctx = {}) => cli.run(args, ctx),
     invoke(name, params, ctx) {
       const tool = tools.get(name);
@@ -295,147 +294,6 @@ export async function workFixture(t, options = {}) {
     return typeof result === 'string' ? JSON.parse(result) : JSON.parse(result.content[0].text);
   }
   return { ...h, rpc, thread, root, rows, metadata, start, invokeTool: invoke,
-    report: (params, row = thread) => invoke('bb_assistants_work_report', params, row),
+    report: (params, row = thread) => invoke('bb_pals_work_report', params, row),
     launch: () => h.db.prepare('SELECT * FROM assistant_work_launches WHERE thread_id=?').get(thread.id) };
-}
-
-// Node executables named gh/bb run the fixture entries directly on Windows, where execFile
-// cannot launch .cmd files without a shell. The POSIX launchers use the same fixture entries.
-const mockCli = internal => `
-const fs = require('node:fs');
-const { hash } = require('node:crypto');
-const { basename } = require('node:path');
-const command = basename(process.argv[1]);
-const args = process.argv.slice(2);
-const fixture = JSON.parse(fs.readFileSync('github.json', 'utf8'));
-const memoryPath = process.env.BB_WATCH_MEMORY_PATH || 'automation/bb-watch-memory.json';
-if (command === 'assistants') {
-  const staged = JSON.parse(fs.readFileSync(memoryPath + ${JSON.stringify(watchStagingSuffix)}, 'utf8'));
-  fs.appendFileSync('bb.log', JSON.stringify({ command, args, staged }) + '\\n');
-  if (fixture.ingestFailure === 'before') {
-    process.exitCode = 23;
-  } else {
-    async function requestAck() {
-      if (fixture.ingestUrl) {
-        const response = await fetch(fixture.ingestUrl, {
-          method: 'POST', body: JSON.stringify(args),
-        });
-        return response.json();
-      }
-      return { exitCode: 0, stdout: JSON.stringify({
-        ok: true, batchId: staged.batch.batchId, payloadHash: hash('sha256', JSON.stringify(staged.batch)),
-      }) };
-    }
-    requestAck().then(ack => {
-      if (fixture.ingestFailure === 'lost-ack') process.exitCode = 23;
-      else if (fixture.ingestFailure === 'wrong-ack') console.log('{"ok":true}');
-      else {
-        process.exitCode = ack.exitCode;
-        process.stdout.write(ack.stdout ?? '');
-        process.stderr.write(ack.stderr ?? '');
-      }
-    }).catch(() => { process.exitCode = 24; });
-  }
-} else if (command === 'thread') {
-  const memory = fs.existsSync(memoryPath) ? JSON.parse(fs.readFileSync(memoryPath, 'utf8')) : null;
-  fs.appendFileSync('bb.log', JSON.stringify({ command, args, memory, message: fs.readFileSync(0, 'utf8') }) + '\\n');
-  if (!fixture.allowDelivery) {
-    console.error(${JSON.stringify(internal.stderr + internal.token)});
-    process.exitCode = 21;
-  }
-} else {
-  fs.appendFileSync('gh.log', JSON.stringify([command, ...args]) + '\\n');
-  if (process.env.BB_WATCH_TEST_SECRET || process.env.GH_PROMPT_DISABLED !== '1' || process.env.GH_HOST !== 'github.com') {
-    throw new Error('Unexpected gh environment');
-  }
-  function reply() {
-    const payload = command === 'api'
-      ? fixture.releases[args[0].split('/').slice(1, 3).join('/')]
-      : fixture.pulls[args[3] + '#' + args[1]];
-    if (payload === 'FAIL') {
-      console.log(${JSON.stringify(internal.token)});
-      console.error(${JSON.stringify(internal.stderr + internal.token)});
-      process.exitCode = 22;
-    } else {
-      console.log(JSON.stringify(payload));
-    }
-  }
-  if (fixture.waitForGithub) {
-    const timer = setInterval(() => {
-      if (!fs.existsSync('github-release')) return;
-      clearInterval(timer);
-      reply();
-    }, 20);
-  } else {
-    reply();
-  }
-}
-`;
-
-const watchScript = fileURLToPath(new URL('../automation/bb-watch.mjs', import.meta.url));
-export function watchProcessFixture(t, {
-  fixture, configFile, memory, nested = false, internal = { token: 'test token', stderr: 'private diagnostic' },
-  projectId = 'proj_test', automationId = 'auto_test', threadId = 'thr_receiver', tempRoot = tmpdir(),
-}) {
-  const cwd = mkdtempSync(join(tempRoot, 'bb-watch-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const bin = join(cwd, 'bin');
-  const directory = join(cwd, nested ? 'custom snapshot directory' : 'automation');
-  const memoryPath = join(directory, nested ? 'previous.json' : 'bb-watch-memory.json');
-  const configPath = join(directory, 'bb-watch-config.json');
-  mkdirSync(bin);
-  mkdirSync(directory);
-  const putJson = (path, contents) => writeFileSync(path, typeof contents === 'string' ? contents : JSON.stringify(contents));
-  putJson(join(cwd, 'package.json'), { type: 'commonjs' });
-  for (const name of ['api', 'pr', 'assistants', 'thread']) writeFileSync(join(cwd, name), "require('./fixture.cjs');\n");
-  writeFileSync(join(cwd, 'fixture.cjs'), mockCli(internal));
-  if (process.platform === 'win32') {
-    const gh = join(bin, 'gh.exe');
-    copyFileSync(process.execPath, gh);
-    linkSync(gh, join(bin, 'bb.exe'));
-  } else {
-    const node = "'" + process.execPath.replaceAll("'", "'\\''") + "'";
-    for (const name of ['gh', 'bb']) writeFileSync(join(bin, name), `#!/bin/sh\nexec ${node} "$@"\n`, { mode: 0o700 });
-  }
-  const setGithub = contents => putJson(join(cwd, 'github.json'), contents);
-  const setConfig = contents => putJson(configPath, contents);
-  setGithub(fixture);
-  if (configFile !== undefined) setConfig(configFile);
-  if (memory !== undefined) putJson(memoryPath, memory);
-  for (const name of ['gh.log', 'bb.log']) writeFileSync(join(cwd, name), '');
-  const calls = name => readFileSync(join(cwd, name + '.log'), 'utf8').split('\n').filter(Boolean).map(JSON.parse);
-  const files = () => readdirSync(cwd, { recursive: true }).sort();
-  const stored = () => JSON.parse(readFileSync(memoryPath, 'utf8'));
-  const stagingPath = memoryPath + watchStagingSuffix;
-  const staged = () => JSON.parse(readFileSync(stagingPath, 'utf8'));
-  function command(args, { recipient = threadId, scriptArgs = [watchScript] } = {}) {
-    const env = { ...process.env, BB_WATCH_TEST_SECRET: internal.token };
-    for (const key of Object.keys(env)) {
-      if (['PATH', 'BB_PROJECT_ID', 'BB_AUTOMATION_ID', 'BB_WATCH_THREAD_ID', 'BB_WATCH_MEMORY_PATH',
-        'NODE_OPTIONS', 'NODE_PATH'].includes(key.toUpperCase())) delete env[key];
-    }
-    env.PATH = bin + delimiter + (process.env.PATH ?? '');
-    if (nested) env.BB_WATCH_MEMORY_PATH = memoryPath;
-    if (recipient) env.BB_WATCH_THREAD_ID = recipient;
-    env.BB_PROJECT_ID = projectId;
-    env.BB_AUTOMATION_ID = automationId;
-    return [[...scriptArgs, ...args], { cwd, env, encoding: 'utf8', timeout: 15_000 }];
-  }
-  return {
-    run(args, options) {
-      const child = spawnSync(process.execPath, ...command(args, options));
-      assert.ifError(child.error);
-      return child;
-    },
-    runAsync(args, options) {
-      return new Promise((resolve, reject) => {
-        execFile(process.execPath, ...command(args, options), (error, stdout, stderr) => {
-          if (error && typeof error.code !== 'number') reject(error);
-          else resolve({ status: error?.code ?? 0, stdout, stderr });
-        });
-      });
-    },
-    calls, files, stored, staged, directory, memoryPath, stagingPath, configPath, setConfig, setGithub,
-    releaseGithub: () => writeFileSync(join(cwd, 'github-release'), ''),
-  };
 }

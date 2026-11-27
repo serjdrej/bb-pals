@@ -13,13 +13,14 @@ import { pushService, type PushItem } from './push-service.ts';
 import { prEnrichment } from './pr-enrichment.ts';
 import { inboxService, inboxTags } from './inbox-service.ts';
 import { memoryService } from './memory-service.ts';
+import { mentionProfileMigration, mentionProvider } from './mention-provider.ts';
 import { spawnInputRejected, workLaunchService } from './work-launch-service.ts';
 import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { assistantAvatar, assistantsRpc, handoffSourceTag, preferences, sessionTag, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
 import { automaticAvatar, resolveAvatarDisplay } from './avatars.ts';
 import { automationsAdapter, failure, recipient, WatchFault, type Automation } from './automations-adapter.ts';
-import { acceptWatchBatch, inboxUpgradeReason, inspectInstallation, pilotVersion, watchPilotTarget, watchService } from './watch-service.ts';
+import { acceptWatchBatch, inboxUpgradeReason, inspectInstallation, watchPilotTarget, watchService } from './watch-service.ts';
 import { routineService } from './routine-service.ts';
 import { attentionService } from './attention-service.ts';
 import { handoffDeliveryError, handoffService } from './handoff-service.ts';
@@ -74,13 +75,15 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     threadId: {
       type: 'string',
       label: 'ID существующего треда',
-      description: 'Импортирует существующий тред в раздел «Помощники».',
+      description: 'Импортирует существующий тред в раздел «Pals».',
       default: '',
     },
   });
   const db = bb.storage.database();
   db.exec('PRAGMA foreign_keys = ON');
-  bb.storage.migrate(db, storageMigrations);
+  bb.storage.migrate(db, [...storageMigrations, mentionProfileMigration]);
+  // Until startup has checked a linked root, keep it out of mention context.
+  db.exec('UPDATE assistant_profiles SET archived_at=0 WHERE root_thread_id IS NOT NULL AND archived_at IS NULL');
 
   const readProfile = db.prepare('SELECT * FROM assistant_profiles WHERE id = ?');
   const readProfiles = db.prepare('SELECT * FROM assistant_profiles ORDER BY created_at, id');
@@ -131,7 +134,17 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const workThread = db.prepare(`SELECT 1 FROM assistant_work_launches WHERE thread_id=?
     UNION ALL SELECT 1 FROM assistant_inbox_items WHERE work_thread_id=? LIMIT 1`);
   const knownWork = (threadId: string) => !!workThread.get(threadId, threadId);
-  bb.events.on('thread.deleted', ({ thread }) => invalidate([handoffSourceTag(thread.id)]));
+  const setMentionArchive = db.prepare('UPDATE assistant_profiles SET archived_at=? WHERE root_thread_id=? AND archived_at IS NOT ?');
+  let mentionRootChanges: Map<string, number | null> | undefined;
+  function trackMentionRoot(id: string, archivedAt: number | null) {
+    mentionRootChanges?.set(id, archivedAt);
+    setMentionArchive.run(archivedAt, id, archivedAt);
+  }
+  for (const event of ['thread.archived', 'thread.unarchived', 'thread.deleted'] as const)
+    bb.events.on(event, ({ thread }) => {
+      trackMentionRoot(thread.id, thread.deletedAt ?? thread.archivedAt);
+      if (event === 'thread.deleted') invalidate([handoffSourceTag(thread.id)]);
+    });
   const rootOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
   const bindRoot = db.prepare(`UPDATE assistant_profiles SET root_thread_id=?, root_start_nonce=NULL,
     onboarding_state=CASE WHEN onboarding_state='offered' THEN 'closed' ELSE onboarding_state END
@@ -198,6 +211,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   // Reconcile it before accepting its first synchronous configure on this load.
   let disputedRoots = new Set((readProfiles.all() as ProfileRow[]).filter(p => p.root_start_nonce).map(p => p.id));
   async function scanThreads() {
+    const changed = new Map<string, number | null>();
+    mentionRootChanges = changed;
     const [{ threadId }, marker] = await Promise.all([settings.get(), bb.storage.kv.get<HistoricalClaim[]>(markerKey)]);
     const importedId = threadId.trim();
     const profiles = readProfiles.all() as ProfileRow[];
@@ -255,6 +270,11 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           newlyBound.push(id);
         }
       }
+      for (const thread of threads.values()) {
+        const eventArchive = changed.get(thread.id);
+        const archivedAt = eventArchive === undefined ? thread.deletedAt ?? thread.archivedAt : eventArchive;
+        setMentionArchive.run(archivedAt, thread.id, archivedAt);
+      }
     });
     if (newlyBound.length) {
       invalidate(['assistants', 'attention', ...newlyBound.map(id => handoffSourceTag(threads.get(id)!.id))]);
@@ -271,7 +291,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   // Concurrent readers share a complete scan, never a partially collected page.
   let scanning: ReturnType<typeof scanThreads> | undefined;
   function scan() {
-    return scanning ??= scanThreads().finally(() => { scanning = undefined; });
+    return scanning ??= scanThreads().finally(() => { scanning = undefined; mentionRootChanges = undefined; });
   }
   async function linkedThreads() { return (await scan()).threads; }
 
@@ -364,7 +384,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
   async function installation(id: string, revision: number, readThread: ReadRoot = requireThread) {
     const { k, a, thread } = await actionContext(id, revision, readThread);
-    const { version, reason } = inspectInstallation(a, thread.id, (await adapter.host(a)).id);
+    const { version, reason } = inspectInstallation(a, thread.id, (await adapter.host(a)).id, service.pilotVersion);
     checkRevision(profile(id), revision);
     if (!version) throw new WatchFault('UNSUPPORTED', reason ?? undefined);
     return { k, version };
@@ -383,8 +403,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       const a = await adapter.get(target);
       if ('problem' in a) return { ...base, state: 'invalid', message: 'Повреждена запись автоматизации.' };
       const host = await adapter.host(a);
-      const { version, reason } = inspectInstallation(a, thread?.id, host.id);
-      const history = await adapter.history(target, !!pilotVersion(a));
+      const { version, reason } = inspectInstallation(a, thread?.id, host.id, service.pilotVersion);
+      const history = await adapter.history(target, !!service.pilotVersion(a));
       checkRevision(profile(id), row.watch_revision);
       const control = controlMatches(row, a, thread?.id);
       if (control) remember(row, a);
@@ -469,8 +489,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     }
   }).catch(() => bb.log.warn('Не удалось восстановить ожидающие ритуалы.'));
   bb.cli.register(defineCli({
-    name: 'assistants',
-    summary: 'Помощники BB',
+    name: 'pals',
+    summary: 'Pals — помощники BB',
     commands: {
       'watch run': cliCommand({
         summary: 'Выполнить зарегистрированный запуск наблюдателя.',
@@ -501,7 +521,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
             if (!owner) throw new WatchFault('UNBOUND');
             const [thread, system] = await Promise.all([requireThread(owner.id), bb.sdk.system.config()]);
             const a = await validAutomation(watchPilotTarget);
-            const { version, reason } = inspectInstallation(a, thread.id, system.primaryHostId ?? null);
+            const { version, reason } = inspectInstallation(a, thread.id, system.primaryHostId ?? null, service.pilotVersion);
             if (!version?.inboxDelivery) throw new WatchFault('UNSUPPORTED', version ? inboxUpgradeReason : reason ?? undefined);
             const batch = service.readInboxBatch();
             if (batch.projectId !== watchPilotTarget.projectId || batch.automationId !== watchPilotTarget.automationId
@@ -536,6 +556,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
   const attention = attentionService(bb, db, inbox, invalidate, confirmedRoots, options.now);
   const memory = memoryService(db, transaction, profile, invalidateConfiguration);
+  bb.ui.registerMentionProvider(mentionProvider(db, memory.context));
   async function activeAssistant(id: string) {
     const { threads, conflicts } = await scan();
     const row = profile(id);
@@ -1022,7 +1043,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     watchRunNow: ({ id, expectedRevision, requestId }) =>
       mutate(id, async () => {
         const { k, a } = await actionContext(id, expectedRevision);
-        const recognized = !!pilotVersion(a);
+        const recognized = !!service.pilotVersion(a);
         try {
           const run = await adapter.run(k, requestId, recognized);
           await actionContext(id, expectedRevision);
@@ -1112,8 +1133,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           const args = { threadId: thread.id };
           if (archived) {
             affectedThreadIds = (await bb.sdk.threads.archive(args)).archivedThreadIds;
+            for (const threadId of affectedThreadIds) trackMentionRoot(threadId, Date.now());
           } else {
             await bb.sdk.threads.unarchive(args);
+            trackMentionRoot(thread.id, null);
             affectedThreadIds = [thread.id];
           }
           refresh();

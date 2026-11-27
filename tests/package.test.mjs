@@ -5,28 +5,35 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
-test('package, lockfile and lockfile root package agree on version 0.6.1', () => {
+test('package and both lockfile entries use the Pals name and version', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.version, '0.6.1');
-  assert.equal(lock.version, pkg.version);
-  assert.equal(lock.packages[''].version, pkg.version);
+  for (const manifest of [pkg, lock, lock.packages['']]) {
+    assert.equal(manifest.name, 'bb-plugin-bb-pals');
+    assert.equal(manifest.version, '0.6.2');
+  }
+  assert.equal(pkg.bb.name, 'Pals');
+  assert.equal(Object.hasOwn(pkg.scripts, 'prebuild'), false);
 });
 
-test('npm packs the BB bundles, architect skill and pinned prebuild inputs from a built checkout', t => {
-  const cwd = mkdtempSync(join(tmpdir(), 'bb-assistants-pack-'));
+test('npm packs the Pals bundles, evaluator and architect skill', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'bb-pals-pack-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const required = ['dist/server.js', 'dist/app.js', 'dist/app.css', 'skills/assistant-architect/SKILL.md',
-    'automation/bb-watch.mjs', 'scripts/check-watch-sha.mjs', 'tests/data/bb-watch-v0.4.txt', 'tests/data/bb-watch-v0.5.0.txt'];
+    'watch-evaluator.ts', 'mention-provider.ts'];
+  const excluded = ['automation/bb-watch.mjs', 'automation/bb-watch.d.mts', 'scripts/check-watch-sha.mjs',
+    'automation/bb-watch-memory.json', 'tests/data/bb-watch-v0.4.txt', 'tests/data/bb-watch-v0.5.0.txt',
+    'tests/mention-provider.test.mjs'];
   for (const file of ['package.json', '.gitignore'])
     copyFileSync(new URL('../' + file, import.meta.url), join(cwd, file));
-  for (const file of [...required, 'automation/bb-watch-memory.json']) {
+  for (const file of [...required, ...excluded]) {
     mkdirSync(dirname(join(cwd, file)), { recursive: true });
     writeFileSync(join(cwd, file), '');
   }
   const [pack] = JSON.parse(execSync('npm pack --dry-run --ignore-scripts --json', { cwd, encoding: 'utf8' }));
-  assert.equal(pack.version, '0.6.1');
+  assert.equal(pack.filename, 'bb-plugin-bb-pals-0.6.2.tgz');
   const files = new Set(pack.files.map(file => file.path));
   for (const file of required) assert.ok(files.has(file), file);
-  assert.equal(files.has('automation/bb-watch-memory.json'), false);
+  for (const file of excluded) assert.ok(!files.has(file), file);
+  assert.deepEqual([...files].filter(file => file.startsWith('dist/')).sort(), ['dist/app.css', 'dist/app.js', 'dist/server.js']);
 });

@@ -42,7 +42,7 @@ test('configure grants root, pending, submitting and linked roles independently 
   assert.deepEqual(h.configure({ thread: pending, pluginMetadata: { kind: 'assistant-root', assistantId: second, startNonce: 'nonce' } }).tools, rootTools);
   const linked = h.configure(ctx(h, h.thread));
   assert.deepEqual(linked.tools, workToolNames);
-  for (const origin of [{ kind: 'fork', pluginId: 'bb-assistants' }, { kind: null, pluginId: 'foreign' }])
+  for (const origin of [{ kind: 'fork', pluginId: 'bb-pals' }, { kind: null, pluginId: 'foreign' }])
     assert.deepEqual(h.configure({ ...ctx(h, h.thread), origin }).tools, []);
   assert.ok(linked.instructions.length <= 900 && !linked.instructions.includes(profileInput.instructions));
   const claim = h.metadata.get(h.thread.id), spoof = makeThread('thr_spoof');

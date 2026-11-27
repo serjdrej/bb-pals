@@ -18,7 +18,7 @@ import { promisify } from 'node:util';
 import {
   evaluateDryRun, parseWatchConfig, parseWatchStaging, watchStagingLimit, watchStagingSuffix,
   type DryRunDependencies, type WatchBatch, type WatchEvent,
-} from './automation/bb-watch.mjs';
+} from './watch-evaluator.ts';
 import type { Database } from './assistant-storage.ts';
 import { WatchFault, type Automation } from './automations-adapter.ts';
 import { writeInboxItem, type OnInboxWrite } from './inbox-service.ts';
@@ -47,7 +47,7 @@ const installations = new Map([
 type Installation = { configWrite: boolean; inboxDelivery: boolean };
 export const inboxUpgradeReason = 'Доставка во Входящие доступна после обновления сценария';
 
-export function pilotVersion(a: Automation): Installation | null {
+export function pilotVersion(a: Automation, fingerprint = hash): Installation | null {
   if (
     a.projectId !== watchPilotTarget.projectId ||
     a.id !== watchPilotTarget.automationId ||
@@ -55,10 +55,10 @@ export function pilotVersion(a: Automation): Installation | null {
     a.execution.interpreter !== 'node'
   )
     return null;
-  return installations.get(hash(a.execution.script ?? '')) ?? null;
+  return installations.get(fingerprint(a.execution.script ?? '')) ?? null;
 }
 
-export function inspectInstallation(a: Automation, threadId: string | undefined, hostId: string | null) {
+export function inspectInstallation(a: Automation, threadId: string | undefined, hostId: string | null, classify = pilotVersion) {
   const e = a.execution;
   let version: Installation | null = null;
   let reason: string | null = null;
@@ -75,7 +75,7 @@ export function inspectInstallation(a: Automation, threadId: string | undefined,
   else if (e.env.BB_WATCH_MEMORY_PATH !== pilot.directory + '/' + snapshotName)
     reason = 'Сценарий использует другой путь снимка.';
   else {
-    version = pilotVersion(a);
+    version = classify(a);
     if (version && !version.configWrite) {
       reason = 'Установленный сценарий использует встроенные цели. Чтобы редактировать список, обновите сохранённую копию сценария в Automations.';
     } else if (!version) reason = 'Хеш установленного сценария отличается от поддерживаемых версий.';
@@ -380,6 +380,7 @@ export function watchService(directory = pilot.directory, github = runWatchGh, d
     return { jobId: job.jobId };
   }
   return {
+    pilotVersion,
     start,
     configGet,
     configSave,

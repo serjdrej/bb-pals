@@ -1,6 +1,6 @@
 {
-  "name": "bb-plugin-bb-assistants",
-  "version": "0.6.1",
+  "name": "bb-plugin-bb-pals",
+  "version": "0.6.2",
   "private": true,
   "type": "module",
   "files": [
@@ -9,18 +9,12 @@
     "*.tsx",
     "components/",
     "panel.css",
-    "automation/bb-watch.mjs",
-    "automation/bb-watch.d.mts",
-    "scripts/check-watch-sha.mjs",
-    "tests/data/bb-watch-v0.4.txt",
-    "tests/data/bb-watch-v0.5.0.txt",
     "skills/",
     "tsconfig.json"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test \"tests/*.test.mjs\"",
-    "prebuild": "node scripts/check-watch-sha.mjs",
     "build": "bb plugin build"
   },
   "engines": {
@@ -28,8 +22,8 @@
     "bbPluginSdk": ">=0.6.157"
   },
   "bb": {
-    "name": "Помощники",
-    "description": "Редактируемые профили помощников и их постоянные чаты в отдельном разделе bb.",
+    "name": "Pals",
+    "description": "Pals — постоянные именованные AI-помощники с SOP, памятью, рутинами и контролируемой автономностью L0–L3 в bb.",
     "branding": { "icon": "Bot" },
     "server": "./server.ts",
     "app": "./app.tsx",

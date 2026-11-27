@@ -35,7 +35,7 @@ export function PanelLink({ subPath, onNavigate, ...props }: Omit<ComponentProps
 }) {
   const pluginId = experimental_usePluginId();
   const navigate = useBbNavigate();
-  const href = '/plugins/' + encodeURIComponent(pluginId) + '/assistants/' + subPath.split('/').map(encodeURIComponent).join('/');
+  const href = '/plugins/' + encodeURIComponent(pluginId) + '/pals/' + subPath.split('/').map(encodeURIComponent).join('/');
   return <a {...props} href={href} onClick={event => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();

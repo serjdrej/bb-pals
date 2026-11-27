@@ -8,7 +8,7 @@ import { autonomyToolNames } from '../work-roles.ts';
 
 const owner = { assistantId };
 const second = 'asst_00000000-0000-4000-8000-000000000002';
-const names = ['bb_assistants_inbox_upsert', 'bb_assistants_propose_thread', 'bb_assistants_memory_suggest'];
+const names = ['bb_pals_inbox_upsert', 'bb_pals_propose_thread', 'bb_pals_memory_suggest'];
 const event = { key: 'checks', title: 'Проверки', evidence: 'CI failed' };
 const proposal = { key: event.key, title: 'Обновить CI', objective: 'Investigate', expectedResult: 'Green build' };
 const note = { key: 'lang', title: 'Язык', body: 'Русский' };
@@ -55,8 +55,8 @@ async function setup(t) {
 
 test('native registration, trusted owner and cancellation across the SDK boundary', async t => {
   const h = await setup(t);
-  assert.deepEqual([...h.tools.keys()], [...names, 'bb_assistants_work_report',
-    ...Object.values(autonomyToolNames), 'bb_assistants_catalog_summary', 'bb_assistants_blueprint_set']);
+  assert.deepEqual([...h.tools.keys()], [...names, 'bb_pals_work_report',
+    ...Object.values(autonomyToolNames), 'bb_pals_catalog_summary', 'bb_pals_blueprint_set']);
   assert.deepEqual(h.configure({ thread: h.root, pluginMetadata: owner }).tools, [...names, autonomyToolNames.status]);
   const params = [event, proposal, note];
   for (const [i, name] of names.entries()) {
@@ -125,7 +125,7 @@ test('tool source validation, namespace separation and status-preserving dedupli
   assert.equal((await h.tool(0, { ...event, sourceRef: github })).itemId, itemId);
   assert.deepEqual(await h.item(itemId), { ...initial, lastSeenAt: 2000 });
   const opened = await h.tool(1, proposal);
-  assert.match(opened.link, /\/inbox\/item\/.+\/work$/);
+  assert.match(opened.link, /^\/plugins\/bb-pals\/pals\/inbox\/item\/.+\/work$/);
   const idea = await h.item(opened.itemId);
   assert.deepEqual([idea.kind, idea.dedupeKey, idea.sourceRef], ['launch_proposal', 'launch/checks', { kind: 'chat' }]);
   await h.rpc('inboxSetState', { itemId, expectedRevision: 0, action: 'resolve' });
@@ -253,7 +253,7 @@ test('work composer starts independent roots and preserves event decisions and p
       pluginMetadata: { kind, sourceAssistantId: assistantId, requestId: draft.requestId, ...(itemId ? { inboxItemId: itemId } : {}) } });
     const work = h.rows.find(row => row.id === threadId);
     assert.deepEqual([work.parentThreadId, work.sourceThreadId, work.lifecycleOwnerThreadId], [null,null,null]);
-    assert.deepEqual(h.configure({ thread: work, pluginMetadata: sent.pluginMetadata }).tools, ['bb_assistants_work_report']);
+    assert.deepEqual(h.configure({ thread: work, pluginMetadata: sent.pluginMetadata }).tools, ['bb_pals_work_report']);
     assert.equal((await h.tool(2, note, { ...h.ctx, threadId })).code, 'FORBIDDEN');
     assert.equal((await h.rpc('workStart', input)).reused, true);
     assert.equal((await h.call('workStart', { ...input, request: { ...composerRequest, model: 'changed' } })).code, 'CONFLICT');

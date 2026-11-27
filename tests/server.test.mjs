@@ -16,6 +16,29 @@ const otherId = 'asst_86ad98cd-9d69-4553-9a85-062445b97bf7';
 const initialSop = { instructionsRevision: 0, instructionsUpdatedAt: null };
 const initialProfile = { profileRevision: 0, templateId: null, onboardingState: 'none' };
 
+test('server registers @Pals and mirrors the root archive lifecycle for mentions', async t => {
+  const root = makeThread('thr_mention', { originPluginId: null, archivedAt: 500 });
+  const h = harness(t, { rows: [root], importedId: root.id });
+  assert.equal(h.bb.ui.registerMentionProvider.mock.callCount(), 1);
+  assert.deepEqual({ id: h.mention.id, label: h.mention.label, triggers: h.mention.triggers },
+    { id: 'pals', label: 'Pals', triggers: ['@'] });
+  const search = () => h.mention.search({ trigger: '@', query: '', projectId: null, threadId: null });
+  assert.deepEqual(search(), []);
+  await h.call('list');
+  assert.deepEqual(search(), []);
+  root.archivedAt = null;
+  await h.emit('thread.unarchived', { thread: root });
+  assert.deepEqual(search().map(item => item.id), [root.id]);
+  root.archivedAt = 600;
+  await h.emit('thread.archived', { thread: root });
+  assert.deepEqual(search(), []);
+  root.archivedAt = null;
+  await h.emit('thread.unarchived', { thread: root });
+  root.deletedAt = 700;
+  await h.emit('thread.deleted', { thread: root });
+  assert.deepEqual(search(), []);
+});
+
 test('v3 migration preserves the imported bb Watch binding, preferences and draft across reload', async t => {
   const id = 'thr_7bedxqe6rb';
   const prefs = { ...profileInput.preferences, hostId: 'host_pilot' };
@@ -108,7 +131,7 @@ test('v4 indexes scope dedupe by profile and keep a single active launch per ite
   block.run('second', otherId);
 });
 
-test('migration v1 → v8 preserves the profile and records all eight pinned SQL hashes', async t => {
+test('migration through v9 preserves the profile and all nine pinned SQL hashes', async t => {
   const { call, db, reload } = harness(t, { legacy: true });
   const expected = [{ ...profileInput, ...initialSop, ...initialProfile, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
   assert.deepEqual(await call('list'), expected);
@@ -121,12 +144,13 @@ test('migration v1 → v8 preserves the profile and records all eight pinned SQL
     template_id: null, onboarding_state: 'none', profile_revision: 0,
     autonomy_level: 'L1', autonomy_daily_budget: 3, autonomy_loop_window_hours: 6, autonomy_quota_floor_pct: 15,
     autonomy_quota_action: 'wait', autonomy_respect_quiet: 1, autonomy_tripped_at: null, autonomy_tripped_reason: null,
-    autonomy_revision: 0,
+    autonomy_revision: 0, summary: '', archived_at: null,
   });
   reload();
   assert.deepEqual(await call('list'), expected);
   const hashes = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(r => r.statement_hash);
-  assert.deepEqual(hashes.slice(0, 8), [
+  assert.equal(hashes.length, 10);
+  assert.deepEqual(hashes.slice(0, 9), [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
     '2c38e821433f0c3d7c36d66a3bd5db66d223a7a2f7c6907035fd3c5a182dc356',
@@ -135,6 +159,7 @@ test('migration v1 → v8 preserves the profile and records all eight pinned SQL
     '988ab3088cc3c26d95625f7e872021d993eb6047b2b2190e5c592305e45d43a6',
     '0d37b7e32556c07eddd8390b6160b90115ce8c8d88daca6fbf5ba70f2f13ac67',
     'cc65e40ac57aba589a002a470bbd73905829ccfee0d70a9555c1ce1407f814f4',
+    'ce54a38d86dd9a768d10b44435568896196e1fdad6c2879506e2163f8168874c',
   ]);
 });
 

@@ -236,9 +236,9 @@ test('root upsert and report trigger delivery after commit; resolve/reopen and e
   await h.save('blocked_and_urgent');
   const args = { key: 'event', title: 'urgent', evidence: 'private', importance: 'urgent' };
   h.invalidate.mock.resetCalls();
-  const ref = await h.invokeTool('bb_assistants_inbox_upsert', args, h.root);
+  const ref = await h.invokeTool('bb_pals_inbox_upsert', args, h.root);
   assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('attention')));
-  await h.invokeTool('bb_assistants_inbox_upsert', args, h.root);
+  await h.invokeTool('bb_pals_inbox_upsert', args, h.root);
   await h.rpc('inboxSetState', { itemId: ref.itemId, expectedRevision: 0, action: 'resolve' });
   await h.rpc('inboxSetState', { itemId: ref.itemId, expectedRevision: 1, action: 'reopen' });
   h.invalidate.mock.resetCalls();

@@ -272,7 +272,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   useEffect(() => {
     if (!enteringPanel.current) return;
     enteringPanel.current = false;
-    if (!subPath) navigate.toPluginPanel('assistants', { subPath: 'today' });
+    if (!subPath) navigate.toPluginPanel('pals', { subPath: 'today' });
   }, [subPath, navigate]);
   const rootRoute = route.kind === 'root';
   const showMain = !mobile || !rootRoute;
@@ -359,7 +359,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     if (path.split('/').map(encodeURIComponent).join('/') === subPath) return;
     setArchiveNotice('');
     nextFocus.current = focus;
-    navigate.toPluginPanel('assistants', path ? { subPath: path } : undefined);
+    navigate.toPluginPanel('pals', path ? { subPath: path } : undefined);
   }
 
   function openProfile(id: string) {
@@ -573,7 +573,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   } else {
     const state = route.kind === 'missing' ? 'missing' : loading ? 'loading' : !list.data ? 'error' : rootRoute ? 'empty' : 'missing';
     body = <>
-      <PanelHeader title="Помощники" onBack={!rootRoute ? () => backToList() : undefined} />
+      <PanelHeader title="Pals" onBack={!rootRoute ? () => backToList() : undefined} />
       <ReadScreen state={state} fetching={list.isFetching}
         onAction={state === 'error' ? retry : state === 'missing' ? () => backToList() : openNew} />
     </>;
@@ -603,9 +603,9 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 
 export default definePluginApp(app => {
   app.slots.pendingInteraction({ id: approvalRendererId, component: ActionApprovalRenderer });
-  app.slots.navPanel({ id: 'assistants', path: 'assistants', title: 'Помощники', icon: 'Bot', component: Assistants,
+  app.slots.navPanel({ id: 'pals', path: 'pals', title: 'Pals', icon: 'Bot', component: Assistants,
     experimental_useBadge: useAssistantsBadge });
-  app.slots.experimental_tab({ ...assistantsThreadTabRef, title: 'Помощники', icon: 'Bot', layout: 'flush',
+  app.slots.experimental_tab({ ...assistantsThreadTabRef, title: 'Pals', icon: 'Bot', layout: 'flush',
     component: AssistantsThreadTab, useVisible: useAssistantsTabVisible });
   app.slots.experimental_appOverlay({ id: 'handoff', component: HandoffOverlay });
   app.slots.messageAction({

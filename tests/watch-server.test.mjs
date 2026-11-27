@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { hash, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import {
   mkdtempSync,
   mkdirSync,
@@ -14,21 +13,22 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { assistantsRpc } from '../rpc.ts';
 import { runView } from '../automations-adapter.ts';
-import { watchStagingSuffix } from '../automation/bb-watch.mjs';
+import { watchStagingSuffix } from '../watch-evaluator.ts';
 import { configSha, currentSha, legacySha, pilotVersion, watchService } from '../watch-service.ts';
-import { harness, makeThread, watchProcessFixture } from './server-fixture.mjs';
+import { harness, makeThread } from './server-fixture.mjs';
 import { assistantId, profileInput } from './fixtures.mjs';
 
-const script = readFileSync(new URL('../automation/bb-watch.mjs', import.meta.url), 'utf8');
-const legacy = readFileSync(new URL('./data/bb-watch-v0.4.txt', import.meta.url), 'utf8');
-const configScript = readFileSync(new URL('./data/bb-watch-v0.5.0.txt', import.meta.url), 'utf8');
+const script = '// Fixture for the pilot with Inbox delivery';
+const legacy = '// Fixture for the pilot with embedded targets';
+const configScript = '// Fixture for the pilot with editable targets';
+const fingerprints = new Map([[legacy, legacySha], [configScript, configSha], [script, currentSha]]);
+const classifyPilot = automation => pilotVersion(automation, source => fingerprints.get(source) ?? hash('sha256', source));
 const target = { projectId: 'proj_nuwmz6hgd4', automationId: 'auto_3izl3lqt7t4' };
 const hostId = 'host_hjkarb6d7g';
 const id = 'thr_7bedxqe6rb';
@@ -83,7 +83,7 @@ function pilot() {
 function installation(source) {
   const a = pilot();
   a.execution.script = source;
-  const version = pilotVersion(a);
+  const version = classifyPilot(a);
   assert.ok(version);
   return version;
 }
@@ -129,13 +129,15 @@ async function setup(t, options = {}) {
       },
     },
   };
+  const service = options.service ?? watchService();
+  t.mock.method(service, 'pilotVersion', classifyPilot);
   const h = harness(t, {
     rows: [thread, ...(options.rows ?? [])],
     legacy: options.legacy,
     metadata: options.metadata,
     importedId: id,
     sdk,
-    service: options.service,
+    service,
   });
   await h.call('list');
   const bind = () => h.call('watchSetBinding', { id, expectedRevision: 0, target });
@@ -143,10 +145,12 @@ async function setup(t, options = {}) {
   return { ...h, bind, a, sdk, calls, handlers, thread };
 }
 
-test('distributed and frozen pilot sources match the allowed SHA-256 bytes', () => {
-  assert.equal(hash('sha256', script), currentSha);
-  assert.equal(hash('sha256', legacy), legacySha);
-  assert.equal(hash('sha256', configScript), configSha);
+test('the production pilot classifier rejects unknown scripts at the expected target', () => {
+  for (const source of fingerprints.keys()) {
+    const a = pilot();
+    a.execution.script = source;
+    assert.equal(pilotVersion(a), null);
+  }
 });
 
 test('pilot discovery, binding CAS, three quiet runs at zero count and legacy targets', async t => {
@@ -456,7 +460,7 @@ test('concurrent run and pause, lost run response, idempotency key, external tog
     release = Promise.withResolvers();
   const received = new Set();
   h.handlers.automations_run = async input => {
-    assert.deepEqual(input, { ...target, idempotencyKey: 'bb-assistants:' + key });
+    assert.deepEqual(input, { ...target, idempotencyKey: 'bb-pals:' + key });
     started.resolve();
     await release.promise;
     if (!received.has(input.idempotencyKey)) {
@@ -619,8 +623,8 @@ async function ingress(t, fixture = files(t)) {
 
 test('CLI registration, three capability levels and rejection of caller file or owner input', async t => {
   const h = await ingress(t);
-  assert.equal(h.cliName, 'assistants');
-  assert.match((await h.runCli(['watch-ingest', '--help'])).stdout, /bb assistants watch-ingest/);
+  assert.equal(h.cliName, 'pals');
+  assert.match((await h.runCli(['watch-ingest', '--help'])).stdout, /bb pals watch-ingest/);
   h.write(stage([releaseEvent('v2')]));
   for (const [source, configWrite, inboxDelivery] of [
     [legacy, false, false], [configScript, true, false], [script, true, true],
@@ -798,83 +802,6 @@ test('CLI rechecks binding revision in the transaction and rolls back an incompl
   h.db.exec('DROP TRIGGER fail_ci');
   assert.equal((await h.ingest()).ok, true);
   assert.equal((await h.items()).length, 2);
-});
-
-test('watch subprocess retries a lost ACK and failed tell against the real CLI handler and SQLite', async t => {
-  const fixture = { releases: { [releaseRepo]: releaseVersion('v2') } };
-  const fx = watchProcessFixture(t, {
-    fixture,
-    configFile: { version: 1, releases: [releaseRepo], pulls: [] },
-    memory: { ...stage([releaseEvent('v2')]).snapshot, release: releaseVersion('v1') },
-    ...target, threadId: id, tempRoot: realpathSync.native(process.cwd()),
-  });
-  const h = await ingress(t, fx);
-  const server = createServer(async (request, response) => {
-    try {
-      let body = '';
-      request.setEncoding('utf8');
-      for await (const part of request) body += part;
-      response.end(JSON.stringify(await h.runCli(JSON.parse(body))));
-    } catch {
-      response.statusCode = 500;
-      response.end();
-    }
-  });
-  server.listen(0, '127.0.0.1');
-  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
-  await once(server, 'listening');
-  const liveFixture = { ...fixture, ingestUrl: `http://127.0.0.1:${server.address().port}` };
-  const changes = () => h.db.prepare('SELECT total_changes() AS count').get().count;
-  const snapshot = path => ({ bytes: readFileSync(path), mtime: statSync(path, { bigint: true }).mtimeNs });
-  const before = snapshot(fx.memoryPath);
-
-  fx.setGithub({ ...liveFixture, ingestFailure: 'before' });
-  const beforeAck = await fx.runAsync([]);
-  assert.equal(beforeAck.status, 1, beforeAck.stderr);
-  assert.match(beforeAck.stderr, /подтверждение/, JSON.stringify(fx.calls('gh')));
-  const saved = snapshot(fx.stagingPath);
-  const pending = fx.staged();
-  assert.equal(pending.phase, 'pending');
-  assert.deepEqual(h.receipts(), []);
-  assert.deepEqual(await h.items(), []);
-
-  const dbBeforeDry = changes();
-  const dry = await fx.runAsync(['--dry-run']);
-  assert.equal(dry.status, 0, dry.stderr);
-  assert.equal(JSON.parse(dry.stdout).wouldNotify, true);
-  assert.equal(changes(), dbBeforeDry);
-  assert.deepEqual(snapshot(fx.stagingPath), saved);
-  assert.deepEqual(snapshot(fx.memoryPath), before);
-  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants']);
-
-  fx.setGithub({ ...liveFixture, ingestFailure: 'lost-ack' });
-  assert.equal((await fx.runAsync([])).status, 1);
-  assert.deepEqual(snapshot(fx.stagingPath), saved);
-  const items = await h.items();
-  assert.equal(items.length, 1);
-  const receipts = h.receipts();
-  assert.equal(receipts.length, 1);
-  assert.equal(receipts[0].batch_id, pending.batch.batchId);
-
-  fx.setGithub(liveFixture);
-  const tellFailure = await fx.runAsync([]);
-  assert.equal(tellFailure.status, 1);
-  assert.match(tellFailure.stderr, /Не удалось доставить/);
-  assert.equal(fx.staged().phase, 'acknowledged');
-  assert.deepEqual(snapshot(fx.memoryPath), before);
-  assert.deepEqual(await h.items(), items);
-  assert.deepEqual(h.receipts(), receipts);
-
-  fx.setGithub({ ...liveFixture, allowDelivery: true });
-  const done = await fx.runAsync([]);
-  assert.equal(done.status, 0, done.stderr);
-  assert.match(done.stdout, /1 actionable changes sent/);
-  assert.equal(fx.files().some(name => name.endsWith(watchStagingSuffix)), false);
-  assert.deepEqual(fx.stored(), pending.snapshot);
-  assert.deepEqual(await h.items(), items);
-  assert.deepEqual(h.receipts(), receipts);
-  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants', 'assistants', 'assistants', 'thread', 'thread']);
-  assert.equal((await h.call('inboxCounts')).data.open, 1);
 });
 
 const custom = { version: 1, releases: ['example/test'], pulls: [] };

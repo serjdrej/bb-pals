@@ -1,12 +1,12 @@
 import type { Database } from './assistant-storage.ts';
 import type { ThreadRole, ThreadRoleInput } from './thread-roles.ts';
 
-export const rootToolNames = ['bb_assistants_inbox_upsert', 'bb_assistants_propose_thread', 'bb_assistants_memory_suggest'] as const;
-export const workToolNames = ['bb_assistants_work_report'] as const;
-export const architectToolNames = ['bb_assistants_catalog_summary', 'bb_assistants_blueprint_set'] as const;
+export const rootToolNames = ['bb_pals_inbox_upsert', 'bb_pals_propose_thread', 'bb_pals_memory_suggest'] as const;
+export const workToolNames = ['bb_pals_work_report'] as const;
+export const architectToolNames = ['bb_pals_catalog_summary', 'bb_pals_blueprint_set'] as const;
 export const autonomyToolNames = {
-  launch: 'bb_assistants_autonomy_launch', claim: 'bb_assistants_diagnostic_claim', status: 'bb_assistants_autonomy_status',
-  approval: 'bb_assistants_request_approval',
+  launch: 'bb_pals_autonomy_launch', claim: 'bb_pals_diagnostic_claim', status: 'bb_pals_autonomy_status',
+  approval: 'bb_pals_request_approval',
 } as const;
 export const toolNames = rootToolNames;
 

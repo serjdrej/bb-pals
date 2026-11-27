@@ -20,7 +20,7 @@ export const workReport = z.strictObject({
 });
 export function workProtocol(name: string) {
   return 'Это рабочий тред, запущенный помощником ' + JSON.stringify(name.slice(0, 80)) +
-    '. Когда работа закончена, упёрлась в блокер или требует решения пользователя, вызови bb_assistants_work_report один раз на исход. ' +
+    '. Когда работа закончена, упёрлась в блокер или требует решения пользователя, вызови bb_pals_work_report один раз на исход. ' +
     'Не вставляй секреты. memoryCandidates — только устойчивые факты для помощника, они не активируются без пользователя.';
 }
 export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: Transaction,

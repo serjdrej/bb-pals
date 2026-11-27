@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { evaluateAlerts, evaluateDryRun, findAlerts, parseWatchConfig } from '../automation/bb-watch.mjs';
+import { evaluateAlerts, evaluateDryRun, findAlerts, parseWatchConfig } from '../watch-evaluator.ts';
 import { dryReport } from '../rpc.ts';
-import { watchProcessFixture } from './server-fixture.mjs';
 
 const ref = 'kalindudc/burn#24';
 const url = 'https://github.com/kalindudc/burn/pull/24';
@@ -74,8 +70,6 @@ test('bb Watch ignores new review and CI failures on an already closed PR', () =
   assert.deepEqual(findAlerts(previous, current), []);
 });
 
-const scriptUrl = new URL('../automation/bb-watch.mjs', import.meta.url);
-const script = fileURLToPath(scriptUrl);
 const previousCheckedAt = '2026-11-24T06:00:00.000Z';
 const previousLastAlertAt = '2026-11-22T06:00:00.000Z';
 const bbRepo = 'get-bb/bb';
@@ -244,10 +238,7 @@ test('evaluateDryRun returns safe errors for failed reads and invalid snapshot s
   }
 });
 
-const cliFixture = (t, { fixture = githubFixture(), ...options } = {}) =>
-  watchProcessFixture(t, { fixture, internal, ...options });
-
-for (const { label, memory, fixture, configFile, args = ['--dry-run'], code, kinds, ghCalls = 4 } of [
+for (const { label, memory, fixture = githubFixture(), configFile, code, kinds, ghCalls = 4 } of [
   { label: 'quiet', memory: legacyMemory(), kinds: [] },
   {
     label: 'events', memory: legacyMemory(), configFile: config([bbRepo, otherRepo], [pull]),
@@ -263,25 +254,28 @@ for (const { label, memory, fixture, configFile, args = ['--dry-run'], code, kin
   { label: 'bad config', configFile: '{', memory: legacyMemory(), code: 'INVALID_CONFIG', ghCalls: 0 },
   { label: 'oversized config', configFile: ' '.repeat(32 * 1024 + 1), code: 'INVALID_CONFIG', ghCalls: 0 },
   { label: 'gh failed', memory: legacyMemory(), fixture: githubFixture({ bbRelease: 'FAIL' }), code: 'GITHUB', ghCalls: null },
-  { label: 'unknown flag', args: ['--wat'], code: 'INTERNAL', ghCalls: 0 },
-  { label: 'duplicate flag', args: ['--dry-run', '--dry-run'], code: 'INTERNAL', ghCalls: 0 },
 ]) {
-  test(`CLI --dry-run: ${label} leaves the workspace untouched`, t => {
-    const fx = cliFixture(t, { memory, fixture, configFile, nested: label === 'events' });
-    const files = fx.files();
-    const bytes = memory === undefined ? null : readFileSync(fx.memoryPath);
-    const mtime = memory === undefined ? null : statSync(fx.memoryPath, { bigint: true }).mtimeNs;
-    const child = fx.run(args);
-    assert.equal(child.status, code ? 1 : 0, child.stderr || child.stdout);
-    assert.equal(child.stderr, '');
-    assert.match(child.stdout, /^[^\r\n]+\r?\n$/);
-    const report = JSON.parse(child.stdout);
+  test(`evaluateDryRun: ${label}`, async () => {
+    const input = value => typeof value === 'string' ? value : value === undefined ? null : JSON.stringify(value);
+    const calls = [];
+    const report = await evaluateDryRun({
+      readConfig: () => input(configFile),
+      readSnapshot: () => input(memory),
+      runGh: args => {
+        calls.push(args);
+        const value = args[0] === 'api'
+          ? fixture.releases[args[1].split('/').slice(1, 3).join('/')]
+          : fixture.pulls[`${args[4]}#${args[2]}`];
+        if (value === 'FAIL') throw new Error(internal.stderr + internal.token);
+        return JSON.stringify(value);
+      },
+    });
     if (code) {
       assert.deepEqual(Object.keys(report).sort(), ['version', 'mode', 'ok', 'code', 'message'].sort());
       assert.deepEqual(report, { version: 1, mode: 'dry-run', ok: false, code, message: report.message });
       assert.ok(report.message.length > 0);
-      assert.ok(!child.stdout.includes(internal.token));
-      assert.ok(!child.stdout.includes(internal.stderr));
+      assert.ok(!JSON.stringify(report).includes(internal.token));
+      assert.ok(!JSON.stringify(report).includes(internal.stderr));
     } else {
       assert.deepEqual(dryReport.parse(report), report);
       assert.deepEqual(report.alerts.map(alert => alert.kind), kinds);
@@ -290,247 +284,7 @@ for (const { label, memory, fixture, configFile, args = ['--dry-run'], code, kin
       assert.equal(report.previousCheckedAt, memory ? previousCheckedAt : null);
       assert.deepEqual(report.targets, configFile ? { releases: 2, pulls: 1 } : { releases: 1, pulls: 3 });
     }
-    assert.deepEqual(fx.calls('bb'), []);
-    if (ghCalls === null) assert.ok(fx.calls('gh').some(([command]) => command === 'api'));
-    else assert.equal(fx.calls('gh').length, ghCalls);
-    assert.deepEqual(fx.files(), files);
-    if (bytes) {
-      assert.deepEqual(readFileSync(fx.memoryPath), bytes);
-      assert.equal(statSync(fx.memoryPath, { bigint: true }).mtimeNs, mtime);
-    }
+    if (ghCalls === null) assert.ok(calls.some(([command]) => command === 'api'));
+    else assert.equal(calls.length, ghCalls);
   });
 }
-
-test('CLI import is inert and an existing non-file config is an explicit error', t => {
-  const fx = cliFixture(t);
-  mkdirSync(fx.configPath);
-  const before = fx.files();
-  const imported = fx.run([], {
-    scriptArgs: ['--input-type=module', '--eval', `await import(${JSON.stringify(scriptUrl.href)})`],
-  });
-  assert.equal(imported.status, 0, imported.stderr);
-  assert.equal(imported.stdout + imported.stderr, '');
-  const result = fx.run(['--dry-run']);
-  assert.equal(result.status, 1);
-  assert.equal(JSON.parse(result.stdout).code, 'INVALID_CONFIG');
-  assert.deepEqual(fx.calls('bb'), []);
-  assert.deepEqual(fx.calls('gh'), []);
-  assert.deepEqual(fx.files(), before);
-});
-
-test('CLI regular mode preserves the legacy representation and advances lastAlertAt only after successful delivery', t => {
-  const memory = legacyMemory();
-  const fx = cliFixture(t, { memory });
-  const before = fx.files();
-  const quiet = fx.run([]);
-  assert.equal(quiet.status, 0, quiet.stderr);
-  assert.equal(quiet.stdout + quiet.stderr, '');
-  assert.deepEqual(fx.calls('bb'), []);
-  const afterQuiet = fx.stored();
-  assert.equal(afterQuiet.lastAlertAt, previousLastAlertAt);
-  assert.notEqual(afterQuiet.checkedAt, previousCheckedAt);
-  assert.deepEqual(Object.keys(afterQuiet).sort(), Object.keys(memory).sort());
-  assert.deepEqual(afterQuiet.release, memory.release);
-  if (process.platform !== 'win32') assert.equal(statSync(fx.memoryPath).mode & 0o777, 0o600);
-
-  const changed = githubFixture({ bbRelease: release(bbRepo, 'v2') });
-  fx.setGithub(changed);
-  const bytes = readFileSync(fx.memoryPath);
-  const mtime = statSync(fx.memoryPath, { bigint: true }).mtimeNs;
-  const failed = fx.run([]);
-  assert.equal(failed.status, 1);
-  assert.equal(failed.stdout, '');
-  assert.match(failed.stderr, /Не удалось доставить/);
-  assert.ok(!failed.stderr.includes(internal.token));
-  assert.ok(!failed.stderr.includes(internal.stderr));
-  assert.deepEqual(readFileSync(fx.memoryPath), bytes);
-  assert.equal(statSync(fx.memoryPath, { bigint: true }).mtimeNs, mtime);
-  assert.equal(fx.staged().phase, 'acknowledged');
-
-  fx.setGithub({ ...changed, allowDelivery: true });
-  const wrongRecipient = fx.run([], { recipient: 'thr_other' });
-  assert.equal(wrongRecipient.status, 1);
-  assert.match(wrongRecipient.stderr, /автоматизация партии/);
-  const sent = fx.run([]);
-  assert.equal(sent.status, 0, sent.stderr);
-  assert.equal(sent.stderr, '');
-  assert.match(sent.stdout, /^bb watch: 1 actionable changes sent\r?\n$/);
-  const [ingest, ...deliveries] = fx.calls('bb');
-  assert.deepEqual(ingest.args, ['watch-ingest', '--json']);
-  assert.equal(ingest.staged.phase, 'pending');
-  assert.equal(deliveries.length, 2);
-  for (const call of deliveries) {
-    assert.deepEqual(call.args, ['tell', 'thr_receiver', '--mode', 'queue', '--message-file', '-']);
-    assert.deepEqual(call.memory, afterQuiet);
-    assert.ok(call.message.includes('- Вышел [bb v2](' + changed.releases[bbRepo].url + ')'));
-  }
-  const afterSent = fx.stored();
-  assert.equal(afterSent.lastAlertAt, afterSent.checkedAt);
-  assert.deepEqual(afterSent.release, changed.releases[bbRepo]);
-  assert.deepEqual(fx.files(), before);
-});
-
-test('CLI stages evidence for all five events and keeps the same batch across a bad ACK', t => {
-  const head = 'a'.repeat(40);
-  const mergedRef = 'get-bb/bb#8037';
-  const closedRef = 'kalindudc/burn#26';
-  const pr = (target, state = 'OPEN') => ({
-    state, headRefOid: head, url: `https://github.com/${target.replace('#', '/pull/')}`,
-    reviewDecision: '', reviews: [], statusCheckRollup: [],
-  });
-  const fixture = githubFixture({ bbRelease: release(bbRepo, 'v2'), pulls: {
-    [mergedRef]: pr(mergedRef, 'MERGED'),
-    [closedRef]: pr(closedRef, 'CLOSED'),
-    [ref]: { ...pr(ref), reviewDecision: 'CHANGES_REQUESTED',
-      reviews: [{ id: 'R1', state: 'CHANGES_REQUESTED' }, { id: 'R2', state: 'CHANGES_REQUESTED' }],
-      statusCheckRollup: [{ name: 'lint', conclusion: 'FAILURE' }, { name: 'test', conclusion: 'SUCCESS' }] },
-  } });
-  const memory = legacyMemory();
-  for (const [target, pull] of Object.entries(githubFixture().pulls)) {
-    memory.pulls[target] = { state: 'OPEN', url: pull.url, head, reviewDecision: '', changesRequested: [], failures: [] };
-  }
-  memory.pulls[ref].changesRequested = ['R1'];
-  const fx = cliFixture(t, { memory, fixture: { ...fixture, ingestFailure: 'wrong-ack' } });
-  const failed = fx.run([]);
-  assert.equal(failed.status, 1);
-  assert.match(failed.stderr, /подтверждение/);
-  const staged = fx.staged();
-  assert.equal(staged.phase, 'pending');
-  assert.deepEqual(staged.batch.events, [
-    { kind: 'release', object: { repo: bbRepo, url: fixture.releases[bbRepo].url }, evidence: { tag: 'v2' } },
-    { kind: 'merged', object: { repo: bbRepo, number: 8037, url: pr(mergedRef).url }, evidence: { from: 'OPEN', to: 'MERGED' } },
-    { kind: 'changes_requested', object: { ...pull, url }, evidence: { reviewIds: ['R2'] } },
-    { kind: 'ci_failed', object: { ...pull, url }, evidence: { head, failures: ['lint'] } },
-    { kind: 'closed', object: { ...pull, number: 26, url: pr(closedRef).url }, evidence: { from: 'OPEN', to: 'CLOSED' } },
-  ]);
-  assert.deepEqual(fx.stored(), memory);
-  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants']);
-  fx.setGithub({ ...fixture, allowDelivery: true });
-  assert.equal(fx.run([]).status, 0);
-  assert.deepEqual(fx.calls('bb')[1].staged, staged);
-  assert.deepEqual(fx.stored(), staged.snapshot);
-  assert.equal(fx.calls('gh').length, 4);
-});
-
-test('CLI resumes after saving the ACK and after failing to publish the snapshot', t => {
-  const fx = cliFixture(t, {
-    memory: legacyMemory(), fixture: { ...githubFixture({ bbRelease: release(bbRepo, 'v2') }), allowDelivery: true },
-  });
-  const scriptArgs = failure => ['--import', 'data:text/javascript;base64,' + Buffer.from(`
-    import fs from 'node:fs';
-    import { syncBuiltinESMExports } from 'node:module';
-    const rename = fs.renameSync;
-    fs.renameSync = (from, to) => {
-      if (${JSON.stringify(failure)} === 'publication' && to.endsWith('bb-watch-memory.json')) throw Error('publish failed');
-      rename(from, to);
-      if (${JSON.stringify(failure)} === 'after-ack' && to.endsWith('.staging.json')
-        && JSON.parse(fs.readFileSync(to)).phase === 'acknowledged') throw Error('interrupted before tell');
-    };
-    syncBuiltinESMExports();
-  `).toString('base64'), script];
-  const bytes = readFileSync(fx.memoryPath);
-  const mtime = statSync(fx.memoryPath, { bigint: true }).mtimeNs;
-  assert.equal(fx.run([], { scriptArgs: scriptArgs('after-ack') }).status, 1);
-  assert.equal(fx.staged().phase, 'acknowledged');
-  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants']);
-  assert.equal(fx.run([], { scriptArgs: scriptArgs('publication') }).status, 1);
-  assert.equal(fx.staged().phase, 'notified');
-  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants', 'thread']);
-  assert.deepEqual(readFileSync(fx.memoryPath), bytes);
-  assert.equal(statSync(fx.memoryPath, { bigint: true }).mtimeNs, mtime);
-  assert.equal(fx.run([]).status, 0);
-  assert.deepEqual(fx.calls('bb').map(call => call.command), ['assistants', 'thread']);
-  assert.equal(fx.calls('gh').length, 4);
-  assert.equal(fx.files().some(file => /staging|\.lock-/.test(file)), false);
-});
-
-test('CLI serializes concurrent writers and cleans abandoned claims', async t => {
-  const fixture = { ...githubFixture(), waitForGithub: true };
-  const fx = cliFixture(t, { fixture });
-  // This PID is outside the usable PID range on the supported hosts.
-  const stale = fx.memoryPath + '.lock-2147483647-00000000-0000-0000-0000-000000000000';
-  writeFileSync(stale, '');
-  const first = fx.runAsync([]);
-  try {
-    for (let attempts = 0; !fx.calls('gh').length && attempts < 200; attempts++) await delay(20);
-    assert.ok(fx.calls('gh').length);
-    const contender = await fx.runAsync([]);
-    assert.equal(contender.status, 1);
-    assert.match(contender.stderr, /другим прогоном/);
-    assert.equal(fx.files().filter(file => file.includes('.lock-')).length, 1);
-  } finally {
-    fx.releaseGithub();
-    const result = await first;
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout + result.stderr, '');
-  }
-  assert.deepEqual(fx.calls('bb'), []);
-  assert.equal(fx.stored().lastAlertAt, null);
-  assert.equal(fx.files().some(file => /staging|\.lock-/.test(file)), false);
-});
-
-test('CLI regular mode checkpoints added, removed and restored targets and restores the default snapshot format', t => {
-  const initial = legacyMemory();
-  const fx = cliFixture(t, { memory: initial, configFile: config([otherRepo]) });
-  const before = fx.files();
-  const runQuiet = () => {
-    const result = fx.run([]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout + result.stderr, '');
-    assert.equal(fx.stored().lastAlertAt, previousLastAlertAt);
-  };
-  runQuiet();
-  assert.deepEqual(fx.stored().release, initial.release);
-  assert.deepEqual(fx.stored().releases, { [otherRepo]: release(otherRepo) });
-  assert.deepEqual(fx.stored().pulls, {});
-
-  const changed = githubFixture({ bbRelease: release(bbRepo, 'v2'), otherRelease: release(otherRepo, 'v3'), pulls: {
-    [ref]: { state: 'MERGED', headRefOid: 'aaa', url, reviewDecision: '', reviews: [], statusCheckRollup: [] },
-  } });
-  fx.setGithub(changed);
-  fx.setConfig(config([bbRepo], [pull]));
-  runQuiet();
-  assert.deepEqual(fx.stored().release, changed.releases[bbRepo]);
-  assert.deepEqual(fx.stored().releases, { [bbRepo]: changed.releases[bbRepo] });
-  assert.equal(fx.stored().pulls[ref].state, 'MERGED');
-
-  fx.setConfig(config([bbRepo, otherRepo], [pull]));
-  runQuiet();
-  assert.deepEqual(fx.stored().releases, changed.releases);
-
-  fx.setConfig(parseWatchConfig(null));
-  runQuiet();
-  const restored = fx.stored();
-  assert.deepEqual(Object.keys(restored).sort(), Object.keys(initial).sort());
-  assert.deepEqual(restored.release, changed.releases[bbRepo]);
-  assert.deepEqual(Object.keys(restored.pulls).sort(), [`${bbRepo}#8037`, ref, 'kalindudc/burn#26'].sort());
-  assert.deepEqual(fx.calls('bb'), []);
-  assert.deepEqual(fx.files(), before);
-});
-
-test('CLI regular mode supports a new non-bb installation and rejects an incomplete GitHub sample', t => {
-  const fx = cliFixture(t, { configFile: config([otherRepo], [pull]) });
-  const result = fx.run([]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout + result.stderr, '');
-  const current = fx.stored();
-  assert.deepEqual(current.releases, { [otherRepo]: release(otherRepo) });
-  assert.ok(!Object.hasOwn(current, 'release'));
-  assert.equal(current.lastAlertAt, null);
-  assert.deepEqual(fx.calls('gh').sort(), [
-    ['api', `repos/${otherRepo}/releases/latest`, '--jq', '{tag: .tag_name, url: .html_url}'],
-    ['pr', 'view', '24', '--repo', pull.repo, '--json', 'state,reviewDecision,reviews,statusCheckRollup,url,headRefOid'],
-  ]);
-  const before = fx.files();
-  const bytes = readFileSync(fx.memoryPath);
-  const mtime = statSync(fx.memoryPath, { bigint: true }).mtimeNs;
-  fx.setGithub(githubFixture({ otherRelease: release(otherRepo, 'v2'), pulls: { [ref]: { state: 'MERGED' } } }));
-  const incomplete = fx.run([]);
-  assert.equal(incomplete.status, 1);
-  assert.equal(incomplete.stdout, '');
-  assert.match(incomplete.stderr, /GitHub/);
-  assert.deepEqual(fx.calls('bb'), []);
-  assert.deepEqual(fx.files(), before);
-  assert.deepEqual(readFileSync(fx.memoryPath), bytes);
-  assert.equal(statSync(fx.memoryPath, { bigint: true }).mtimeNs, mtime);
-});

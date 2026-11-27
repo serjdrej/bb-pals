@@ -182,7 +182,7 @@ test('first-chat settings accept the edited instruction and preserve SDK executi
 
 test('the Assistants fixed tab accepts only a v1 handoff target with two nonempty identifiers', () => {
   const { id, context, availability, experimental_target: { validate } } = assistantsThreadTabRef;
-  assert.deepEqual({ id, context, availability }, { id: 'assistants', context: { kind: 'thread' }, availability: 'fixed' });
+  assert.deepEqual({ id, context, availability }, { id: 'pals', context: { kind: 'thread' }, availability: 'fixed' });
   const target = { v: 1, draftId: 'draft_a', sourceThreadId: 'thr_a' };
   assert.equal(validate(z.json().parse(target)), true);
   assert.equal(validate(JSON.parse(JSON.stringify(target))), true);
@@ -376,17 +376,17 @@ test('reopening the builder restores the selected interview or a fresh composer 
     assert.equal(selectedInterview(), null);
     rememberInterview(undefined);
     assert.equal(selectedInterview(), undefined);
-    const suffix = '.template.builtin:review', selected = 'bb-assistants.interview.selected' + suffix;
+    const suffix = '.template.builtin:review', selected = 'bb-pals.interview.selected' + suffix;
     sessionValue(selected, interviewId);
     prepareTemplateInterview('builtin:review');
     assert.equal(sessionValue(selected), '');
-    const composer = sessionValue('bb-assistants.interview.composer' + suffix);
+    const composer = sessionValue('bb-pals.interview.composer' + suffix);
     assert.ok(composer);
     sessionValue(selected, interviewId);
-    sessionValue('bb-assistants.interview.pending' + suffix, requestId);
+    sessionValue('bb-pals.interview.pending' + suffix, requestId);
     prepareTemplateInterview('builtin:review');
     assert.equal(sessionValue(selected), interviewId);
-    assert.equal(sessionValue('bb-assistants.interview.composer' + suffix), composer);
+    assert.equal(sessionValue('bb-pals.interview.composer' + suffix), composer);
   } finally {
     if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous);
     else delete globalThis.sessionStorage;

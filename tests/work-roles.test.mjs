@@ -6,7 +6,7 @@ import { toolNames as legacyToolNames } from '../assistant-tools.ts';
 import { assistantId } from './fixtures.mjs';
 import { harness, makeThread } from './server-fixture.mjs';
 
-const plugin = 'bb-assistants';
+const plugin = 'bb-pals';
 const work = { role: 'work', assistantId, requestId: 'request' };
 const none = { role: 'none' };
 const claim = { kind: 'launched-thread', requestId: work.requestId, sourceAssistantId: assistantId };
@@ -24,7 +24,7 @@ test('root and pending grants retain the root tools, unrelated roles have no gra
     assert.deepEqual(grantFor({ role, assistantId }, thread, {}, plugin), none);
   assert.strictEqual(toolNames, rootToolNames);
   assert.strictEqual(legacyToolNames, rootToolNames);
-  assert.deepEqual(workToolNames, ['bb_assistants_work_report']);
+  assert.deepEqual(workToolNames, ['bb_pals_work_report']);
   assert.ok(rootToolNames.every(name => !workToolNames.includes(name)));
 });
 

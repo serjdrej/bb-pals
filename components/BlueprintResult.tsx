@@ -66,7 +66,7 @@ function BbComposer({ seed }: { seed: ReturnType<typeof oneOffDestination> }) {
   const sdk = useSdk();
   const navigate = useBbNavigate();
   const { props, waitingForCatalog, catalog } = useAssistantComposerDefaults(seed.preferences);
-  const key = 'bb-assistants.sent.' + seed.draftKey;
+  const key = 'bb-pals.sent.' + seed.draftKey;
   const [threadId, setThreadId] = useState(() => sessionValue(key));
   const submission = useRef<Promise<void> | null>(null);
   const mounted = useRef(false);

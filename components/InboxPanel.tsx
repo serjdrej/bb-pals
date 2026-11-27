@@ -94,7 +94,7 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
   const workResult = item.kind === 'work_result';
   const sourceThread = !workResult && item.sourceRef.kind === 'chat' ? profile?.threadId : null;
   const sourceUrl = !workResult && item.sourceRef.kind === 'github' ? item.sourceRef.url :
-    sourceThread && '/plugins/' + encodeURIComponent(pluginId) + '/assistants/' + encodeURIComponent(item.assistantId);
+    sourceThread && '/plugins/' + encodeURIComponent(pluginId) + '/pals/' + encodeURIComponent(item.assistantId);
   const stateAction = item.status === 'snoozed' ? 'unsnooze' : item.status === 'resolved' ? 'reopen' : 'resolve';
   const stateLabel = { resolve: 'Закрыть', unsnooze: 'Вернуть сейчас', reopen: 'Открыть снова' }[stateAction];
 

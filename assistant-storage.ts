@@ -133,5 +133,5 @@ export function insertRoutineOperation(db: Database, row: {
 }
 
 export function panelPath(pluginId: string, subPath: string) {
-  return '/plugins/' + encodeURIComponent(pluginId) + '/assistants/' + subPath;
+  return '/plugins/' + encodeURIComponent(pluginId) + '/pals/' + subPath;
 }

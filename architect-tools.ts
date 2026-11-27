@@ -9,13 +9,13 @@ import type { routineService } from './routine-service.ts';
 import type { ThreadRole, ThreadRoleInput } from './thread-roles.ts';
 import { architectToolNames } from './work-roles.ts';
 
-export const architectProtocol = 'Ты ведёшь интервью о помощнике BB. Сначала вызови bb_assistants_catalog_summary и определи mode. ' +
+export const architectProtocol = 'Ты ведёшь интервью о помощнике BB. Сначала вызови bb_pals_catalog_summary и определи mode. ' +
   'Короткими раундами уточни цель, частоту, источник, получателя и критерий пользы. Нумеруй независимые вопросы и предлагай варианты по умолчанию. ' +
   'В create выбери новый профиль, рутину для существующего или разовое действие. В template уточняй предзаполненный new_assistant и сохраняй routineSeeds. ' +
   'В target предложи только update_assistant без assistantId. Пропущенные блоки памяти и заготовки сохраняются. Для изменений живой рутины предложи локальную заготовку через seedOps. ' +
   'Выбирай подтверждённую тройку providerId/model/reasoningLevel из каталога: light · low для простых задач, balanced · medium для регулярных, deep · medium или high для сложных. ' +
   'Для интервью в Claude Code предпочитай Opus · medium. Кратко заполни modelRationale. ' +
-  'Сохраняй и уточняй черновик через bb_assistants_blueprint_set с актуальным expectedRevision. Применение и отправку подтверждает пользователь в панели.';
+  'Сохраняй и уточняй черновик через bb_pals_blueprint_set с актуальным expectedRevision. Применение и отправку подтверждает пользователь в панели.';
 
 type Profile = { id: string; name: string; preferences_json: string; root_thread_id: string | null };
 type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['list']>>[number];

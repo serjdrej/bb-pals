@@ -9,8 +9,8 @@ const target = makeThread('thr_target');
 const ticket = 'dispatch-ticket-123456';
 const claim = 'claim-ticket-123456';
 const request = {
-  thread: target, attempt: 'start-turn', initiator: 'user', originPluginId: 'bb-assistants',
-  experimental_submission: { pluginId: 'bb-assistants', data: { ticket } },
+  thread: target, attempt: 'start-turn', initiator: 'user', originPluginId: 'bb-pals',
+  experimental_submission: { pluginId: 'bb-pals', data: { ticket } },
   environment: null, environmentIntent: { kind: 'provider', environmentProviderId: 'git-worktree' },
   requestedExecution: { permissionMode: 'accept-edits' },
 };
@@ -50,7 +50,7 @@ test('missing, foreign and expired dispatch tickets follow the submission bounda
   assert.equal(h.answer(), 'reject');
   h.seed();
   assert.equal(h.answer({ experimental_submission: { pluginId: 'foreign-plugin', data: { ticket } } }), 'proceed');
-  assert.equal(h.answer({ experimental_submission: { pluginId: 'bb-assistants', data: { ticket: 'foreign' } } }), 'reject');
+  assert.equal(h.answer({ experimental_submission: { pluginId: 'bb-pals', data: { ticket: 'foreign' } } }), 'reject');
   h.advance(ticketTtlMs + 1);
   assert.equal(h.answer(), 'reject');
 });

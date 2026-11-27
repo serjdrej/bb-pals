@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { evaluateAlerts, type DryRunDependencies, type WatchEvent } from './automation/bb-watch.mjs';
+import { evaluateAlerts, type DryRunDependencies, type WatchEvent } from './watch-evaluator.ts';
 import { WatchFault } from './automations-adapter.ts';
 import { watchConfig, watchAlert, type WatchConfig } from './rpc.ts';
 

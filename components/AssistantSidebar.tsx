@@ -6,8 +6,8 @@ import { clampSidebarWidth, finishSidebarDrag, fullTime, groupProfiles, profileG
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { PanelIcon, StatusGlyph } from './PanelUi.tsx';
 
-const widthKey = 'bb-assistants.v04.width';
-const collapsedKey = 'bb-assistants.v04.collapsed';
+const widthKey = 'bb-pals.v04.width';
+const collapsedKey = 'bb-pals.v04.collapsed';
 
 function stored(key: string) {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -210,7 +210,7 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
       <ResizeHandle asideId={id} disabled={collapsed || mobile} width={width} setWidth={setWidth} />
       <header className="assistants-side-head">
         <span className="assistants-side-mark text-muted-foreground"><PanelIcon name="aperture" size={20} /></span>
-        <h1 className="assistants-side-title" tabIndex={-1} data-assistants-focus="sidebar-heading">Помощники</h1>
+        <h1 className="assistants-side-title" tabIndex={-1} data-assistants-focus="sidebar-heading">Pals</h1>
         <button type="button" className="assistants-icon assistants-collapse" aria-label={toggleLabel} aria-expanded={!collapsed}
           data-assistants-focus="sidebar-toggle"
           data-assistants-tip={toggleLabel} onClick={event => {

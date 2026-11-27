@@ -51,7 +51,7 @@ const specOf = (row: StoredRoutine) => row.desired_config_json ? routineSpec.par
 
 export function watcherCommand(id: string) {
   if (!routineId.safeParse(id).success) throw new WatchFault('INVALID_CONFIG');
-  return 'exec "${BB_CLI:-bb}" assistants watch run ' + id +
+  return 'exec "${BB_CLI:-bb}" pals watch run ' + id +
     ' --project "$BB_PROJECT_ID" --automation "$BB_AUTOMATION_ID" --run "$BB_AUTOMATION_RUN_ID"';
 }
 
@@ -404,7 +404,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
 
   async function create(op: Operation, row: StoredRoutine, intent: Extract<Intent, { action: 'create' }>) {
     let spec = intent.spec;
-    const marker = '[bb-assistants ' + op.request_id + ']';
+    const marker = '[bb-pals ' + op.request_id + ']';
     const name = spec.name === marker ? marker + ' (paused)' : marker;
     let target = pair(row);
     if (!intent.issued) {
@@ -470,7 +470,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     await accessibleProject(target.projectId);
     const a = await getAutomation(target);
     await checkRecipient(row, a, true);
-    if (a.execution.mode === 'script' && a.execution.script?.includes('assistants watch run routine_'))
+    if (a.execution.mode === 'script' && a.execution.script?.includes('pals watch run routine_'))
       throw new WatchFault('TARGET_CHANGED');
     return finishAttach(op, row, target, a);
   }

@@ -470,7 +470,7 @@ test('handoff prohibits service sources, self-handoff and invalid recipient bind
   h.metadata.set(h.root.id, { kind: 'assistant-root', assistantId });
   h.root.originPluginId = 'other';
   assert.equal((await h.prepare()).code, 'TARGET_CHANGED');
-  h.root.originPluginId = 'bb-assistants';
+  h.root.originPluginId = 'bb-pals';
   ticket = await h.ticket();
   h.source.visibility = 'hidden';
   assert.equal((await h.call('handoffSend', h.confirmation(ticket.ticket))).code, 'FORBIDDEN');

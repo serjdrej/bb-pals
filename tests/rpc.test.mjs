@@ -768,9 +768,9 @@ test('all builder RPC inputs are strict and use JSON-safe contracts', () => {
 test('all ten native tool schemas compile with Ajv 2020-12 and their patterns with re2-wasm', t => {
   const { tools } = harness(t);
   assert.deepEqual([...tools.keys()].sort(), [
-    'bb_assistants_autonomy_launch', 'bb_assistants_autonomy_status', 'bb_assistants_blueprint_set',
-    'bb_assistants_catalog_summary', 'bb_assistants_diagnostic_claim', 'bb_assistants_inbox_upsert',
-    'bb_assistants_memory_suggest', 'bb_assistants_propose_thread', 'bb_assistants_request_approval', 'bb_assistants_work_report',
+    'bb_pals_autonomy_launch', 'bb_pals_autonomy_status', 'bb_pals_blueprint_set',
+    'bb_pals_catalog_summary', 'bb_pals_diagnostic_claim', 'bb_pals_inbox_upsert',
+    'bb_pals_memory_suggest', 'bb_pals_propose_thread', 'bb_pals_request_approval', 'bb_pals_work_report',
   ]);
 
   function checkPatterns(schema, path) {
@@ -796,8 +796,8 @@ test('all ten native tool schemas compile with Ajv 2020-12 and their patterns wi
     schemas.set(name, schema);
   }
 
-  const catalog = 'bb_assistants_catalog_summary';
-  const setBlueprint = ajv.compile(schemas.get('bb_assistants_blueprint_set'));
+  const catalog = 'bb_pals_catalog_summary';
+  const setBlueprint = ajv.compile(schemas.get('bb_pals_blueprint_set'));
   const { profile, push, memory, rationale } = architectBlueprint;
   const update = { version: 1, outcome: 'update_assistant', profile, push, rationale, modelRationale: 'Recurring analysis.',
     memoryOps: memory.map(block => ({ block, expectedRevision: null })), seedOps: [] };
@@ -811,7 +811,7 @@ test('all ten native tool schemas compile with Ajv 2020-12 and their patterns wi
   const { pattern } = schemas.get(catalog).properties.target.properties.repo;
   assert.equal(typeof pattern, 'string');
   assert.ok(new RegExp(pattern).test('Get-BB/bb'));
-  const approval = ajv.compile(schemas.get('bb_assistants_request_approval'));
+  const approval = ajv.compile(schemas.get('bb_pals_request_approval'));
   const request = { kind: 'pr_merge', title: 'Merge', risk: 'CI', plan: ['Review changes'],
     target: { repo: 'get-bb/bb', prNumber: 42, headSha: 'abc0123', mergeMethod: 'squash' } };
   assert.equal(approval(request), true);

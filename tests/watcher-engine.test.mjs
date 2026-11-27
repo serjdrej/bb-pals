@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { evaluateDryRun } from '../automation/bb-watch.mjs';
+import { evaluateDryRun } from '../watch-evaluator.ts';
 import { collect, compare, parseConfig, parseSnapshot } from '../watcher-engine.ts';
 
 const repo = 'get-bb/bb';

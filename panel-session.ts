@@ -13,7 +13,7 @@ export function sessionValue(key: string, value?: string | null) {
 
 // An empty selection opens a fresh composer. An absent selection follows
 // the server's latest interview, including on a new browser session.
-const selectionKey = 'bb-assistants.interview.selected';
+const selectionKey = 'bb-pals.interview.selected';
 export function selectedInterview() {
   const saved = sessionValue(selectionKey);
   return saved === '' ? null : saved;
@@ -25,12 +25,12 @@ export function rememberInterview(selection: string | null | undefined) {
 
 export function prepareTemplateInterview(templateId: string) {
   const suffix = '.template.' + templateId;
-  if (sessionValue('bb-assistants.interview.pending' + suffix)) return;
+  if (sessionValue('bb-pals.interview.pending' + suffix)) return;
   sessionValue(selectionKey + suffix, '');
-  sessionValue('bb-assistants.interview.composer' + suffix, crypto.randomUUID());
+  sessionValue('bb-pals.interview.composer' + suffix, crypto.randomUUID());
 }
 type InterviewLaunch = { selection: InterviewLaunchSelection; manual: boolean };
-const launchKey = (draftKey: string, route?: string) => 'bb-assistants.interview.launch.' + draftKey + (route ? '.' + route : '');
+const launchKey = (draftKey: string, route?: string) => 'bb-pals.interview.launch.' + draftKey + (route ? '.' + route : '');
 
 export function savedInterviewLaunch(draftKey: string, route?: string): InterviewLaunch | undefined {
   try {
