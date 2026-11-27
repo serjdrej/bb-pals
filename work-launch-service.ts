@@ -135,6 +135,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
   }
   return {
     linkInTransaction,
+    isSubmitting: (requestId: string) => running.has(requestId),
     async prepare({ assistantId, itemId }: RpcInput<'workPrepare'>) {
       let item = ownedItem(assistantId, itemId);
       if (!item?.workThreadId && !(item && byItem(item.id)?.state === 'submitting')) {
@@ -175,6 +176,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         WHERE request_id=? AND state='reserved'`).run(Date.now(), launch.request_id);
       if (!submitted.changes) throw new WatchFault('CONFLICT');
       running.add(launch.request_id);
+      bb.rpc.experimental_invalidate(['today']);
       let spawned: Thread | undefined;
       try {
         spawned = await bb.sdk.threads.spawn({ ...input.request, title, visibility: 'visible',
@@ -190,7 +192,10 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         }
         // A committed submitting record survives a lost ACK or process exit. Only reconciliation may link it.
         throw new WatchFault('LAUNCH_UNCERTAIN');
-      } finally { running.delete(launch.request_id); }
+      } finally {
+        running.delete(launch.request_id);
+        if (!spawned || byRequest(launch.request_id)?.state !== 'linked') bb.rpc.experimental_invalidate(['today']);
+      }
     },
     async get(input: RpcInput<'workGet'>) {
       const item = 'itemId' in input ? readInboxItem(db, input.itemId) : undefined;

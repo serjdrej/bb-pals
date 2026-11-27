@@ -152,6 +152,7 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
       const claimed = db.prepare(`UPDATE assistant_decisions SET metadata_json=json_set(metadata_json,'$.push',json(?))
         WHERE id=? AND json_type(metadata_json,'$.push') IS NULL`).run(JSON.stringify({ day, state: 'sending' }), item.decision_id);
       if (!claimed.changes) return;
+      bb.rpc.experimental_invalidate(['approvals']);
       let state: 'sent' | 'not_delivered' | 'uncertain';
       try {
         state = (await send(p.name + ': Нужно одобрение', item.title, item.thread_id)).channels.length ? 'sent' : 'not_delivered';
@@ -162,6 +163,7 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
       if (disposed) return;
       db.prepare("UPDATE assistant_decisions SET metadata_json=json_set(metadata_json,'$.push.state',?) WHERE id=?")
         .run(state, item.decision_id);
+      bb.rpc.experimental_invalidate(['approvals', 'decisions']);
       invalidate(owner);
     });
   }

@@ -1,22 +1,28 @@
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import { pendingApprovalSignals } from './approval-service.ts';
 import type { Database, Invalidate } from './assistant-storage.ts';
 import { WatchFault } from './automations-adapter.ts';
+import { readGlobalAutonomy } from './autonomy-service.ts';
 import type { inboxService } from './inbox-service.ts';
 import type { AttentionCounts, AttentionSummary } from './rpc.ts';
 
 type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['list']>>[number];
 
-function counts(open: number, urgent: number, unreadRoots: number, pendingRoots: number): AttentionCounts {
+function counts(open: number, urgent: number, unreadRoots: number, pendingRoots: number,
+  pendingApprovals: number, tripped: number, overlap: number): AttentionCounts {
   return {
-    open, urgent, unreadRoots, pendingRoots, total: open + unreadRoots + pendingRoots,
-    tone: urgent > 0 ? 'critical' : pendingRoots > 0 ? 'warning' : 'neutral',
+    open, urgent, unreadRoots, pendingRoots, pendingApprovals, tripped,
+    total: open + unreadRoots + pendingRoots + pendingApprovals + tripped - overlap,
+    tone: urgent || pendingApprovals ? 'critical' : pendingRoots || tripped ? 'warning' : 'neutral',
   };
 }
 
 export function attentionService(bb: BbPluginApi, db: Database, inbox: Pick<ReturnType<typeof inboxService>, 'groupedCounts'>,
-  invalidate: Invalidate, rootOwners: (threads: Thread[]) => Promise<Map<string, Thread>>) {
-  const profiles = db.prepare('SELECT id, root_thread_id AS rootId FROM assistant_profiles');
+  invalidate: Invalidate, rootOwners: (threads: Thread[]) => Promise<Map<string, Thread>>, now = Date.now) {
+  const profiles = db.prepare('SELECT id,root_thread_id AS rootId,autonomy_tripped_at AS trippedAt FROM assistant_profiles');
   const bound = db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=?');
+  const openPrompts = db.prepare(`SELECT DISTINCT assistant_id AS assistantId,work_thread_id AS threadId
+    FROM assistant_inbox_items WHERE kind='work_result' AND work_outcome='needs_input' AND status='open'`);
   let timer: ReturnType<typeof setTimeout> | undefined;
   for (const event of ['thread.idle', 'thread.active', 'thread.failed', 'thread.archived', 'thread.unarchived',
     'thread.deleted', 'interaction.pending', 'experimental_thread.read'] as const) {
@@ -31,9 +37,10 @@ export function attentionService(bb: BbPluginApi, db: Database, inbox: Pick<Retu
   bb.onDispose(() => clearTimeout(timer));
 
   return async function summary(): Promise<AttentionSummary> {
-    const owners = profiles.all() as { id: string; rootId: string | null }[];
+    const owners = profiles.all() as { id: string; rootId: string | null; trippedAt: number | null }[];
     const ids = [...new Set(owners.flatMap(({ rootId }) => rootId ? [rootId] : []))];
     const roots = new Map<string, Thread>();
+    let rootsUnavailable = false;
     try {
       for (let i = 0; i < ids.length; i += 200) {
         const query = { threadIds: ids.slice(i, i + 200), includeHidden: true, limit: 200 };
@@ -45,28 +52,51 @@ export function attentionService(bb: BbPluginApi, db: Database, inbox: Pick<Retu
         for (const [owner, thread] of await rootOwners(threads)) roots.set(owner, thread);
       }
     } catch {
-      throw new WatchFault('UNAVAILABLE', 'Не удалось проверить внимание в чатах.');
+      rootsUnavailable = true;
+      roots.clear();
     }
 
     const { rows, serverNow } = inbox.groupedCounts();
+    const pending = pendingApprovalSignals(db, now());
+    const ownersNow = profiles.all() as typeof owners;
+    const { paused } = readGlobalAutonomy(db);
+    if (rootsUnavailable && !paused && !pending.length && !ownersNow.some(row => row.trippedAt !== null))
+      throw new WatchFault('UNAVAILABLE', 'Не удалось проверить внимание в чатах.');
+    const approvalCounts = new Map<string, number>();
+    const overlaps = new Map<string, number>();
+    const approvalThreads = new Map(pending.map(row => [row.threadId, row.assistantId]));
+    for (const { assistantId } of pending) approvalCounts.set(assistantId, (approvalCounts.get(assistantId) ?? 0) + 1);
+    // The work observer can also report the approval form as a generic pending input.
+    for (const { assistantId, threadId } of openPrompts.all() as { assistantId: string; threadId: string }[]) {
+      if (approvalThreads.get(threadId) === assistantId) overlaps.set(assistantId, (overlaps.get(assistantId) ?? 0) + 1);
+    }
     const incoming = new Map(rows.map(row => [row.id, row]));
     const entries: [string, AttentionCounts][] = [];
-    let open = 0, urgent = 0, unreadRoots = 0, pendingRoots = 0, nextWakeAt: number | null = null;
-    for (const { id, rootId } of profiles.all() as typeof owners) {
+    let open = 0, urgent = 0, unreadRoots = 0, pendingRoots = 0, pendingApprovals = 0, tripped = 0, overlap = 0;
+    let nextWakeAt: number | null = null;
+    for (const { id, rootId, trippedAt } of ownersNow) {
       const root = roots.get(id);
       const thread = root?.id === rootId ? root : undefined;
-      if (thread?.archivedAt != null) continue;
-      const row = incoming.get(id);
-      const pending = Boolean(thread?.hasPendingInteraction);
-      const unread = !pending && (thread?.latestAttentionAt ?? 0) > (thread?.lastReadAt ?? 0);
-      const entry = counts(row?.open ?? 0, row?.urgent ?? 0, Number(unread), Number(pending));
+      const approvals = approvalCounts.get(id) ?? 0;
+      const archived = thread?.archivedAt != null;
+      if (archived && !approvals && trippedAt === null) continue;
+      const row = archived ? undefined : incoming.get(id);
+      const waits = !archived && Boolean(thread?.hasPendingInteraction);
+      const unread = !archived && !waits && (thread?.latestAttentionAt ?? 0) > (thread?.lastReadAt ?? 0);
+      const duplicate = archived ? 0 : overlaps.get(id) ?? 0;
+      const entry = counts(row?.open ?? 0, row?.urgent ?? 0, Number(unread), Number(waits), approvals,
+        Number(trippedAt !== null), duplicate);
       entries.push([id, entry]);
       open += entry.open;
       urgent += entry.urgent;
       unreadRoots += entry.unreadRoots;
       pendingRoots += entry.pendingRoots;
+      pendingApprovals += entry.pendingApprovals;
+      tripped += entry.tripped;
+      overlap += duplicate;
       if (row?.wake != null) nextWakeAt = Math.min(nextWakeAt ?? row.wake, row.wake);
     }
-    return { ...counts(open, urgent, unreadRoots, pendingRoots), byAssistant: Object.fromEntries(entries), serverNow, nextWakeAt };
+    return { ...counts(open, urgent, unreadRoots, pendingRoots, pendingApprovals, tripped, overlap),
+      byAssistant: Object.fromEntries(entries), paused, serverNow, nextWakeAt };
   };
 }

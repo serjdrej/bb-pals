@@ -65,7 +65,7 @@ test('pause, quota and session RPC schemas are strict and preserve JSON on the w
   ] } }).success, false);
 });
 
-test('Step 4 upgrades existing v8 data and preserves all eight pinned migration hashes', () => {
+test('Step 4 upgrades existing v8 data and preserves all nine pinned migration hashes', () => {
   const hashes = [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
@@ -75,8 +75,9 @@ test('Step 4 upgrades existing v8 data and preserves all eight pinned migration 
     '988ab3088cc3c26d95625f7e872021d993eb6047b2b2190e5c592305e45d43a6',
     '0d37b7e32556c07eddd8390b6160b90115ce8c8d88daca6fbf5ba70f2f13ac67',
     'cc65e40ac57aba589a002a470bbd73905829ccfee0d70a9555c1ce1407f814f4',
+    'ce54a38d86dd9a768d10b44435568896196e1fdad6c2879506e2163f8168874c',
   ];
-  assert.deepEqual(storageMigrations.slice(0, 8).map(sql => createHash('sha256').update(sql).digest('hex')), hashes);
+  assert.deepEqual(storageMigrations.map(sql => createHash('sha256').update(sql).digest('hex')), hashes);
   const db = new DatabaseSync(':memory:');
   try {
     migrate(db, storageMigrations.slice(0, 8));
@@ -92,9 +93,28 @@ test('Step 4 upgrades existing v8 data and preserves all eight pinned migration 
     assert.equal(db.prepare('SELECT status FROM assistant_root_sessions').get().status, 'unknown');
     assert.equal(db.prepare('SELECT pause_result FROM assistant_pause_routines').get().pause_result, 'paused');
     const applied = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(row => row.statement_hash);
-    assert.deepEqual(applied.slice(0, 8), hashes);
-    assert.equal(applied.length, 9);
+    assert.deepEqual(applied, hashes);
   } finally { db.close(); }
+});
+
+test('todayGet is a strict local snapshot query subscribed to all related invalidation tags', () => {
+  const { input, output, tags } = assistantsRpc.todayGet;
+  assert.deepEqual(input.parse(z.json().parse({})), {});
+  assert.equal(input.safeParse({ refresh: true }).success, false);
+  assert.equal(input.safeParse({ extra: undefined }).success, false);
+  assert.equal(input.safeParse(null).success, false);
+  for (const tag of ['today', 'pause', 'approvals', 'inbox', 'inbox-counts', 'decisions', 'quotas', 'routines'])
+    assert.ok(tags({}).includes(tag), tag);
+  const routinesHealth = { healthyCount: 0, uncheckedCount: 0, checkedAt: null, issues: [] };
+  const snapshot = { asOf: 0, pause: { paused: false, epoch: 0, revision: 0, pausedAt: null,
+    activeAutonomousCount: 0, unresumedCount: 0, routines: [] }, approvals: [], urgent: { items: [], trips: [] },
+    activeWork: [], recentResults: [], routinesHealth,
+    budgetAndQuotas: { activeSlots: 0, maxParallel: 2, decisionRetentionDays: 30, revision: 0, budgets: [], quotas: [] } };
+  assert.deepEqual(output.parse(z.json().parse({ ok: true, data: snapshot })), { ok: true, data: snapshot });
+  assert.equal(output.safeParse({ ok: true, data: { ...snapshot, urgent: { ...snapshot.urgent, unknown: true } } }).success, false);
+  assert.equal(output.safeParse({ ok: true, data: { ...snapshot, approvals: [{}] } }).success, false);
+  assert.equal(assistantsRpc.todayRefreshRoutines.input.safeParse({ refresh: true }).success, false);
+  assert.deepEqual(assistantsRpc.todayRefreshRoutines.output.parse({ ok: true, data: routinesHealth }), { ok: true, data: routinesHealth });
 });
 
 test('all autonomy and decision RPC contracts have strict JSON inputs and result schemas', () => {

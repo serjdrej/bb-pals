@@ -181,6 +181,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
   }
 
   return {
+    localSnapshot: view,
     async get() {
       const { found, unavailable } = await activeThreads();
       checkLive();

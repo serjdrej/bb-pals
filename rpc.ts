@@ -569,12 +569,12 @@ export const routineView = z.strictObject({
 });
 export type RoutineView = z.infer<typeof routineView>;
 const attentionCounts = z.strictObject({
-  ...counts, unreadRoots: revision, pendingRoots: revision, total: revision,
+  ...counts, unreadRoots: revision, pendingRoots: revision, pendingApprovals: revision, tripped: revision, total: revision,
   tone: z.enum(['neutral', 'warning', 'critical']),
 });
 export type AttentionCounts = z.infer<typeof attentionCounts>;
 const attentionSummary = attentionCounts.extend({
-  byAssistant: z.record(owner.assistantId, attentionCounts), ...wake,
+  byAssistant: z.record(owner.assistantId, attentionCounts), paused: z.boolean(), ...wake,
 });
 export type AttentionSummary = z.infer<typeof attentionSummary>;
 const routineResult = resultSchema(routineView);
@@ -763,6 +763,49 @@ const templateWritten = resultSchema(z.strictObject({ templateId: userTemplateId
 const jsonInput = <T extends z.ZodType>(schema: T) => schema.refine(input => z.json().safeParse(input).success);
 
 const guardState = z.enum(['clean', 'changed', 'tripped', 'unknown']);
+const workPr = z.discriminatedUnion('outcome', [
+  z.strictObject({ outcome: z.literal('available'), pullRequest: prView }), z.strictObject({ outcome: z.literal('absent') }),
+]);
+const todayOwner = { ...owner, assistantName: z.string() };
+export const approvalPushState = z.enum(['not_sent', 'sending', 'sent', 'not_delivered', 'uncertain']);
+const todayRoutinesHealth = z.strictObject({
+  healthyCount: revision, uncheckedCount: revision, checkedAt: ms.nullable(),
+  issues: z.array(z.strictObject({ ...todayOwner, routineId: entityId, name: z.string(),
+    problem: z.enum(['paused', 'failed', 'waiting_root', 'uncertain', 'unavailable']),
+  })),
+});
+const todaySnapshot = z.strictObject({
+  asOf: ms,
+  pause: pauseState.extend({
+    unresumedCount: revision,
+    routines: z.array(pauseRoutine.extend({ assistantName: z.string(), name: z.string() })),
+  }),
+  approvals: z.array(approvalSummary.pick({
+    approvalId: true, threadId: true, kind: true, title: true, expiresAt: true, revision: true,
+  }).extend({ ...todayOwner, risk: approvalParameters.shape.risk, payload: approvalParameters,
+    canApprove: z.boolean(), pushState: approvalPushState,
+  })),
+  urgent: z.strictObject({
+    items: z.array(z.strictObject({ ...todayOwner, itemId: entityId, title: inboxItem.shape.title, evidence: inboxItem.shape.evidence })),
+    trips: z.array(z.strictObject({ ...todayOwner, trippedAt: ms, reason: z.string().nullable() })),
+  }),
+  activeWork: z.array(z.strictObject({ ...todayOwner, requestId: uuid, threadId: entityId.nullable(),
+    itemId: entityId.nullable(), title: z.string(), level: z.enum(['L2', 'L3']).nullable(),
+    status: z.enum(['starting', 'working', 'waiting_input', 'waiting_approval', 'uncertain']),
+  })),
+  recentResults: z.array(z.strictObject({ ...todayOwner, itemId: entityId, threadId: entityId, title: z.string(),
+    at: ms, workOutcome, guardState: guardState.nullable(), pr: workPr.nullable(),
+  })),
+  routinesHealth: todayRoutinesHealth,
+  budgetAndQuotas: z.strictObject({
+    activeSlots: revision, ...globalFields, revision,
+    budgets: z.array(z.strictObject({ ...todayOwner, level: z.enum(['L2', 'L3']), dailyBudget: revision,
+      usedToday: revision, localDayStartMs: ms, timezone: z.string(),
+    })),
+    quotas: z.array(quotaSnapshot.extend({ ageMs: ms.nullable() })),
+  }),
+});
+export type TodaySnapshot = z.infer<typeof todaySnapshot>;
 export type GuardState = z.infer<typeof guardState>;
 
 export const assistantsRpc = defineRpcContract({
@@ -810,7 +853,7 @@ export const assistantsRpc = defineRpcContract({
     expectedInstructionsRevision: targetRevisions.instructionsRevision.optional(),
     expectedPushRevision: targetRevisions.pushRevision.optional(), confirmedRootId: entityId.nullable().optional() })),
     output: resultSchema(blueprintApplyResult) },
-  attentionSummary: { tags: () => ['attention'], input: z.strictObject({}), output: resultSchema(attentionSummary) },
+  attentionSummary: { tags: () => ['attention', 'pause', 'approvals'], input: z.strictObject({}), output: resultSchema(attentionSummary) },
   handoffEligibility: {
     input: z.strictObject({ threadIds: z.array(entityId).min(1).max(200) }),
     tags: ({ threadIds }) => [...new Set(threadIds)].map(handoffSourceTag),
@@ -918,9 +961,7 @@ export const assistantsRpc = defineRpcContract({
         signalAt: ms.nullable(), settledAt: ms.nullable(), reportCount: revision, failureText: z.string().max(500).nullable() }),
       report: reportView.nullable(), lastOutput: z.string().max(1200).nullable(),
       guardState: guardState.nullable(), guardSummary: z.string().max(500).nullable(),
-      pr: z.discriminatedUnion('outcome', [
-        z.strictObject({ outcome: z.literal('available'), pullRequest: prView }), z.strictObject({ outcome: z.literal('absent') }),
-      ]).nullable(), prCheckedAt: ms.nullable(),
+      pr: workPr.nullable(), prCheckedAt: ms.nullable(),
     })),
   },
   workMemoryAccept: {
@@ -966,6 +1007,12 @@ export const assistantsRpc = defineRpcContract({
     input: z.strictObject({ ...globalFields, expectedRevision: revision, requestId: uuid }), output: resultSchema(globalState),
   },
   pauseGet: { tags: () => ['pause'], input: z.strictObject({}), output: resultSchema(pauseState) },
+  todayGet: {
+    tags: () => ['today', 'pause', 'approvals', 'inbox', 'inbox-counts', 'decisions', 'quotas', 'routines',
+      'autonomy-global', 'assistants', 'push'],
+    input: z.strictObject({}), output: resultSchema(todaySnapshot),
+  },
+  todayRefreshRoutines: { input: z.strictObject({}), output: resultSchema(todayRoutinesHealth) },
   pauseSet: {
     input: z.strictObject({ expectedRevision: revision, requestId: uuid, paused: z.boolean(), stopRunning: z.boolean().optional() }),
     output: resultSchema(pauseSetResult),

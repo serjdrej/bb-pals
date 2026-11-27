@@ -27,6 +27,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
   const timing = { ...observerTiming, ...options }, now = options.now ?? Date.now;
   const rows = db.prepare("SELECT thread_id FROM assistant_work_launches WHERE state='linked' AND observe_state<>'gone'").all() as {thread_id: string}[];
   const observed = new Set(rows.map(row => row.thread_id));
+  const archivedWork = new Set<string>();
   const queues = new Map<string, Promise<void>>();
   const timers = new Map<string, { deadline: Deadline; timer: ReturnType<typeof setTimeout> }>();
   const backoff = new Map<string, number>();
@@ -69,11 +70,19 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
     timer.unref?.();
     timers.set(id, { deadline, timer });
   }
+  function noteArchive(id: string, archived: boolean) {
+    if (!observed.has(id) || archivedWork.has(id) === archived) return;
+    if (archived) archivedWork.add(id);
+    else archivedWork.delete(id);
+    bb.rpc.experimental_invalidate(['today']);
+  }
   // A report may commit during any SDK await. The deadline and revision belong to the pre-read snapshot.
   async function processSignal(id: string, signal: Signal, deadline?: Deadline) {
     const row = lookup.get(id) as WorkLaunch | undefined;
     if (!row || (deadline && (timers.get(id)?.deadline !== deadline || row.observe_revision !== deadline.rev || row.idle_due_at !== deadline.due))) return;
+    const wasArchived = archivedWork.has(id);
     const s = signal === 'thread.deleted' ? 'gone' : await snapshot(id);
+    if (!disposed && typeof s === 'object' && wasArchived === archivedWork.has(id)) noteArchive(id, s.archivedAt != null);
     if (row.autonomy_level && !disposed && !deadline && signal !== 'thread.active' && signal !== 'interaction.pending')
       await autonomy?.check(row.request_id, typeof s === 'object' ? s.environmentId : row.environment_id);
     if (disposed || s === 'unavailable') return;
@@ -99,11 +108,15 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
       if (due !== null && phase) arm(id, { rev: row.observe_revision + 1, due, phase });
       if (phase !== 'busy') backoff.delete(id);
       if (phase !== 'failure') failures.delete(id);
-      if (state === 'gone') observed.delete(id);
+      if (state === 'gone') {
+        observed.delete(id);
+        archivedWork.delete(id);
+      }
       if (row.autonomy_level && (state === 'gone' || state === 'failed' || state === 'settled_idle' || (state === 'reported' && due === null)))
         autonomy?.slotReleased();
       const itemId = saved.item?.id ?? row.result_item_id;
-      if (itemId) bb.rpc.experimental_invalidate(saved.item ? [...inboxTags, 'work:' + itemId] : ['work:' + itemId]);
+      bb.rpc.experimental_invalidate(saved.item ? [...inboxTags, 'work:' + saved.item.id]
+        : itemId ? ['today', 'work:' + itemId] : ['today']);
       if (saved.item) {
         if (card?.outcome !== 'needs_input') void refresh(row.request_id);
         void push.evaluate([{ itemId: saved.item.id, revision: saved.item.revision }]);
@@ -193,6 +206,8 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
   });
   for (const signal of ['thread.idle','thread.deleted','interaction.pending'] as const)
     bb.events.on(signal, e => enqueue(e.thread.id, () => processSignal(e.thread.id, signal)));
+  for (const event of ['thread.archived', 'thread.unarchived'] as const)
+    bb.events.on(event, ({ thread }) => noteArchive(thread.id, event === 'thread.archived'));
   bb.events.on('thread.failed', e => enqueue(e.thread.id, async () => {
     const previous = failures.get(e.thread.id);
     failures.set(e.thread.id, { ...previous, message: e.error ?? previous?.message });
@@ -217,8 +232,9 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
     disposed = true;
     clearInterval(interval);
     for (const id of timers.keys()) clear(id);
-    observed.clear(); backoff.clear(); failures.clear(); queues.clear();
+    observed.clear(); archivedWork.clear(); backoff.clear(); failures.clear(); queues.clear();
   });
   return { observe: (id: string) => { if (!disposed) observed.add(id); }, reconcile,
+    isArchived: (id: string) => archivedWork.has(id),
     reconcileThread: (id: string) => enqueue(id, () => processSignal(id, 'reconcile')) };
 }

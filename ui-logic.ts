@@ -23,6 +23,37 @@ export function approvalFormSubmission({ approvalId, nonce, hash }: ApprovalForm
   return { approvalId, nonce, hash, choice, ...(text ? { note: text } : {}) };
 }
 
+export const todayInputs = {
+  snapshot: (): RpcInput<'todayGet'> => ({}),
+  routines: (): RpcInput<'todayRefreshRoutines'> => ({}),
+  quotas: (): RpcInput<'quotaList'> => ({ refresh: true }),
+  approval: (approvalId: string, expectedRevision: number, requestId: string,
+    choice: RpcInput<'approvalDecide'>['choice'], note: string): RpcInput<'approvalDecide'> => {
+    const text = note.trim();
+    return { approvalId, expectedRevision, requestId, choice, ...(text ? { note: text } : {}) };
+  },
+  pause: (expectedRevision: number, requestId: string, paused: boolean, stopRunning?: boolean): RpcInput<'pauseSet'> =>
+    ({ expectedRevision, requestId, paused, ...(paused && stopRunning !== undefined ? { stopRunning } : {}) }),
+  resume: (epoch: number, requestId: string, routineIds: string[]): RpcInput<'pauseResumeRoutines'> =>
+    ({ epoch, requestId, routineIds }),
+  settings: (expectedRevision: number, requestId: string, maxParallel: number,
+    decisionRetentionDays: number): RpcInput<'globalSettingsSave'> =>
+    ({ expectedRevision, requestId, maxParallel, decisionRetentionDays }),
+};
+
+export type DecisionFilters = Omit<RpcInput<'decisionList'>, 'cursor' | 'limit'>;
+export function decisionListInput({ assistantId, action, policy, outcome, since, until }: DecisionFilters,
+  cursor?: string): RpcInput<'decisionList'> {
+  return {
+    ...(assistantId ? { assistantId } : {}), ...(action ? { action } : {}), ...(policy ? { policy } : {}),
+    ...(outcome ? { outcome } : {}), ...(since === undefined ? {} : { since }), ...(until === undefined ? {} : { until }),
+    ...(cursor ? { cursor } : {}),
+  };
+}
+export function decisionDetailInput(decisionId: string): RpcInput<'decisionGet'> {
+  return { decisionId };
+}
+
 export const profileGroups = [
   ['active', 'Активные'],
   ['draft', 'Черновики'],
@@ -221,6 +252,11 @@ export function assistantRoute(subPath: string) {
   }
   if (segments.some(segment => !segment || /[/\u0000-\u001f\u007f]/.test(segment) || segment === '.' || segment === '..')) return missing;
   const [id, view, suffix, action] = segments;
+  if (id === 'today') return segments.length === 1 ? { kind: 'today' } as const : missing;
+  if (id === 'decisions') {
+    if (segments.length === 1) return { kind: 'decisions' } as const;
+    return segments.length === 2 && profileId.safeParse(view).success ? { kind: 'decisions', assistantId: view } as const : missing;
+  }
   if (id === 'new') {
     if (segments.length === 1) return { kind: 'new' } as const;
     if (segments.length === 2 && (view === 'interview' || view === 'manual'))
@@ -589,8 +625,9 @@ export function inboxBadge(counts?: { open: number; urgent: number }, readFailed
 
 export function attentionBadge(data?: AttentionCounts, stale = false): ExperimentalBadge | null {
   if (!data?.total) return null;
-  const { total, tone, open, pendingRoots, unreadRoots } = data;
-  const label = `Входящие: ${open} · Ожидают ответа: ${pendingRoots} · Непрочитанные чаты: ${unreadRoots}`;
+  const { total, tone, open, pendingRoots, unreadRoots, pendingApprovals, tripped } = data;
+  const label = [`Входящие: ${open}`, `Ожидают ответа: ${pendingRoots}`, `Непрочитанные чаты: ${unreadRoots}`,
+    pendingApprovals ? `Одобрения L3: ${pendingApprovals}` : '', tripped ? `Растяжки: ${tripped}` : ''].filter(Boolean).join(' · ');
   return { count: total, tone, label: stale ? label + ' · Данные устарели' : label };
 }
 

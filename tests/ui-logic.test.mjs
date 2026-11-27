@@ -15,12 +15,50 @@ import {
   watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
   assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, firstHandoffSubmission, handoffFocusedThread, handoffMenuPanel, handoffMessageSource,
-  handoffSourceAllowed, handoffTabVisible, rootAttention, setAssistantsTabScreen,
+  decisionDetailInput, decisionListInput, handoffSourceAllowed, handoffTabVisible, rootAttention, setAssistantsTabScreen,
+  todayInputs,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
 const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+
+test('today and decisions routes support the dashboard and a validated assistant filter', () => {
+  assert.deepEqual(assistantRoute('today'), { kind: 'today' });
+  assert.deepEqual(assistantRoute('decisions'), { kind: 'decisions' });
+  assert.deepEqual(assistantRoute('decisions/' + assistantId), { kind: 'decisions', assistantId });
+  for (const invalid of ['today/more', 'decisions/unknown', 'decisions/thr_ok/more', 'decisions/thr_bad%2Fid', 'decisions/']) {
+    assert.deepEqual(assistantRoute(invalid), { kind: 'missing' }, invalid);
+  }
+});
+
+test('today and decision journal RPC inputs satisfy strict JSON before round-tripping', () => {
+  const filters = { assistantId, action: 'approval', policy: 'quota', outcome: 'deferred', since: 0, until: 200 };
+  const invocations = [
+    ['todayGet', todayInputs.snapshot()],
+    ['todayRefreshRoutines', todayInputs.routines()],
+    ['quotaList', todayInputs.quotas()],
+    ['approvalDecide', todayInputs.approval(requestId, 0, requestId, 'approve', ' ')],
+    ['approvalDecide', todayInputs.approval(requestId, 2, requestId, 'deny', ' revise ')],
+    ['pauseSet', todayInputs.pause(0, requestId, true, true)],
+    ['pauseSet', todayInputs.pause(0, requestId, true, false)],
+    ['pauseSet', todayInputs.pause(1, requestId, false)],
+    ['pauseResumeRoutines', todayInputs.resume(1, requestId, ['pilot:' + assistantId])],
+    ['globalSettingsSave', todayInputs.settings(1, requestId, 2, 30)],
+    ['decisionList', decisionListInput({})],
+    ['decisionList', decisionListInput(filters, 'page')],
+    ['decisionGet', decisionDetailInput(requestId)],
+  ];
+  for (const [method, input] of invocations) {
+    const json = JSON.parse(JSON.stringify(z.json().parse(input)));
+    assert.deepEqual(assistantsRpc[method].input.parse(json), input, method);
+  }
+  assert.equal(Object.hasOwn(invocations[3][1], 'note'), false);
+  assert.equal(invocations[4][1].note, 'revise');
+  assert.equal(Object.hasOwn(invocations[7][1], 'stopRunning'), false);
+  assert.deepEqual(invocations[10][1], {});
+  assert.deepEqual(invocations[11][1], { ...filters, cursor: 'page' });
+});
 
 test('chat session actions send strict JSON and include confirmation only for clear', () => {
   const expectedDigest = 'a'.repeat(64);
@@ -503,7 +541,7 @@ test('builder result links and live recovery actions follow the outcome and each
 });
 
 test('attention badge retains exact counts, semantic tones and a stale breakdown', () => {
-  const neutral = { open: 0, urgent: 0, unreadRoots: 0, pendingRoots: 0, total: 0, tone: 'neutral' };
+  const neutral = { open: 0, urgent: 0, unreadRoots: 0, pendingRoots: 0, pendingApprovals: 0, tripped: 0, total: 0, tone: 'neutral' };
   assert.equal(attentionBadge(neutral), null);
   assert.equal(attentionBadge(undefined, true), null);
   for (const total of [1, 9, 10, 99, 100]) {

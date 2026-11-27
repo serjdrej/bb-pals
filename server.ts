@@ -35,6 +35,7 @@ import { worktreeGuard } from './worktree-guard.ts';
 import { getDecision, listDecisions, pruneDecisions } from './decision-log.ts';
 import { pauseService } from './pause-service.ts';
 import { quotaService } from './quota-service.ts';
+import { todayService } from './today-service.ts';
 import { sessionFreshness } from './session-freshness.ts';
 
 async function result<T>(action: () => Promise<T> | T): Promise<Result<T>> {
@@ -533,7 +534,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     }
     return roots;
   }
-  const attention = attentionService(bb, db, inbox, invalidate, confirmedRoots);
+  const attention = attentionService(bb, db, inbox, invalidate, confirmedRoots, options.now);
   const memory = memoryService(db, transaction, profile, invalidateConfiguration);
   async function activeAssistant(id: string) {
     const { threads, conflicts } = await scan();
@@ -562,6 +563,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     checkRoot: confirmedRoot, withProfileOperation, now: options.now,
   });
   const quotas = quotaService(bb, db, transaction, invalidate, options.now);
+  const today = todayService(db, { approvals, pause, quotas, adapter, invalidate, now: options.now,
+    isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived });
   const saveBlueprintProfile = (id: string, { name, instructions, preferences, avatar }: Parameters<
     Parameters<typeof architectService>[4]['saveProfile']>[1]) =>
     writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar));
@@ -778,6 +781,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     globalSettingsGet: () => result(() => readGlobalAutonomy(db)),
     globalSettingsSave: input => result(() => autonomy.globalSave(input)),
     pauseGet: () => result(pause.get),
+    todayGet: () => result(today.get),
+    todayRefreshRoutines: () => result(today.refreshRoutines),
     pauseSet: (input, { experimental_caller }) => result(() => {
       if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
       return pause.set(input);

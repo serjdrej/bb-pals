@@ -19,6 +19,10 @@ export type DiagnosticTask = {
   sourceItemId?: string;
 };
 type Request = DiagnosticTask & { assistantId: string };
+function readTask(json: string): DiagnosticTask {
+  const { key, title, objective, expectedResult, mode, sourceItemId } = JSON.parse(json) as DiagnosticTask;
+  return { key, title, objective, expectedResult, mode, ...(sourceItemId === undefined ? {} : { sourceItemId }) };
+}
 type Decision = { id: string; epoch: number; assistant_id: string; outcome: string; deferred_until: number | null;
   expires_at: number | null; metadata_json: string; thread_id: string | null; ticket: string | null; updated_at: number };
 type Placement = ReturnType<typeof readAutonomy>;
@@ -98,12 +102,14 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
         AND action='launch' AND outcome IN ('pending','allowed','deferred')
         AND (outcome='deferred' OR updated_at>?) LIMIT 1`).get(assistantId, task.key, id, at - state.loopWindowHours * 3600000);
       const quota = target.model && target.hostId ? readAdmissionQuota(db, target.model.providerId, target.hostId, at) : null;
+      const localDayStart = localDayStartMs(at, timezone);
+      const usedToday = usedAutonomyToday(db, assistantId, localDayStart, at);
+      const activeSlots = activeAutonomySlots(db);
       const admission = evaluateAdmission({ ...state, now: at, timezone, quietHours, globalPaused: global.paused,
         tripped: state.trippedAt !== null, effectiveLevel: level, hasGitWorkspace: target.hasCheckout && !!target.model &&
           !!current.root_thread_id && samePlacement(placement, current), hasHost: !!target.hostId,
         loopBlocked: duplicate || itemTaken, derivedFromAutonomous: derived, maxParallel: global.maxParallel,
-        usedToday: usedAutonomyToday(db, assistantId, localDayStartMs(at, timezone), at),
-        activeSlots: activeAutonomySlots(db), quota });
+        usedToday, activeSlots, quota });
       const allowed = admission.outcome === 'allow';
       const outcome = allowed ? 'pending' : admission.outcome;
       const policy = admission.policy ?? (quota ? 'admission' : 'quota_unknown');
@@ -111,12 +117,19 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
         : 'Запуск зарезервирован. Свежий снимок квоты недоступен.';
       const ticket = allowed ? randomUUID() : null, claimTicket = allowed ? randomUUID() : null;
       const expiresAt = previous?.expires_at ?? (outcome === 'deferred' ? at + deferredTtlMs : null);
+      const audit = { admission: {
+        usedToday, dailyBudget: state.dailyBudget, localDayStart, timezone,
+        activeSlots, maxParallel: global.maxParallel, quota, quotaFloorPct: state.quotaFloorPct,
+      } };
+      const taskAndAudit = { ...task, ...audit };
+      const metadata = outcome === 'rejected' ? audit
+        : Buffer.byteLength(JSON.stringify(taskAndAudit)) <= 8192 ? taskAndAudit : task;
       if (previous) db.prepare(`UPDATE assistant_decisions SET level=?,policy=?,outcome=?,reason=?,ticket=?,claim_ticket=?,
-        deferred_until=?,expires_at=?,updated_at=? WHERE id=?`)
-        .run(level, policy, outcome, reason, ticket, claimTicket, admission.deferredUntil, expiresAt, at, id);
+        deferred_until=?,expires_at=?,metadata_json=?,updated_at=? WHERE id=?`)
+        .run(level, policy, outcome, reason, ticket, claimTicket, admission.deferredUntil, expiresAt, JSON.stringify(metadata), at, id);
       else recordDecision(db, { id, epoch: global.epoch, assistantId, level, action: 'launch', policy, outcome, reason,
         sourceItemId: card?.id, dedupeKey: task.key, ticket, claimTicket, expiresAt, deferredUntil: admission.deferredUntil,
-        metadata: outcome === 'rejected' ? undefined : task }, at);
+        metadata }, at);
       if (!ticket || !claimTicket || !target.model || !target.projectId || !target.hostId) {
         const status: LaunchStatus = outcome === 'deferred' ? { status: 'deferred', decisionId: id, reason, deferredUntil: admission.deferredUntil }
           : { status: 'rejected', decisionId: id, reason };
@@ -203,7 +216,7 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
       (launch.environment_id && launch.environment_id !== thread.environmentId) || d?.outcome !== 'allowed' ||
       d.thread_id !== ctx.threadId || d.epoch !== global.epoch || global.paused || state.trippedAt !== null || state.level < 'L2')
       throw new WatchFault('FORBIDDEN', 'Допуск к заданию недействителен, отозван или уже использован.');
-    return { grant, task: JSON.parse(d.metadata_json) as DiagnosticTask, environmentId: thread.environmentId };
+    return { grant, task: readTask(d.metadata_json), environmentId: thread.environmentId };
   }
 
   async function diagnosticClaim(ticket: string, ctx: PluginAgentToolContext, thread: Thread, metadata: Record<string, unknown> | null) {
@@ -266,7 +279,7 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
       if (disposed) return;
       if (inFlight.has(row.id)) continue;
       try {
-        const task = JSON.parse(row.metadata_json) as DiagnosticTask;
+        const task = readTask(row.metadata_json);
         const at = now();
         if (row.epoch !== readGlobalAutonomy(db).epoch || (row.expires_at !== null && row.expires_at <= at)) {
           const stopped = row.epoch !== readGlobalAutonomy(db).epoch;
@@ -312,5 +325,6 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
   function policyChanged() { recheck = true; wake(); }
   bb.background.schedule('autonomy-tick', '* * * * *', processDeferred);
   bb.onDispose(() => { disposed = true; });
-  return { requestAutonomousLaunch, diagnosticClaim, processDeferred, policyChanged, wake };
+  return { requestAutonomousLaunch, diagnosticClaim, processDeferred, policyChanged, wake,
+    isSubmitting: (requestId: string) => [...inFlight.values()].includes(requestId) };
 }

@@ -6,7 +6,7 @@ import { readAutonomy, readGlobalAutonomy } from './autonomy-service.ts';
 import { WatchFault } from './automations-adapter.ts';
 import { recordDecision } from './decision-log.ts';
 import { executePullAction, isPullAction, pullAction } from './pr-executor.ts';
-import { approvalExecution, approvalFormAnswer, approvalFormPayload, approvalParameters, approvalRendererId, approvalTags,
+import { approvalExecution, approvalFormAnswer, approvalFormPayload, approvalParameters, approvalPushState, approvalRendererId, approvalTags,
   type ApprovalExecution, type ApprovalFormPayload, type ApprovalParameters, type RpcData, type RpcInput } from './rpc.ts';
 import type { Grant } from './work-roles.ts';
 
@@ -23,6 +23,14 @@ type Launch = { requestId: string; projectId: string; assistantId: string; envir
   claimedAt: number | null; epoch: number; threadId: string | null; state: string };
 type Form = { controller: AbortController; result: Promise<unknown> };
 type Settlement = 'cancelled' | 'expired';
+
+export function pendingApprovalSignals(db: Database, at: number) {
+  const rows = db.prepare(`SELECT a.id AS approvalId,a.assistant_id AS assistantId,a.thread_id AS threadId,
+    json_extract(d.metadata_json,'$.push.state') AS pushState FROM assistant_approvals a
+    JOIN assistant_decisions d ON d.id=a.decision_id WHERE a.status='pending' AND a.expires_at>?
+    ORDER BY a.expires_at,a.id`).all(at) as { approvalId: string; assistantId: string; threadId: string; pushState: unknown }[];
+  return rows.map(row => ({ ...row, pushState: approvalPushState.safeParse(row.pushState).data ?? 'not_sent' }));
+}
 
 const summaryFields = `a.id AS approvalId,a.decision_id AS decisionId,a.assistant_id AS assistantId,a.thread_id AS threadId,
   a.kind,a.title,a.status,a.revision,a.created_at AS createdAt,a.expires_at AS expiresAt,

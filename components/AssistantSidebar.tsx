@@ -141,7 +141,7 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
 }
 
 export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading, selected, archiveOpen, onArchiveToggle, notice, badges, statusOf, now, onOpen, onEdit, onNew, onRetry,
-  loading, empty, error, fetching, inbox, attention, attentionStale, inboxSelected, assistantInboxId, onInbox }: {
+  loading, empty, error, fetching, inbox, attention, attentionStale, todaySelected, onToday, inboxSelected, assistantInboxId, onInbox }: {
   groups: ReturnType<typeof groupProfiles>;
   mobile: boolean;
   autoScope?: string;
@@ -164,6 +164,8 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
   inbox?: { open: number; urgent: number };
   attention?: AttentionSummary;
   attentionStale: boolean;
+  todaySelected: boolean;
+  onToday(): void;
   inboxSelected: boolean;
   assistantInboxId?: string;
   onInbox(id?: string): void;
@@ -192,6 +194,11 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
   }, [groups, inbox, archiveOpen, collapsed, mobile, onFocusMainHeading]);
   const toggleLabel = collapsed ? 'Развернуть список' : 'Свернуть список';
   const inboxLabel = inbox ? `Входящие · ${inbox.open} открыто` : 'Входящие';
+  const urgent = attention?.urgent ?? inbox?.urgent ?? 0;
+  const approvals = attention?.pendingApprovals ?? 0, tripped = attention?.tripped ?? 0;
+  const todayCount = urgent + approvals + tripped;
+  const todayLabel = ['Сегодня', attention?.paused && 'Стоп-кран включён', approvals > 0 && `Одобрения L3: ${approvals}`,
+    urgent > 0 && `Срочное: ${urgent}`, tripped > 0 && `Растяжки: ${tripped}`].filter(Boolean).join(' · ');
 
   return (
     <aside ref={sidebar} id={id} className="assistants-sidebar bg-card border-border" aria-label="Список помощников"
@@ -215,6 +222,13 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
           }}>⇄</button>
       </header>
       <nav className="assistants-side-body" aria-label="Профили помощников" aria-busy={loading || undefined}>
+        <button type="button" className="assistants-button assistants-side-inbox" aria-current={todaySelected ? 'page' : undefined}
+          aria-label={todayLabel} data-assistants-tip={todayLabel} data-assistants-focus="today" onClick={onToday}>
+          <PanelIcon name="aperture" size={18} /><span className="assistants-inbox-label">Сегодня</span>
+          {attention?.paused ? <span className="assistants-inbox-count" data-urgent="true" aria-hidden="true">Ⅱ</span>
+            : todayCount > 0 && <span className="assistants-inbox-count" data-urgent={urgent + approvals > 0}
+              aria-hidden="true">{todayCount > 99 ? '99+' : todayCount}</span>}
+        </button>
         <button type="button" className="assistants-button assistants-side-inbox" aria-current={inboxSelected ? 'page' : undefined}
           aria-label={inboxLabel} data-assistants-tip={inboxLabel} data-assistants-focus="inbox" onClick={() => onInbox()}>
           <PanelIcon name="inbox" size={18} /><span className="assistants-inbox-label">Входящие</span>

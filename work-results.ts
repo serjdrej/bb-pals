@@ -26,6 +26,13 @@ export function lastReport(db: Database, requestId: string) {
 export function resultLaunch(db: Database, itemId: string) {
   return db.prepare('SELECT * FROM assistant_work_launches WHERE result_item_id=?').get(itemId) as WorkLaunch | undefined;
 }
+
+export function cachedWorkPr(json: string | null) {
+  const stored = json && JSON.parse(json);
+  return !stored ? null : stored.outcome === 'absent' ? { outcome: 'absent' as const }
+    : { outcome: 'available' as const, pullRequest: prView.strip().parse(stored) };
+}
+
 const labels: Record<Outcome, string> = { done: 'Готово', blocked: 'Блокер', needs_decision: 'Нужно решение',
   needs_input: 'Ждёт ответа', failed: 'Сбой', settled: 'Ход завершён без отчёта' };
 
@@ -58,9 +65,7 @@ export function workResultGet(db: Database, { itemId }: RpcInput<'workResultGet'
       const a = accepts.find(a => a.candidate_index === index);
       return { ...c, index, accepted: a ? { blockId: a.block_id, at: a.accepted_at } : null };
     }) } : null;
-  const stored = row.pr_json && JSON.parse(row.pr_json);
-  const pr = !stored ? null : stored.outcome === 'absent' ? { outcome: 'absent' as const }
-    : { outcome: 'available' as const, pullRequest: prView.strip().parse(stored) };
+  const pr = cachedWorkPr(row.pr_json);
   if (row.pr_checked_at === null || Date.now() - row.pr_checked_at > 300000) void refresh(row.request_id);
   return { item, launch: { requestId: row.request_id, threadId: row.thread_id, observeState: row.observe_state,
     lastSignal: row.last_signal, signalAt: row.signal_at, settledAt: row.settled_at, reportCount: row.report_count,

@@ -133,15 +133,18 @@ export function quotaService(bb: BbPluginApi, db: Database, transaction: Transac
   const startup = setTimeout(() => void refresh(false), 1500).unref();
   bb.background.schedule('quota-tick', '*/5 * * * *', () => refresh(false));
   bb.onDispose(() => { clearTimeout(startup); lifetime.abort(); });
+  function cached(at = now()): RpcData<'quotaList'> {
+    const items = (read.all() as Snapshot[]).map(row => row.status === 'ok' &&
+      (row.observedAt === null || row.observedAt < at - freshnessMs || row.observedAt > at)
+      ? { ...row, status: 'unknown' as const, remainingPct: null, resetsAt: null } : row);
+    return { items };
+  }
   return {
+    cached,
     async list(input: { refresh?: boolean }): Promise<RpcData<'quotaList'>> {
       if (input.refresh) await refresh(true);
       lifetime.signal.throwIfAborted();
-      const at = now();
-      const items = (read.all() as Snapshot[]).map(row => row.status === 'ok' &&
-        (row.observedAt === null || row.observedAt < at - freshnessMs || row.observedAt > at)
-        ? { ...row, status: 'unknown' as const, remainingPct: null, resetsAt: null } : row);
-      return { items };
+      return cached();
     },
   };
 }

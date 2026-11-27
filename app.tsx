@@ -8,6 +8,7 @@ import { ActionApprovalRenderer } from './components/ActionApprovalCard.tsx';
 import { AssistantBuilder } from './components/AssistantBuilder.tsx';
 import { AssistantSidebar } from './components/AssistantSidebar.tsx';
 import { AssistantsThreadTab, useAssistantsTabVisible } from './components/AssistantsThreadTab.tsx';
+import { DecisionsPanel } from './components/DecisionsPanel.tsx';
 import { FirstChat } from './components/FirstChat.tsx';
 import { HandoffOverlay, openHandoff, useThreadHandoffData } from './components/HandoffOverlay.tsx';
 import { InboxFilter, InboxItemScreen, InboxPanel } from './components/InboxPanel.tsx';
@@ -16,11 +17,12 @@ import { PanelIcon, PanelTooltip, StatusGlyph } from './components/PanelUi.tsx';
 import { ProfileEditor } from './components/ProfileEditor.tsx';
 import { RoutinesPanel } from './components/RoutinesPanel.tsx';
 import { TemplateScreen, TemplatesGallery } from './components/TemplatesGallery.tsx';
+import { TodayPanel } from './components/TodayPanel.tsx';
 import { prepareTemplateInterview } from './panel-session.ts';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
 import { assistantsThreadTabRef } from './handoff-target.ts';
 import { approvalRendererId, assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
-import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, handoffMenuPanel, handoffMessageSource, inboxBadge, inboxPath, profileStatus, resolveProfile, sessionApplyInput,
+import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, handoffMenuPanel, handoffMessageSource, inboxPath, profileStatus, resolveProfile, sessionApplyInput,
   sidebarViewport, templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from './use-assistant-attention.ts';
 import { useVisiblePolling } from './use-visible-polling.ts';
@@ -267,17 +269,13 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const editing = route.kind === 'new-builder' || (route.kind === 'profile' && route.view === 'edit' && !!selected);
   const view = route.kind === 'profile' ? route.view : 'chat';
   const loading = !list.data && !list.error;
-  // BB opens the panel root from the rail and More. Consume this decision
-  // once so Back and later count changes preserve the user's selected screen.
+  // BB opens the panel root from the rail and More. Back still reaches the directory.
   const enteringPanel = useRef(!subPath);
   useEffect(() => {
     if (!enteringPanel.current) return;
-    if (subPath || inboxCounts.error || inboxCounts.fresh) {
-      enteringPanel.current = false;
-      if (!subPath && inboxBadge(inboxCounts.fresh, inboxCounts.error))
-        navigate.toPluginPanel('assistants', { subPath: 'inbox' });
-    }
-  }, [subPath, inboxCounts.error, inboxCounts.fresh, navigate]);
+    enteringPanel.current = false;
+    if (!subPath) navigate.toPluginPanel('assistants', { subPath: 'today' });
+  }, [subPath, navigate]);
   const rootRoute = route.kind === 'root';
   const showMain = !mobile || !rootRoute;
   useLayoutEffect(() => {
@@ -333,7 +331,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     if (last.subPath === subPath) return;
     const lastRoute = assistantRoute(last.subPath);
     const targets = nextFocus.current ?? (rootRoute
-      ? [lastRoute.kind === 'inbox' ? last.selectedId ? 'inbox:' + last.selectedId : 'inbox'
+      ? [lastRoute.kind === 'today' ? 'today' : lastRoute.kind === 'inbox' ? last.selectedId ? 'inbox:' + last.selectedId : 'inbox'
         : last.selectedId ? 'row:' + last.selectedId : 'new']
       : [editing ? 'editor-name' : 'heading']);
     nextFocus.current = undefined;
@@ -398,6 +396,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 
   function openItem(itemId: string) {
     if (route.kind === 'inbox') itemOpener.current = { itemId, path: inboxPath(route.status, selectedId) };
+    else if (route.kind === 'today' || route.kind === 'decisions') itemOpener.current = { itemId, path: subPath };
     open('inbox/item/' + itemId, 'heading');
   }
 
@@ -501,6 +500,19 @@ function Assistants({ subPath }: PluginNavPanelProps) {
           });
         }} /> : templateScreen}
     </>;
+  } else if (route.kind === 'today') {
+    body = <>
+      <PanelHeader title="Сегодня" onBack={() => open('', 'today')} />
+      <TodayPanel onOpen={path => {
+        if (path.endsWith('/edit')) editorOpener.current = { path: 'today', focus: 'heading' };
+        open(path, path.endsWith('/edit') ? 'editor-name' : 'heading');
+      }} onItem={openItem} />
+    </>;
+  } else if (route.kind === 'decisions') {
+    body = <>
+      <PanelHeader title="Журнал решений" alwaysBack onBack={() => open('today', 'heading')} />
+      <DecisionsPanel key={subPath} profiles={ordered} assistantId={'assistantId' in route ? route.assistantId : undefined} onItem={openItem} />
+    </>;
   } else if (route.kind === 'inbox' && (!route.id || selected)) {
     const path = inboxPath(route.status, selectedId);
     body = <>
@@ -583,6 +595,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         loading={loading} fetching={list.isFetching}
         empty={!!list.data && profiles.length === 0} error={!!list.error}
         inbox={inboxCounts.data} attention={attention.data} attentionStale={attention.stale}
+        todaySelected={route.kind === 'today'} onToday={() => open('today', 'heading')}
         inboxSelected={route.kind === 'inbox' && !route.id}
         assistantInboxId={route.kind === 'inbox' ? selectedId : undefined} onInbox={openInbox} />
       <PanelTooltip root={root} />

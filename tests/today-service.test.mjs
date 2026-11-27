@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { z } from 'zod';
+import { localDayStartMs } from '../autonomy-policy.ts';
+import { recordDecision } from '../decision-log.ts';
+import { writeInboxItem } from '../inbox-service.ts';
+import { attentionBadge } from '../ui-logic.ts';
+import { autonomyToolNames as tools } from '../work-roles.ts';
+import { architectRitual, assistantId } from './fixtures.mjs';
+import { autonomyFixture, flush, harness, makeThread } from './server-fixture.mjs';
+
+const now = Date.parse('2026-11-27T10:00:00Z');
+const day = 86_400_000;
+const other = 'thr_other';
+
+function fixture(t, params = {}) {
+  const h = harness(t, { legacy: true, observerOptions: { now: () => now }, ...params });
+  async function rpc(method, input = {}) {
+    const result = await h.call(method, z.json().parse(input));
+    assert.ok(result.ok, JSON.stringify(result));
+    return z.json().parse(result.data);
+  }
+  return { ...h, rpc };
+}
+
+function addLaunch(db, threadId, { owner = assistantId, level = null, observe = 'working', settledAt = null,
+  guard = null, pr = null, at = now, decisionId = null } = {}) {
+  const id = randomUUID();
+  db.prepare(`INSERT INTO assistant_work_launches(request_id,assistant_id,kind,project_id,request_hash,state,
+    thread_id,observe_state,settled_at,autonomy_level,guard_state,pr_json,created_at,updated_at,decision_id,claim_claimed_at)
+    VALUES (?,?,'launched-thread','proj_test','hash',?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, owner, threadId ? 'linked' : 'submitting', threadId, threadId ? observe : null,
+      settledAt, level, guard, pr && JSON.stringify(pr), at, at, decisionId, decisionId ? at : null);
+  return id;
+}
+
+function addApproval(db, threadId, expiresAt, pushState) {
+  const approvalId = randomUUID();
+  const decisionId = recordDecision(db, { epoch: 0, assistantId, level: 'L3', action: 'approval',
+    policy: 'test', outcome: 'pending', reason: 'Нужно одобрение', threadId, ticket: 'private-ticket-' + approvalId,
+    claimTicket: 'private-claim-' + approvalId, metadata: { push: { state: pushState } } }, now);
+  const payload = { kind: 'file_edit', title: 'Проверить план', plan: ['Посмотреть diff'], risk: 'Малый' };
+  db.prepare(`INSERT INTO assistant_approvals(id,decision_id,assistant_id,thread_id,kind,title,payload_json,
+    payload_hash,nonce,status,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?)`).run(
+    approvalId, decisionId, assistantId, threadId, payload.kind, payload.title, JSON.stringify(payload), 'private-hash',
+    randomUUID(), expiresAt, now);
+  return approvalId;
+}
+
+function addRoutine(db, suffix, state, { enabled = true, binding = true } = {}) {
+  const id = 'routine_' + suffix.toString(16).padStart(32, '0');
+  db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,state,automation_id,desired_config_json,
+    created_at,updated_at) VALUES (?,?,'ritual','proj_test',?,?,?,?,?)`)
+    .run(id, assistantId, state, binding ? 'auto_' + suffix : null, JSON.stringify({ ...architectRitual, enabled, name: 'Routine ' + suffix }), now, now);
+  return id;
+}
+
+function inbox(db, key, at, patch = {}) {
+  return writeInboxItem(db, { key, assistantId, title: key, evidence: 'Карточка', source: 'assistant', kind: 'event', ...patch }, at).item;
+}
+
+test('todayGet joins pending approvals, urgent cards, active work, recent results, routine health and cached usage', async t => {
+  const h = fixture(t);
+  const { db } = h;
+  db.prepare(`UPDATE assistant_profiles SET autonomy_level='L3',push_timezone='Europe/Moscow' WHERE id=?`).run(assistantId);
+  db.prepare(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,autonomy_level,
+    autonomy_tripped_at,autonomy_tripped_reason) VALUES (?,'Second','','{}',0,'L2',?,'Ограничение')`).run(other, now - 1);
+  db.exec('UPDATE assistant_global_state SET max_parallel=5, epoch=0 WHERE id=1');
+  const launchDecision = recordDecision(db, { epoch: 0, assistantId, level: 'L3', action: 'launch', policy: 'admission',
+    outcome: 'allowed', reason: 'Запуск', threadId: 'thr_approval', metadata: { title: 'Диагностика' } }, now - 2);
+  const approvedWork = addLaunch(db, 'thr_approval', { level: 'L3', observe: 'waiting', decisionId: launchDecision });
+  const approvalId = addApproval(db, 'thr_approval', now + 600, 'sent');
+  addApproval(db, 'thr_expired', now, 'uncertain');
+  const manual = addLaunch(db, 'thr_manual', { owner: other, observe: 'waiting' });
+  const auto = addLaunch(db, 'thr_auto', { level: 'L2' });
+  const uncertain = addLaunch(db, null, { owner: other });
+  const pr = { number: 3, title: 'PR', state: 'open', url: 'https://github.com/sample/repo/pull/3',
+    headRefName: 'work', checks: 'passing', review: 'approved', attention: 'ready_to_merge', updatedAt: 'ignored' };
+  addLaunch(db, 'thr_recent', { level: 'L2', observe: 'reported', settledAt: now - day, guard: 'changed', pr, at: now - day });
+  const result = (thread, key, at, outcome = 'done') => inbox(db, key, at, {
+    kind: 'work_result', source: 'work', workThreadId: thread, workOutcome: outcome,
+  });
+  const older = result('thr_recent', 'same result', now - day, 'blocked');
+  const recent = result('thr_recent', 'same result', now - 1);
+  assert.equal(recent.id, older.id);
+  const edge = result('thr_edge', 'edge', now - day);
+  const old = result('thr_old', 'old', now - day - 1);
+  db.prepare('UPDATE assistant_inbox_items SET updated_at=? WHERE id=?').run(now, old.id);
+  result('thr_manual', 'still waiting', now - 1, 'needs_input');
+  result('thr_approval', 'approval form', now - 1, 'needs_input');
+  const open = inbox(db, 'open', now - 5, { importance: 'urgent' });
+  const snoozed = inbox(db, 'snoozed', now - 4, { importance: 'urgent' });
+  const due = inbox(db, 'due', now - 3, { importance: 'urgent' });
+  const resolved = inbox(db, 'resolved', now - 2, { importance: 'urgent' });
+  const snooze = db.prepare("UPDATE assistant_inbox_items SET status='snoozed',snoozed_until=? WHERE id=?");
+  snooze.run(now + 1, snoozed.id);
+  snooze.run(now, due.id);
+  db.prepare("UPDATE assistant_inbox_items SET status='resolved' WHERE id=?").run(resolved.id);
+  addRoutine(db, 1, 'ready');
+  const paused = addRoutine(db, 2, 'ready', { enabled: false });
+  const failing = addRoutine(db, 3, 'failed');
+  const waiting = addRoutine(db, 4, 'waiting_root', { binding: false });
+  const uncertainRoutine = addRoutine(db, 5, 'uncertain');
+  db.prepare(`INSERT INTO assistant_pause_routines(epoch,routine_id,assistant_id,was_enabled,pause_result,created_at)
+    VALUES (0,?,?,1,'paused',?)`).run(paused, assistantId, now);
+  const quota = db.prepare(`INSERT INTO assistant_quota_snapshots(resource_id,plugin_id,provider_id,host_id,account_key,
+    status,remaining_pct,resets_at,observed_at,raw_json,fetched_at) VALUES (?,'provider-test','codex',NULL,'private-account',
+    'ok',51,?,?,'{}',?)`);
+  quota.run('fresh', now + 6000, now - 3000, now);
+  quota.run('stale', now + 6000, now - 1_000_000, now);
+
+  await flush();
+  const externalCalls = [h.threads.list, h.plugins.callRpc, h.plugins.experimental_discoverRpc];
+  const before = externalCalls.map(fn => fn.mock.callCount());
+  const snapshot = await h.rpc('todayGet');
+  assert.equal(snapshot.asOf, now);
+  assert.deepEqual(snapshot.approvals.map(row => [row.approvalId, row.assistantName, row.risk, row.canApprove, row.pushState]),
+    [[approvalId, 'bb Watch', 'Малый', true, 'sent']]);
+  assert.deepEqual(snapshot.urgent.items.map(row => row.itemId), [due.id, open.id]);
+  assert.deepEqual(snapshot.urgent.trips, [{ assistantId: other, assistantName: 'Second', trippedAt: now - 1, reason: 'Ограничение' }]);
+  assert.deepEqual(Object.fromEntries(snapshot.activeWork.map(row => [row.requestId, [row.level, row.status]])), {
+    [approvedWork]: ['L3', 'waiting_approval'], [manual]: [null, 'waiting_input'], [auto]: ['L2', 'working'], [uncertain]: [null, 'uncertain'],
+  });
+  assert.deepEqual(snapshot.recentResults.map(row => row.itemId), [recent.id, edge.id]);
+  assert.equal(snapshot.recentResults[0].guardState, 'changed');
+  assert.equal(snapshot.recentResults[0].workOutcome, 'done');
+  const { updatedAt, ...pullRequest } = pr;
+  assert.deepEqual(snapshot.recentResults[0].pr, { outcome: 'available', pullRequest });
+  assert.equal(snapshot.pause.unresumedCount, 1);
+  assert.equal(snapshot.pause.activeAutonomousCount, 1);
+  assert.equal(snapshot.pause.routines[0].name, 'Routine 2');
+  assert.equal(snapshot.routinesHealth.healthyCount, 1);
+  assert.deepEqual(Object.fromEntries(snapshot.routinesHealth.issues.map(row => [row.routineId, row.problem])), {
+    [paused]: 'paused', [failing]: 'failed', [waiting]: 'waiting_root', [uncertainRoutine]: 'uncertain',
+  });
+  const { activeSlots, maxParallel, budgets, quotas } = snapshot.budgetAndQuotas;
+  assert.equal(activeSlots, 2);
+  assert.equal(maxParallel, 5);
+  assert.deepEqual(budgets.find(row => row.assistantId === assistantId), { assistantId, assistantName: 'bb Watch',
+    level: 'L3', dailyBudget: 3, usedToday: 1, timezone: 'Europe/Moscow', localDayStartMs: localDayStartMs(now, 'Europe/Moscow') });
+  assert.ok(budgets.some(row => row.assistantId === other && row.level === 'L2' && row.usedToday === 0));
+  assert.deepEqual(quotas.map(({ resourceId, status, remainingPct, ageMs }) => [resourceId, status, remainingPct, ageMs]),
+    [['fresh', 'ok', 51, 3000], ['stale', 'unknown', null, 1_000_000]]);
+  for (const secret of ['private-ticket', 'private-claim', 'private-hash', 'private-account'])
+    assert.ok(!JSON.stringify(snapshot).includes(secret));
+  assert.deepEqual(externalCalls.map(fn => fn.mock.callCount()), before);
+});
+
+test('todayGet and approvals remain available during a stalled quota refresh and routine health check', async t => {
+  const h = await autonomyFixture(t, { level: 'L3' });
+  const launched = await h.invokeTool(tools.launch, h.task);
+  const work = h.rows.find(row => row.id === launched.threadId);
+  const grant = h.launchRow(launched.decisionId);
+  await h.invokeTool(tools.claim, { ticket: grant.claim_ticket }, work);
+  const approvalId = addApproval(h.db, work.id, h.now() + 60_000, 'not_delivered');
+  addRoutine(h.db, 1, 'ready');
+  const providers = Promise.withResolvers(), routines = Promise.withResolvers();
+  h.plugins.experimental_discoverRpc.mock.mockImplementation(() => providers.promise);
+  h.rpcReplies['automations/automations_list'] = () => routines.promise;
+  const quotaRefresh = h.rpc('quotaList', { refresh: true });
+  const routineRefresh = h.rpc('todayRefreshRoutines');
+  try {
+    await flush();
+    assert.equal(h.plugins.experimental_discoverRpc.mock.callCount(), 1);
+    assert.ok(h.plugins.callRpc.mock.calls.some(call => call.arguments[0].method === 'automations_list'));
+    let timer;
+    try {
+      const snapshot = await Promise.race([h.rpc('todayGet'), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Local snapshot waited for an external request')), 500);
+      })]);
+      assert.equal(snapshot.approvals[0].approvalId, approvalId);
+      assert.equal(snapshot.approvals[0].canApprove, true);
+    } finally { clearTimeout(timer); }
+    const reply = await h.rpc('approvalDecide', { approvalId, choice: 'deny', expectedRevision: 0, requestId: randomUUID() });
+    assert.equal(reply.status, 'denied');
+    const audit = await h.rpc('decisionGet', { decisionId: launched.decisionId });
+    assert.equal(audit.metadata.admission.dailyBudget, 3);
+    assert.equal(audit.metadata.admission.quota, null);
+    assert.ok(!JSON.stringify(audit).includes(grant.claim_ticket));
+  } finally {
+    providers.resolve([]);
+    routines.resolve([{
+      id: 'auto_1', projectId: 'proj_test', name: 'Externally paused', enabled: false, origin: 'app', createdByThreadId: null,
+      nextRunAt: null, lastRunAt: null, runCount: 0, lastRunStatus: null, lastRunThreadId: null, lastError: null, createdAt: 10,
+      updatedAt: 10, trigger: architectRitual.trigger, execution: { mode: 'agent', prompt: 'Check', providerId: 'codex',
+        model: 'test-model', reasoningLevel: 'medium', permissionMode: 'accept-edits', environment: { type: 'project-default' },
+        targetThreadId: h.root.id },
+    }]);
+    await Promise.all([quotaRefresh, routineRefresh]);
+  }
+  const snapshot = await h.rpc('todayGet');
+  assert.equal(snapshot.approvals.length, 0);
+  assert.deepEqual(snapshot.routinesHealth.issues.map(row => [row.name, row.problem]), [['Externally paused', 'paused']]);
+  assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('today')));
+});
+
+test('attention deduplicates an approval form and its inbox result and keeps the tripwire warning after approval expires', async t => {
+  const root = makeThread('thr_root');
+  const h = fixture(t, { rows: [root] });
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run(root.id, assistantId);
+  const approval = addApproval(h.db, 'thr_work', now + 10, 'sending');
+  inbox(h.db, 'same form', now, { kind: 'work_result', source: 'work', workThreadId: 'thr_work', workOutcome: 'needs_input' });
+  const summary = await h.rpc('attentionSummary');
+  assert.deepEqual([summary.open, summary.pendingApprovals, summary.tripped, summary.total, summary.tone], [1, 1, 0, 1, 'critical']);
+  assert.equal(attentionBadge(summary).count, 1);
+  assert.match(attentionBadge(summary).label, /Одобрения L3: 1/);
+  h.db.prepare('UPDATE assistant_approvals SET expires_at=? WHERE id=?').run(now, approval);
+  h.db.prepare("UPDATE assistant_profiles SET autonomy_tripped_at=?,autonomy_tripped_reason='Растяжка' WHERE id=?").run(now, assistantId);
+  h.threads.list.mock.mockImplementation(async () => { throw Error('BB unavailable'); });
+  const next = await h.rpc('attentionSummary');
+  assert.deepEqual([next.pendingApprovals, next.tripped, next.total, next.tone], [0, 1, 2, 'warning']);
+  assert.equal(next.byAssistant[assistantId].tripped, 1);
+});
+
+test('archiving working threads removes them from active work on the local dashboard', async t => {
+  const h = await autonomyFixture(t);
+  const launched = await h.invokeTool(tools.launch, h.task);
+  const thread = h.rows.find(row => row.id === launched.threadId);
+  thread.status = 'active';
+  await h.emit('thread.active', { thread });
+  assert.equal((await h.rpc('todayGet')).activeWork[0].threadId, thread.id);
+  thread.archivedAt = h.now();
+  await h.emit('thread.archived', { thread });
+  const archived = await h.rpc('todayGet');
+  assert.deepEqual(archived.activeWork, []);
+  assert.equal(archived.pause.activeAutonomousCount, 0);
+  thread.archivedAt = null;
+  await h.emit('thread.unarchived', { thread });
+  assert.equal((await h.rpc('todayGet')).activeWork[0].threadId, thread.id);
+});
