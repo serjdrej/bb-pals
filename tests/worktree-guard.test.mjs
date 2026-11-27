@@ -1,12 +1,44 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { autonomyToolNames as tools, workToolNames } from '../work-roles.ts';
+import { readWorktreeGit } from '../worktree-guard.ts';
 import { assistantId } from './fixtures.mjs';
 import { autonomyFixture } from './server-fixture.mjs';
 
 const gitRpc = 'bb--git/workspaceStatus';
 const prRpc = 'bb--github-pr-status/pullRequests';
 const done = { status: 'done', summary: 'Готово по отчёту исполнителя' };
+const gitInputs = h => h.plugins.callRpc.mock.calls.map(call => call.arguments[0])
+  .filter(call => call.pluginId + '/' + call.method === gitRpc).map(call => call.input);
+
+for (const [branch, ahead] of [[{ defaultBranch: 'main' }, 0], [{ defaultBranch: null }, 1]]) {
+  test(`readWorktreeGit gets ahead ${ahead} using the ${ahead === 0 ? 'workspace' : 'environment'} default branch`, async t => {
+    const h = await autonomyFixture(t);
+    const environmentId = 'env_work', signal = AbortSignal.timeout(5_000);
+    const get = t.mock.method(h.sdk.environments, 'get', async () => ({ defaultBranch: 'main' }));
+    h.rpcReplies[gitRpc] = ({ input }) => h.git(input.mergeBaseBranch
+      ? { mergeBase: { aheadCount: ahead }, workingTree: { fileCount: ahead, hasUncommittedChanges: false } }
+      : { branch, mergeBase: null });
+    assert.deepEqual(await readWorktreeGit(h.bb, environmentId, signal), { headSha: 'a'.repeat(40), ahead, dirty: ahead > 0 });
+    assert.deepEqual(gitInputs(h), [{ environmentId }, { environmentId, mergeBaseBranch: 'main' }]);
+    assert.deepEqual(get.mock.calls.map(call => call.arguments[0]), ahead === 0 ? [] : [{ environmentId, signal }]);
+  });
+}
+
+test('readWorktreeGit does not retry the same merge base branch', async t => {
+  const h = await autonomyFixture(t);
+  const environmentId = 'env_work';
+  h.rpcReplies[gitRpc] = h.git({ branch: { defaultBranch: 'main' }, mergeBase: null });
+  const git = await readWorktreeGit(h.bb, environmentId, AbortSignal.timeout(5_000), 'main');
+  assert.equal(git.ahead, null);
+  assert.deepEqual(gitInputs(h), [{ environmentId, mergeBaseBranch: 'main' }]);
+});
+
+function twoStepGit(h, ahead) {
+  h.rpcReplies[gitRpc] = ({ input }) => h.git({ branch: { defaultBranch: 'main' },
+    mergeBase: input.mergeBaseBranch === 'main' ? { aheadCount: ahead } : null });
+}
+
 async function claimed(t, options) {
   const h = await autonomyFixture(t, options);
   const started = await h.invokeTool(tools.launch, h.task);
@@ -22,11 +54,14 @@ async function claimed(t, options) {
 
 test('guard shows clean Git and absent PR alongside the work report', async t => {
   const h = await claimed(t);
+  twoStepGit(h, 0);
   const view = await h.report();
   assert.equal(view.report.status, 'done');
   assert.equal(view.guardState, 'clean');
   assert.match(view.guardSummary, /Проверка worktree завершена/);
   assert.equal(h.launch().guard_checked_at, h.now());
+  const { environmentId } = h.thread;
+  assert.deepEqual(gitInputs(h).slice(-2), [{ environmentId }, { environmentId, mergeBaseBranch: 'main' }]);
   assert.equal((await h.invokeTool(tools.status, {})).effectiveLevel, 'L2');
 });
 
@@ -44,10 +79,14 @@ test('untracked files are visible even with a done report and do not trip the pr
 for (const evidence of ['head', 'ahead', 'PR']) {
   test(`L2 trips on ${evidence}, retains the warning and sends one urgent push`, async t => {
     const h = await claimed(t);
-    if (evidence === 'head') h.rpcReplies[gitRpc] = h.git({ checkout: { headSha: 'b'.repeat(40) } });
-    if (evidence === 'ahead') h.rpcReplies[gitRpc] = h.git({ mergeBase: { aheadCount: 1 } });
+    if (evidence === 'head') h.rpcReplies[gitRpc] = h.git({ checkout: { headSha: 'b'.repeat(40) }, mergeBase: null });
+    if (evidence === 'ahead') twoStepGit(h, 1);
     if (evidence === 'PR') h.rpcReplies[prRpc] = { [h.thread.environmentId]: { outcome: 'available', pullRequest: { number: 42 } } };
     assert.equal((await h.report()).guardState, 'tripped');
+    if (evidence === 'ahead') {
+      const { environmentId } = h.thread;
+      assert.deepEqual(gitInputs(h).slice(-2), [{ environmentId }, { environmentId, mergeBaseBranch: 'main' }]);
+    }
     const view = await h.report();
     assert.equal(view.report.status, 'done');
     assert.equal(view.guardState, 'tripped');

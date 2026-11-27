@@ -62,15 +62,12 @@ test('today and decision journal RPC inputs satisfy strict JSON before round-tri
   assert.deepEqual(invocations[11][1], { ...filters, cursor: 'page' });
 });
 
-test('chat session actions send strict JSON and include confirmation only for clear', () => {
+test('chat session apply sends confirmed clear as strict JSON', () => {
   const expectedDigest = 'a'.repeat(64);
-  const input = { assistantId, expectedDigest, requestId };
-  for (const [mode, fields] of [['release', {}], ['clear', { confirm: true }]]) {
-    const payload = sessionApplyInput(assistantId, expectedDigest, mode, requestId);
-    assert.deepEqual(payload, { ...input, mode, ...fields });
-    const encoded = JSON.stringify(z.json().parse(payload));
-    assert.deepEqual(assistantsRpc.sessionApply.input.parse(JSON.parse(encoded)), payload);
-  }
+  const payload = sessionApplyInput(assistantId, expectedDigest, requestId);
+  assert.deepEqual(payload, { assistantId, expectedDigest, requestId, mode: 'clear', confirm: true });
+  const encoded = JSON.stringify(z.json().parse(payload));
+  assert.deepEqual(assistantsRpc.sessionApply.input.parse(JSON.parse(encoded)), payload);
 });
 
 test('approval form replies carry only the proof, choice and an optional nonblank note', () => {

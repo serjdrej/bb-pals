@@ -19,8 +19,8 @@ async function fixture(t, options) {
       const { instructions_revision: expectedRevision } = h.db.prepare('SELECT instructions_revision FROM assistant_profiles').get();
       return h.rpc('sopSave', { assistantId, text, expectedRevision });
     },
-    apply: (expectedDigest, mode = 'release', extra = {}) =>
-      h.call('sessionApply', { assistantId, requestId: randomUUID(), expectedDigest, mode, ...extra }),
+    apply: expectedDigest =>
+      h.call('sessionApply', { assistantId, requestId: randomUUID(), expectedDigest, mode: 'clear', confirm: true }),
   };
 }
 
@@ -49,7 +49,7 @@ test('root digest is the configured SOP, ordered memory and exact tool set at ev
       ...(level >= 'L2' ? [tools.launch] : [])]);
     assert.equal((await h.status()).preparedDigest, wanted.desiredDigest);
     await h.active();
-    assert.equal((await h.status()).status, 'fresh');
+    assert.equal((await h.status()).status, level === 'L0' ? 'fresh' : 'stale');
     await h.idle();
   }
   const changed = await h.rpc('memoryPut', { assistantId, blockId: 'a', expectedRevision: 0, key: 'memory-a', title: 'a',
@@ -65,7 +65,19 @@ test('root digest is the configured SOP, ordered memory and exact tool set at ev
   assert.equal((await h.status()).status, 'stale');
 });
 
-test('release waits for a new configure and lifecycle signal, preserves history, and replays the same request', async t => {
+test('the first configured turn of a new root confirms freshness', async t => {
+  const h = await fixture(t);
+  const before = await h.status();
+  assert.deepEqual([before.status, before.confirmedDigest], ['unknown', null]);
+  h.configureRoot();
+  await h.active();
+  const fresh = await h.status();
+  assert.deepEqual([fresh.status, fresh.confirmedDigest, fresh.canRelease, fresh.presumedByIdleReaper],
+    ['fresh', before.desiredDigest, false, false]);
+  assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, 'thread_start');
+});
+
+test('release is rejected and a normal configure leaves an existing root stale', async t => {
   const h = await fixture(t);
   h.configureRoot();
   await h.active();
@@ -73,28 +85,25 @@ test('release waits for a new configure and lifecycle signal, preserves history,
   await h.edit('Новый SOP');
   const before = await h.status();
   const input = { assistantId, expectedDigest: before.desiredDigest, mode: 'release', requestId: randomUUID() };
-  const [accepted, replay] = await Promise.all([h.rpc('sessionApply', input), h.rpc('sessionApply', input)]);
-  assert.deepEqual(accepted, { status: 'applying', mode: 'release' });
-  assert.deepEqual(replay, accepted);
-  assert.equal(h.threads.stop.mock.callCount(), 1);
-  assert.equal(h.threads.stop.mock.calls[0].arguments[0].threadId, h.root.id);
+  const rejected = await h.call('sessionApply', input);
+  assert.equal(rejected.code, 'INVALID_CONFIG');
+  assert.equal(rejected.message, 'На текущей версии BB обновление настроек требует сброса контекста.');
+  assert.equal(h.threads.stop.mock.callCount(), 0);
   assert.equal(h.threads.clearContext.mock.callCount(), 0);
-  assert.equal(h.threads.send.mock.callCount(), 0);
-  assert.equal((await h.status()).status, 'applying');
-  await h.idle();
-  assert.equal((await h.status()).status, 'applying');
+  assert.equal(h.db.prepare('SELECT pending_apply_at FROM assistant_root_sessions').get().pending_apply_at, null);
+  assert.deepEqual(await h.status(), before);
 
   h.advance(5);
   h.configureRoot();
   await h.active();
-  const fresh = await h.status();
-  assert.deepEqual([fresh.status, fresh.confirmedDigest, fresh.presumedByIdleReaper], ['fresh', before.desiredDigest, false]);
-  assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, 'release');
-  assert.deepEqual(await h.rpc('sessionApply', input), accepted);
-  assert.equal(h.threads.stop.mock.callCount(), 1);
+  await h.idle();
+  const stale = await h.status();
+  assert.deepEqual([stale.status, stale.confirmedDigest, stale.canRelease, stale.presumedByIdleReaper],
+    ['stale', before.confirmedDigest, false, false]);
+  assert.equal(stale.preparedDigest, before.desiredDigest);
 });
 
-test('a completed turn that reused the released session offers the explicit clear fallback', async t => {
+test('a completed turn without configure after clear falls back to stale', async t => {
   const h = await fixture(t);
   h.configureRoot();
   await h.active();
@@ -108,6 +117,7 @@ test('a completed turn that reused the released session offers the explicit clea
   const session = await h.status();
   assert.equal(session.status, 'stale');
   assert.equal(session.canClear, true);
+  assert.equal(h.db.prepare('SELECT pending_apply_at FROM assistant_root_sessions').get().pending_apply_at, null);
 });
 
 test('apply blocks a busy root, an occupied queue, an open interaction and pending L3 approval', async t => {
@@ -119,7 +129,7 @@ test('apply blocks a busy root, an occupied queue, an open interaction and pendi
     const previous = { ...h.root };
     Object.assign(h.root, patch);
     const status = await h.status();
-    assert.equal(status.canRelease, false);
+    assert.equal(status.canClear, false);
     assert.ok(status.blockedReason);
     const failure = await h.apply(before.desiredDigest);
     assert.equal(failure.code, 'BUSY');
@@ -138,7 +148,7 @@ test('apply blocks a busy root, an occupied queue, an open interaction and pendi
   assert.ok(formOpen);
   assert.equal((await h.status()).canClear, false);
   assert.equal((await h.apply(before.desiredDigest)).code, 'BUSY');
-  assert.equal(h.threads.stop.mock.callCount(), 0);
+  assert.equal(h.threads.clearContext.mock.callCount(), 0);
   h.dispose();
   await work;
 });
@@ -146,9 +156,10 @@ test('apply blocks a busy root, an occupied queue, an open interaction and pendi
 test('clear requires explicit confirmation and can be confirmed by idle when active preceded configure', async t => {
   const h = await fixture(t);
   const { desiredDigest } = await h.status();
-  assert.equal((await h.apply(desiredDigest, 'clear')).code, 'INVALID_CONFIG');
+  assert.equal((await h.call('sessionApply', { assistantId, expectedDigest: desiredDigest,
+    mode: 'clear', requestId: randomUUID() })).code, 'INVALID_CONFIG');
   assert.equal(h.threads.clearContext.mock.callCount(), 0);
-  const result = await h.apply(desiredDigest, 'clear', { confirm: true });
+  const result = await h.apply(desiredDigest);
   assert.deepEqual(result, { ok: true, data: { mode: 'clear', status: 'applying' } });
   assert.equal(h.threads.clearContext.mock.calls[0].arguments[0].threadId, h.root.id);
   await h.active();
@@ -158,9 +169,54 @@ test('clear requires explicit confirmation and can be confirmed by idle when act
   assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, 'clear');
 });
 
-test('idle reaper confirmation is presumed only following configured use after the configured idle timeout', async t => {
+test('clear waits for configure and active, and replays the same request without clearing twice', async t => {
   const h = await fixture(t);
-  h.sdk.system.config = async () => ({ generalSettings: { idleProviderSessionTimeoutMinutes: 5 } });
+  h.configureRoot();
+  await h.active();
+  await h.idle();
+  await h.edit('Новый SOP');
+  const { desiredDigest } = await h.status();
+  h.configureRoot();
+  const input = { assistantId, expectedDigest: desiredDigest, mode: 'clear', confirm: true, requestId: randomUUID() };
+  const [accepted, replay] = await Promise.all([h.rpc('sessionApply', input), h.rpc('sessionApply', input)]);
+  assert.deepEqual(accepted, { status: 'applying', mode: 'clear' });
+  assert.deepEqual(replay, accepted);
+  assert.equal((await h.status()).status, 'applying');
+  assert.equal(h.threads.clearContext.mock.calls[0].arguments[0].threadId, h.root.id);
+  await h.idle();
+  assert.equal((await h.status()).status, 'applying');
+  h.configureRoot();
+  assert.equal((await h.status()).status, 'applying');
+  await h.active();
+  const fresh = await h.status();
+  assert.deepEqual([fresh.status, fresh.confirmedDigest], ['fresh', desiredDigest]);
+  assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, 'clear');
+  assert.deepEqual(await h.rpc('sessionApply', input), accepted);
+  assert.equal(h.threads.clearContext.mock.callCount(), 1);
+  assert.equal(h.threads.stop.mock.callCount(), 0);
+  assert.equal(h.threads.send.mock.callCount(), 0);
+});
+
+test('configure and active before an unacknowledged clear cannot confirm freshness', async t => {
+  const h = await fixture(t);
+  h.configureRoot();
+  await h.active();
+  await h.idle();
+  await h.edit('Новый SOP');
+  const { desiredDigest } = await h.status();
+  h.threads.clearContext.mock.mockImplementation(async () => {
+    h.configureRoot();
+    await h.active();
+    await h.idle();
+    return { ok: false };
+  });
+  assert.equal((await h.apply(desiredDigest)).code, 'UNAVAILABLE');
+  assert.equal((await h.status()).status, 'stale');
+});
+
+test('idle reaper timeout does not confirm a new SOP or read the idle timeout setting', async t => {
+  const h = await fixture(t);
+  const config = t.mock.method(h.sdk.system, 'config', async () => ({ generalSettings: { idleProviderSessionTimeoutMinutes: 5 } }));
   h.configureRoot();
   await h.active();
   h.advance(61_000);
@@ -170,9 +226,37 @@ test('idle reaper confirmation is presumed only following configured use after t
   assert.equal((await h.status()).status, 'stale');
   h.configureRoot();
   await h.active();
-  const fresh = await h.status();
-  assert.deepEqual([fresh.status, fresh.presumedByIdleReaper], ['fresh', true]);
-  assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, 'idle_reaper');
+  await h.idle();
+  const stale = await h.status();
+  assert.deepEqual([stale.status, stale.presumedByIdleReaper], ['stale', false]);
+  assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, 'thread_start');
+  assert.equal(config.mock.callCount(), 0);
+});
+
+for (const confirmation of ['release', 'idle_reaper']) {
+  test(`a stored ${confirmation} confirmation from 0.6.0 is stale`, async t => {
+    const h = await fixture(t);
+    const { desiredDigest } = await h.status();
+    h.db.prepare(`UPDATE assistant_root_sessions SET confirmed_digest=?,confirmed_by=?,last_active_at=?,status='fresh'`)
+      .run(desiredDigest, confirmation, h.now());
+    const status = await h.status();
+    assert.deepEqual([status.status, status.confirmedDigest, status.canClear, status.presumedByIdleReaper], ['stale', null, true, false]);
+  });
+}
+
+test('a legacy pending release stays stale and can be replaced by clear', async t => {
+  const h = await fixture(t);
+  const { desiredDigest } = await h.status();
+  h.db.prepare("UPDATE assistant_root_sessions SET pending_apply_at=?,last_applied_mode='release',status='applying'").run(h.now());
+  h.configureRoot();
+  await h.active();
+  await h.idle();
+  const status = await h.status();
+  assert.deepEqual([status.status, status.confirmedDigest, status.canClear], ['stale', null, true]);
+  assert.ok((await h.apply(desiredDigest)).ok);
+  h.configureRoot();
+  await h.active();
+  assert.equal((await h.status()).status, 'fresh');
 });
 
 test('a concurrent SOP edit invalidates the expected digest before any SDK mutation', async t => {
@@ -191,6 +275,6 @@ test('a concurrent SOP edit invalidates the expected digest before any SDK mutat
   await h.edit('Параллельная правка');
   release();
   assert.equal((await request).code, 'CONFLICT');
-  assert.equal(h.threads.stop.mock.callCount(), 0);
+  assert.equal(h.threads.clearContext.mock.callCount(), 0);
   assert.equal((await h.status()).status, 'stale');
 });

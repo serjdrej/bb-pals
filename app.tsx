@@ -182,13 +182,13 @@ function SessionFreshnessBanner({ assistantId }: { assistantId: string }) {
   if (!session || (session.status !== 'stale' && session.status !== 'applying') && !error) return null;
   const confirming = confirmDigest === session.desiredDigest;
 
-  async function apply(mode: 'release' | 'clear') {
-    if (!session || submitting.current || (mode === 'release' ? !session.canRelease : !session.canClear || !confirming)) return;
+  async function apply() {
+    if (!session || submitting.current || !session.canClear || !confirming) return;
     submitting.current = true;
     setBusy(true);
     setError('');
     try {
-      const input = sessionApplyInput(assistantId, session.desiredDigest, mode, crypto.randomUUID());
+      const input = sessionApplyInput(assistantId, session.desiredDigest, crypto.randomUUID());
       const response = await rpc.call('sessionApply', input);
       if (!response.ok) setError(response.message);
       setConfirmDigest(undefined);
@@ -198,22 +198,20 @@ function SessionFreshnessBanner({ assistantId }: { assistantId: string }) {
   }
 
   return <div className="assistants-session-banner" aria-live="polite">
-    {session.status === 'applying' && <span>Применятся со следующим сообщением</span>}
+    {session.status === 'applying' && <span>Применятся со следующим сообщением в новом контексте</span>}
     {session.status === 'stale' && <>
       <div className="assistants-session-actions">
         <span>Настройки обновлены</span>
-        <button type="button" className="assistants-button" disabled={busy || !session.canRelease}
-          title="Применится со следующим сообщением, история сохранится" onClick={() => void apply('release')}>Применить к чату</button>
         <button type="button" className="assistants-button" disabled={busy || !session.canClear} aria-expanded={confirming}
-          onClick={() => setConfirmDigest(confirming ? undefined : session.desiredDigest)}>Начать с чистого контекста</button>
+          onClick={() => setConfirmDigest(confirming ? undefined : session.desiredDigest)}>Применить в чистом контексте</button>
       </div>
       {session.blockedReason && <small>{session.blockedReason}</small>}
       {confirming && <div className="assistants-session-actions">
-        <span>История останется видна вам. Модель начнёт новый контекст со следующим сообщением.</span>
+        <span>История останется видна вам. Модель начнёт новый контекст с обновлёнными настройками со следующим сообщением.</span>
         <button type="button" className="assistants-button" disabled={busy}
           onClick={() => setConfirmDigest(undefined)}>Отмена</button>
         <button type="button" className="assistants-button" disabled={busy || !session.canClear}
-          onClick={() => void apply('clear')}>Подтвердить сброс</button>
+          onClick={() => void apply()}>Подтвердить сброс</button>
       </div>}
     </>}
     {error && <small role="alert">{error}</small>}

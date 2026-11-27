@@ -14,7 +14,7 @@ type Mode = RpcInput<'sessionApply'>['mode'];
 type Confirmation = 'thread_start' | 'release' | 'clear' | 'idle_reaper';
 type Session = {
   root_thread_id: string; desired_digest: string | null; prepared_digest: string | null; confirmed_digest: string | null;
-  status: Status['status']; prepared_at: number | null; pending_apply_at: number | null; idle_since: number | null;
+  status: Status['status']; prepared_at: number | null; pending_apply_at: number | null;
   confirmed_by: Confirmation | null; last_applied_mode: Mode | null; last_active_at: number | null;
 };
 
@@ -52,30 +52,19 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
   const pendingApproval = db.prepare("SELECT 1 FROM assistant_approvals WHERE assistant_id=? AND status='pending' LIMIT 1");
   const lifetime = new AbortController();
   const applyRequests = new Map<string, { hash: string; result: Promise<Apply> }>();
-  // thread.active may precede configure on the same turn. The matching idle can confirm it in that case.
-  const activeTurns = new Map<string, { reaped: boolean }>();
-  let idleTimeoutMs = 0;
-  let configRead: Promise<void> | undefined;
-  let configCheckedAt: number | undefined;
+  // Keep whether this is the first turn until idle, since thread.active may precede configure.
+  const activeTurns = new Map<string, boolean>();
   const notify = (id: string) => invalidate([sessionTag(id)]);
 
-  function updateIdleTimeout() {
-    if (configRead) return configRead;
-    if (configCheckedAt !== undefined && now() - configCheckedAt < 60_000) return;
-    configCheckedAt = now();
-    configRead = Promise.resolve().then(async () => {
-      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]);
-      const config = await bb.sdk.system.config({ signal });
-      idleTimeoutMs = (config.generalSettings.idleProviderSessionTimeoutMinutes ?? 0) * 60_000;
-    }).catch(() => { idleTimeoutMs = 0; }).finally(() => { configRead = undefined; });
-    return configRead;
-  }
-  void updateIdleTimeout();
   bb.onDispose(() => { lifetime.abort(); activeTurns.clear(); });
 
+  function confirmedDigest(row: Session | undefined) {
+    return row?.confirmed_by === 'thread_start' || row?.confirmed_by === 'clear' ? row.confirmed_digest : null;
+  }
+
   function statusOf(row: Session | undefined, digest: string): Status['status'] {
-    if (row?.pending_apply_at != null) return 'applying';
-    if (row?.confirmed_digest === digest) return 'fresh';
+    if (row?.pending_apply_at != null) return row.last_applied_mode === 'clear' ? 'applying' : 'stale';
+    if (confirmedDigest(row) === digest) return 'fresh';
     if (row?.confirmed_digest || row?.status === 'stale' || (row?.desired_digest && row.desired_digest !== digest)) return 'stale';
     return 'unknown';
   }
@@ -120,33 +109,26 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
         rememberDesired(id, thread.id, digest);
         const row = session(id, thread.id)!;
         if (event === 'active') {
-          const reaped = idleTimeoutMs > 0 && row.idle_since !== null && at - row.idle_since >= idleTimeoutMs;
-          activeTurns.set(thread.id, { reaped });
-          db.prepare('UPDATE assistant_root_sessions SET last_active_at=?,idle_since=NULL WHERE assistant_id=?').run(at, id);
+          if (!activeTurns.has(thread.id)) activeTurns.set(thread.id, row.last_active_at === null);
+          db.prepare('UPDATE assistant_root_sessions SET last_active_at=? WHERE assistant_id=?').run(at, id);
         }
-        const turn = activeTurns.get(thread.id);
-        if (turn && row.prepared_digest && row.prepared_at !== null &&
-          (row.pending_apply_at === null || row.prepared_at >= row.pending_apply_at)) {
-          const reason = row.pending_apply_at !== null && row.last_applied_mode ? row.last_applied_mode
-            : turn.reaped ? 'idle_reaper' : 'thread_start';
-          db.prepare(`UPDATE assistant_root_sessions SET confirmed_digest=prepared_digest,confirmed_by=?,prepared_at=NULL,
-            pending_apply_at=NULL,status=?,updated_at=? WHERE assistant_id=?`)
-            .run(reason, row.prepared_digest === digest ? 'fresh' : 'stale', at, id);
-        }
-        if (event === 'idle') {
-          if (turn && row.pending_apply_at !== null && row.last_active_at !== null &&
-            row.last_active_at >= row.pending_apply_at && row.prepared_at === null) {
-            // The released runtime may have been reused by the provider. Offer clear again after the turn.
-            const status = statusOf({ ...row, pending_apply_at: null, status: 'stale' }, digest);
-            db.prepare(`UPDATE assistant_root_sessions SET pending_apply_at=NULL,status=?,updated_at=? WHERE assistant_id=?`)
-              .run(status, at, id);
+        const wasNeverActive = activeTurns.get(thread.id);
+        const pendingClearAt = row.last_applied_mode === 'clear' ? row.pending_apply_at : null;
+        if (wasNeverActive !== undefined) {
+          const firstTurn = wasNeverActive && row.confirmed_digest === null && row.pending_apply_at === null;
+          const preparedAfterClear = pendingClearAt !== null && row.prepared_at !== null && row.prepared_at >= pendingClearAt;
+          if (row.prepared_digest && row.prepared_at !== null && (firstTurn || preparedAfterClear)) {
+            db.prepare(`UPDATE assistant_root_sessions SET confirmed_digest=prepared_digest,confirmed_by=?,prepared_at=NULL,
+              pending_apply_at=NULL,status=?,updated_at=? WHERE assistant_id=?`)
+              .run(firstTurn ? 'thread_start' : 'clear', row.prepared_digest === digest ? 'fresh' : 'stale', at, id);
+          } else if (event === 'idle' && pendingClearAt !== null && row.last_active_at !== null &&
+            row.last_active_at >= pendingClearAt) {
+            db.prepare(`UPDATE assistant_root_sessions SET pending_apply_at=NULL,confirmed_digest=NULL,confirmed_by=NULL,
+              status='stale',updated_at=? WHERE assistant_id=?`).run(at, id);
           }
-          activeTurns.delete(thread.id);
-          db.prepare('UPDATE assistant_root_sessions SET idle_since=coalesce(idle_since,?) WHERE assistant_id=?').run(at, id);
         }
       });
-      if (event === 'other') activeTurns.delete(thread.id);
-      if (event === 'idle') void updateIdleTimeout();
+      if (event !== 'active') activeTurns.delete(thread.id);
       notify(id);
     } catch { bb.log.warn('Не удалось сверить свежесть корневой сессии.'); }
   }
@@ -184,6 +166,7 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
 
   function apply(input: RpcInput<'sessionApply'>): Promise<Apply> {
     const { assistantId, expectedDigest, mode, confirm, requestId } = input;
+    if (mode === 'release') throw new WatchFault('INVALID_CONFIG', 'На текущей версии BB обновление настроек требует сброса контекста.');
     const hash = hashDto({ method: 'sessionApply', input });
     const current = applyRequests.get(requestId);
     if (current) {
@@ -192,11 +175,11 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
     }
     const receipt = replay(requestId, hash);
     if (receipt) return Promise.resolve(receipt);
-    if (mode === 'clear' && confirm !== true) throw new WatchFault('INVALID_CONFIG', 'Подтвердите сброс контекста.');
+    if (confirm !== true) throw new WatchFault('INVALID_CONFIG', 'Подтвердите сброс контекста.');
     const result = withProfileOperation(assistantId, async () => {
       const root = await liveRoot(assistantId);
       const at = now(), data = { status: 'applying', mode } as const;
-      const before = transaction(() => {
+      transaction(() => {
         lifetime.signal.throwIfAborted();
         if (rootId(assistantId) !== root.id) throw new WatchFault('TARGET_CHANGED');
         const { digest } = desired(assistantId);
@@ -204,38 +187,29 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
         const prior = session(assistantId, root.id);
         const reason = blockedReason(assistantId, root, statusOf(prior, digest));
         if (reason) throw new WatchFault('BUSY', reason);
-        rememberDesired(assistantId, root.id, digest);
-        db.prepare(`UPDATE assistant_root_sessions SET status='applying',pending_apply_at=?,last_applied_mode=?,
-          prepared_at=NULL,updated_at=? WHERE assistant_id=?`).run(at, mode, at, assistantId);
         writeAutonomyReceipt(db, requestId, hash, failure(new WatchFault('UNAVAILABLE',
           'Состояние применения неизвестно. Проверьте чат.')), at);
-        return prior;
       });
-      notify(assistantId);
       const updateReceipt = db.prepare('UPDATE assistant_autonomy_receipts SET result_json=? WHERE request_id=?');
       try {
         const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]);
-        const args = { threadId: root.id, signal };
-        const reply = mode === 'release' ? await bb.sdk.threads.stop(args) : await bb.sdk.threads.clearContext(args);
+        const reply = await bb.sdk.threads.clearContext({ threadId: root.id, signal });
         if (!reply.ok) throw new WatchFault('UNAVAILABLE');
       } catch {
         lifetime.signal.throwIfAborted();
         const fault = new WatchFault('UNAVAILABLE', 'Не удалось подтвердить применение настроек.');
-        transaction(() => {
-          const row = session(assistantId, root.id);
-          if (row?.pending_apply_at === at) {
-            db.prepare(`UPDATE assistant_root_sessions SET status=?,last_applied_mode=?,pending_apply_at=NULL,
-              updated_at=? WHERE assistant_id=?`)
-              .run(statusOf({ ...row, status: before?.status ?? 'unknown', pending_apply_at: null }, desired(assistantId).digest),
-                before?.last_applied_mode ?? null, now(), assistantId);
-          }
-          updateReceipt.run(JSON.stringify(failure(fault)), requestId);
-        });
-        notify(assistantId);
+        updateReceipt.run(JSON.stringify(failure(fault)), requestId);
         throw fault;
       }
       lifetime.signal.throwIfAborted();
       transaction(() => {
+        if (rootId(assistantId) === root.id) {
+          // Only configuration prepared after BB acknowledges the clear can confirm it.
+          const appliedAt = now();
+          rememberDesired(assistantId, root.id, desired(assistantId).digest);
+          db.prepare(`UPDATE assistant_root_sessions SET status='applying',pending_apply_at=?,last_applied_mode='clear',
+            prepared_at=NULL,updated_at=? WHERE assistant_id=?`).run(appliedAt, appliedAt, assistantId);
+        }
         updateReceipt.run(JSON.stringify({ ok: true, data }), requestId);
         recordDecision(db, { epoch: readGlobalAutonomy(db).epoch, assistantId, threadId: root.id, action: 'config_apply',
           policy: 'session_' + mode, outcome: 'allowed', reason: 'Настройки применятся при следующем сообщении.' }, now());
@@ -251,7 +225,6 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
     desired, changed, prepare, apply,
     async status({ assistantId }: RpcInput<'sessionStatus'>): Promise<Status> {
       desired(assistantId); // Validate the profile before making an SDK call.
-      void updateIdleTimeout();
       let root: Awaited<ReturnType<typeof liveRoot>> | undefined;
       let reason: string | undefined;
       try { root = await liveRoot(assistantId); }
@@ -262,9 +235,9 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
       if (threadId) rememberDesired(assistantId, threadId, digest);
       const row = session(assistantId, threadId), status = statusOf(row, digest);
       if (root) reason = blockedReason(assistantId, root, status);
-      return { status, desiredDigest: digest, confirmedDigest: row?.confirmed_digest ?? null, preparedDigest: row?.prepared_digest ?? null,
-        omittedActiveCount, canRelease: !reason, canClear: !reason, ...(reason ? { blockedReason: reason } : {}),
-        presumedByIdleReaper: status === 'fresh' && row?.confirmed_by === 'idle_reaper' };
+      return { status, desiredDigest: digest, confirmedDigest: confirmedDigest(row), preparedDigest: row?.prepared_digest ?? null,
+        omittedActiveCount, canRelease: false, canClear: !reason, ...(reason ? { blockedReason: reason } : {}),
+        presumedByIdleReaper: false };
     },
   };
 }

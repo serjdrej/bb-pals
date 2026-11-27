@@ -65,6 +65,33 @@ test('claim works before the spawn response and its durable link survives an ACK
   assert.equal(launched.status, 'launched');
 });
 
+for (const [branches, base] of [
+  [{ mergeBaseBranch: 'release', baseBranch: 'develop', defaultBranch: 'main' }, 'release'],
+  [{ mergeBaseBranch: '', baseBranch: 'develop', defaultBranch: 'main' }, 'develop'],
+  [{ baseBranch: null, defaultBranch: 'main' }, 'main'],
+]) {
+  test(`diagnostic claim requests Git status once against ${base}`, async t => {
+    const h = await autonomyFixture(t);
+    const get = h.sdk.environments.get;
+    t.mock.method(h.sdk.environments, 'get', async args => ({ ...await get(args), ...branches }));
+    h.rpcReplies['bb--git/workspaceStatus'] = ({ input }) => h.git({
+      branch: { defaultBranch: 'main' }, mergeBase: input.mergeBaseBranch ? { aheadCount: 0 } : null,
+    });
+    const started = await h.invokeTool(tools.launch, h.task);
+    const thread = rowFor(h, started.threadId);
+    const controller = new AbortController();
+    const claim = await h.invokeTool(tools.claim, { ticket: h.launchRow(started.decisionId).claim_ticket }, thread,
+      { signal: controller.signal });
+    assert.equal(claim.objective, h.task.objective);
+    const reason = new Error('claim finished');
+    controller.abort(reason);
+    const inputs = h.plugins.callRpc.mock.calls.map(call => call.arguments[0])
+      .filter(call => call.pluginId === 'bb--git' && call.method === 'workspaceStatus' && call.signal.reason === reason)
+      .map(call => call.input);
+    assert.deepEqual(inputs, [{ environmentId: thread.environmentId, mergeBaseBranch: base }]);
+  });
+}
+
 test('lost ACK reserves capacity until reconciliation confirms the exact admitted thread', async t => {
   const h = await autonomyFixture(t, { maxParallel: 1 });
   const spawn = h.threads.spawn;

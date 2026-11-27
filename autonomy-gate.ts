@@ -224,7 +224,8 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
     const env = await bb.sdk.environments.get({ environmentId, signal: ctx.signal });
     if (env.id !== environmentId || env.projectId !== ctx.projectId || env.lifecycle.phase !== 'active' || !isManagedWorktree(env))
       throw new WatchFault('FORBIDDEN', 'Задание доступно только в выделенном worktree проекта.');
-    const baseline = await readWorktreeGit(bb, environmentId, AbortSignal.any([ctx.signal, AbortSignal.timeout(10_000)]));
+    const baseBranch = env.mergeBaseBranch || env.baseBranch || env.defaultBranch || null;
+    const baseline = await readWorktreeGit(bb, environmentId, AbortSignal.any([ctx.signal, AbortSignal.timeout(10_000)]), baseBranch);
     if (!baseline || baseline.ahead === null) throw new WatchFault('UNAVAILABLE', 'Не удалось подтвердить исходное состояние Git.');
     if (baseline.dirty || baseline.ahead > 0) throw new WatchFault('FORBIDDEN', 'Исходный worktree содержит изменения или коммиты.');
     const actual = await bb.sdk.threads.get({ threadId: ctx.threadId, signal: ctx.signal });

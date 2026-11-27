@@ -12,6 +12,7 @@ const workspace = z.object({
     workingTree: z.object({ fileCount: z.int().nonnegative(), hasUncommittedChanges: z.boolean() }),
     checkout: z.object({ headSha: z.string().min(1) }),
     mergeBase: z.object({ aheadCount: z.int().nonnegative() }).nullable(),
+    branch: z.object({ defaultBranch: z.string().min(1).nullable().optional() }).optional(),
   }),
 });
 const pullRequests = z.record(z.string(), z.discriminatedUnion('outcome', [
@@ -20,10 +21,24 @@ const pullRequests = z.record(z.string(), z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('unavailable') }),
 ]));
 
-export async function readWorktreeGit(bb: BbPluginApi, environmentId: string, signal: AbortSignal) {
+export async function readWorktreeGit(bb: BbPluginApi, environmentId: string, signal: AbortSignal,
+  mergeBaseBranch?: string | null) {
+  const workspaceStatus = (envId: string, baseBranch?: string | null) => bb.sdk.plugins.callRpc({
+    pluginId: 'bb--git', method: 'workspaceStatus',
+    input: baseBranch ? { environmentId: envId, mergeBaseBranch: baseBranch } : { environmentId: envId },
+    outputSchema: workspace, signal,
+  });
   try {
-    const { workspace: data } = await bb.sdk.plugins.callRpc({ pluginId: 'bb--git', method: 'workspaceStatus',
-      input: { environmentId }, outputSchema: workspace, signal });
+    let { workspace: data } = await workspaceStatus(environmentId, mergeBaseBranch);
+    if (data.mergeBase === null) {
+      let fallbackBranch = data.branch?.defaultBranch ?? null;
+      if (fallbackBranch === null) {
+        const env = await bb.sdk.environments.get({ environmentId, signal }).catch(() => null);
+        fallbackBranch = env?.mergeBaseBranch || env?.baseBranch || env?.defaultBranch || null;
+      }
+      if (fallbackBranch && fallbackBranch !== mergeBaseBranch)
+        data = (await workspaceStatus(environmentId, fallbackBranch)).workspace;
+    }
     return { headSha: data.checkout.headSha, ahead: data.mergeBase?.aheadCount ?? null,
       dirty: data.workingTree.hasUncommittedChanges || data.workingTree.fileCount > 0 };
   } catch { return null; }

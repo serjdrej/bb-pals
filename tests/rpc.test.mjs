@@ -36,9 +36,9 @@ test('pause, quota and session RPC schemas are strict and preserve JSON on the w
     ['quotaList', { refresh: true }, { items: [{ resourceId: 'quota', pluginId: 'provider-codex', providerId: 'codex',
       hostId: null, status: 'ok', remainingPct: 12.5, resetsAt: 100, observedAt: 50, fetchedAt: 51 }] }],
     ['sessionStatus', { assistantId }, { status: 'stale', desiredDigest, confirmedDigest: null, preparedDigest: null,
-      omittedActiveCount: 1, canRelease: true, canClear: true, presumedByIdleReaper: false }],
-    ['sessionApply', { requestId, assistantId, expectedDigest: desiredDigest, mode: 'release' },
-      { status: 'applying', mode: 'release' }],
+      omittedActiveCount: 1, canRelease: false, canClear: true, presumedByIdleReaper: false }],
+    ['sessionApply', { requestId, assistantId, expectedDigest: desiredDigest, mode: 'clear', confirm: true },
+      { status: 'applying', mode: 'clear' }],
   ];
   const roundTrip = value => JSON.parse(JSON.stringify(z.json().parse(value)));
   for (const [method, input, data] of cases) {
@@ -60,6 +60,11 @@ test('pause, quota and session RPC schemas are strict and preserve JSON on the w
   assert.equal(resume.safeParse({ requestId, epoch: 1, routineIds: Array.from({ length: 51 }, (_, i) => 'routine-' + i) }).success, false);
   assert.equal(resume.safeParse({ requestId, epoch: 1, routineIds: [routineId, routineId] }).success, false);
   assert.equal(assistantsRpc.sessionApply.input.safeParse({ ...cases[5][1], expectedDigest: 'invalid' }).success, false);
+  const legacyRelease = { requestId, assistantId, expectedDigest: desiredDigest, mode: 'release' };
+  assert.deepEqual(assistantsRpc.sessionApply.input.parse(legacyRelease), legacyRelease);
+  const releaseFailure = { ok: false, code: 'INVALID_CONFIG', retryable: false,
+    message: 'На текущей версии BB обновление настроек требует сброса контекста.' };
+  assert.deepEqual(roundTrip(assistantsRpc.sessionApply.output.parse(releaseFailure)), releaseFailure);
   assert.equal(assistantsRpc.quotaList.output.safeParse({ ok: true, data: { items: [
     { ...cases[3][2].items[0], accountKey: 'private' },
   ] } }).success, false);
