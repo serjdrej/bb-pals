@@ -768,10 +768,11 @@ const workPr = z.discriminatedUnion('outcome', [
 ]);
 const todayOwner = { ...owner, assistantName: z.string() };
 export const approvalPushState = z.enum(['not_sent', 'sending', 'sent', 'not_delivered', 'uncertain']);
+const routineProblem = z.enum(['paused', 'failed', 'waiting_root', 'uncertain', 'unavailable']);
 const todayRoutinesHealth = z.strictObject({
   healthyCount: revision, uncheckedCount: revision, checkedAt: ms.nullable(),
   issues: z.array(z.strictObject({ ...todayOwner, routineId: entityId, name: z.string(),
-    problem: z.enum(['paused', 'failed', 'waiting_root', 'uncertain', 'unavailable']),
+    problem: routineProblem,
   })),
 });
 const todaySnapshot = z.strictObject({
@@ -795,6 +796,10 @@ const todaySnapshot = z.strictObject({
   })),
   recentResults: z.array(z.strictObject({ ...todayOwner, itemId: entityId, threadId: entityId, title: z.string(),
     at: ms, workOutcome, guardState: guardState.nullable(), pr: workPr.nullable(),
+  })),
+  team: z.array(z.strictObject({ ...owner, effectiveLevel: autonomyLevel, tripped: z.boolean() })),
+  upcomingRoutines: z.array(z.strictObject({ ...todayOwner, routineId: entityId, name: z.string(),
+    nextRunAt: ms.nullable(), scheduleState: z.enum(['scheduled', 'unscheduled', 'unknown']), problem: routineProblem.nullable(),
   })),
   routinesHealth: todayRoutinesHealth,
   budgetAndQuotas: z.strictObject({

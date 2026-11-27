@@ -115,6 +115,11 @@ test('todayGet joins pending approvals, urgent cards, active work, recent result
   const before = externalCalls.map(fn => fn.mock.callCount());
   const snapshot = await h.rpc('todayGet');
   assert.equal(snapshot.asOf, now);
+  assert.deepEqual(snapshot.team, [
+    { assistantId: other, effectiveLevel: 'L1', tripped: true }, { assistantId, effectiveLevel: 'L3', tripped: false },
+  ]);
+  assert.equal(snapshot.upcomingRoutines.length, 5);
+  assert.ok(snapshot.upcomingRoutines.every(row => row.nextRunAt === null && row.scheduleState === 'unknown'));
   assert.deepEqual(snapshot.approvals.map(row => [row.approvalId, row.assistantName, row.risk, row.canApprove, row.pushState]),
     [[approvalId, 'bb Watch', 'Малый', true, 'sent']]);
   assert.deepEqual(snapshot.urgent.items.map(row => row.itemId), [due.id, open.id]);
@@ -145,6 +150,27 @@ test('todayGet joins pending approvals, urgent cards, active work, recent result
   for (const secret of ['private-ticket', 'private-claim', 'private-hash', 'private-account'])
     assert.ok(!JSON.stringify(snapshot).includes(secret));
   assert.deepEqual(externalCalls.map(fn => fn.mock.callCount()), before);
+});
+
+test('next runs follow the verified automation and lose their time when a binding changes', async t => {
+  const actual = { projectId: 'proj_test', enabled: true, origin: 'app', createdByThreadId: null,
+    trigger: architectRitual.trigger, execution: { mode: 'script', script: 'true', timeoutMs: 1000, workingDirectory: { type: 'project' } },
+    nextRunAt: now + 1000, lastRunAt: null, runCount: 0, lastRunStatus: null, lastRunThreadId: null,
+    lastError: null, createdAt: 10, updatedAt: 10 };
+  const h = fixture(t, { rpcReplies: { 'automations/automations_list': [
+    { ...actual, id: 'auto_1', name: 'Scheduled' },
+    { ...actual, id: 'auto_2', name: 'Disabled', enabled: false },
+    { ...actual, id: 'auto_3', name: 'Awaiting scheduler', nextRunAt: null },
+  ] } });
+  for (const [i, state] of ['ready', 'ready', 'ready', 'detached', 'deleted'].entries()) {
+    addRoutine(h.db, i + 1, state, { binding: state === 'ready' });
+  }
+  await h.rpc('todayRefreshRoutines');
+  const next = async () => (await h.rpc('todayGet')).upcomingRoutines.map(row => [row.name, row.scheduleState, row.nextRunAt]);
+  assert.deepEqual(await next(), [['Scheduled', 'scheduled', now + 1000], ['Disabled', 'unscheduled', null],
+    ['Awaiting scheduler', 'unknown', null]]);
+  h.db.exec("UPDATE assistant_routines SET revision=revision+1 WHERE automation_id='auto_1'");
+  assert.deepEqual((await next())[0], ['Routine 1', 'unknown', null]);
 });
 
 test('todayGet and approvals remain available during a stalled quota refresh and routine health check', async t => {
@@ -191,6 +217,8 @@ test('todayGet and approvals remain available during a stalled quota refresh and
   }
   const snapshot = await h.rpc('todayGet');
   assert.equal(snapshot.approvals.length, 0);
+  assert.deepEqual(snapshot.upcomingRoutines.map(row => [row.name, row.scheduleState, row.nextRunAt, row.problem]),
+    [['Externally paused', 'unscheduled', null, 'paused']]);
   assert.deepEqual(snapshot.routinesHealth.issues.map(row => [row.name, row.problem]), [['Externally paused', 'paused']]);
   assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('today')));
 });

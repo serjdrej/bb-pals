@@ -283,7 +283,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
       root.current?.querySelector<HTMLElement>('[data-assistants-focus="sidebar-heading"]')?.focus({ preventScroll: true });
     }
   }, [showMain]);
-  const watchBadgeIds = mobile && !rootRoute ? [] :
+  const watchBadgeIds = route.kind === 'today' || (mobile && !rootRoute) ? [] :
     [...groups.active, ...groups.draft, ...(archiveOpen ? groups.archive : [])].map(profile => profile.id).sort();
   const refreshBadges = useCallback(() => setBadgeRefresh(key => key + 1), []);
 
@@ -375,7 +375,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   }
 
   function openNew() {
-    newReturn.current = mobile && rootRoute ? undefined : selectedId;
+    newReturn.current = route.kind === 'today' ? 'today' : mobile && rootRoute ? undefined : selectedId;
     open('new', 'heading');
   }
 
@@ -500,8 +500,9 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     </>;
   } else if (route.kind === 'today') {
     body = <>
-      <PanelHeader title="Сегодня" onBack={() => open('', 'today')} />
-      <TodayPanel onOpen={path => {
+      <TodayPanel profiles={ordered} statusOf={statusOf} inboxCount={inboxCounts.data?.open}
+        inboxStale={inboxCounts.error} retryInbox={inboxCounts.refetch}
+        listLoading={loading} listError={!!list.error} retryList={retry} onNew={openNew} onInbox={() => openInbox()} onOpen={path => {
         if (path.endsWith('/edit')) editorOpener.current = { path: 'today', focus: 'heading' };
         open(path, path.endsWith('/edit') ? 'editor-name' : 'heading');
       }} onItem={openItem} />
@@ -585,7 +586,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         onBlurCapture={event => {
           if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) mainHadFocus.current = false;
         }}>{showMain ? body : null}</main>
-      <AssistantSidebar groups={groups} mobile={mobile} autoScope={automaticRailScope(viewport, route, subPath)}
+      {route.kind !== 'today' && <AssistantSidebar groups={groups} mobile={mobile} autoScope={automaticRailScope(viewport, route, subPath)}
         onFocusMainHeading={focusMainHeading} selected={mobile && rootRoute && rootSelection !== selectedId ? undefined : selected}
         archiveOpen={archiveOpen} onArchiveToggle={() => setArchiveOpen(open => !open)} notice={archiveNotice}
         badges={badges} statusOf={statusOf} now={now} onOpen={openProfile}
@@ -593,9 +594,9 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         loading={loading} fetching={list.isFetching}
         empty={!!list.data && profiles.length === 0} error={!!list.error}
         inbox={inboxCounts.data} attention={attention.data} attentionStale={attention.stale}
-        todaySelected={route.kind === 'today'} onToday={() => open('today', 'heading')}
+        onToday={() => open('today', 'heading')}
         inboxSelected={route.kind === 'inbox' && !route.id}
-        assistantInboxId={route.kind === 'inbox' ? selectedId : undefined} onInbox={openInbox} />
+        assistantInboxId={route.kind === 'inbox' ? selectedId : undefined} onInbox={openInbox} />}
       <PanelTooltip root={root} />
     </div>
   );

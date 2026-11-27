@@ -119,19 +119,19 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
         {watch && <span className="assistants-watch-badge" data-tone={watch.tone} aria-hidden="true">{watch.glyph}</span>}
         {chat && <span className="assistants-chat-attention" data-tone={chat.tone} aria-hidden="true" />}
         <span className="assistants-row-copy">
-          <span className="assistants-row-name truncate">{profile.name}</span>
+          <span className="assistants-row-name">{profile.name}</span>
           <span className="assistants-row-status">
             <span className="assistants-row-glyph"><StatusGlyph status={status} /></span>
             <span className="assistants-row-label truncate">{status.label}</span>
+            <time className="assistants-row-time" aria-hidden="true" dateTime={new Date(profile.updatedAt).toISOString()}>{relative}</time>
           </span>
         </span>
       </button>
-      <button type="button" className="assistants-row-count"
+      {attention && (attention.open > 0 || attention.urgent > 0) && <button type="button" className="assistants-row-count"
         aria-label={inboxLabel} aria-current={inboxSelected ? 'page' : undefined} data-assistants-tip={inboxLabel}
         data-assistants-focus={'inbox:' + profile.id} data-urgent={!!attention?.urgent} onClick={onInbox}>
-        {attention ? (attention.open > 99 ? '99+' : attention.open) : <PanelIcon name="inbox" size={12} />}
-      </button>
-      <time className="assistants-row-time" aria-hidden="true" dateTime={new Date(profile.updatedAt).toISOString()}>{relative}</time>
+        {attention.open > 99 ? '99+' : attention.open || '!'}
+      </button>}
       <button type="button" className="assistants-icon assistants-row-edit" aria-label={editLabel}
         data-assistants-tip={editLabel} data-assistants-focus={'edit:' + profile.id} onClick={onEdit}>
         <PanelIcon name="settings" />
@@ -141,7 +141,7 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
 }
 
 export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading, selected, archiveOpen, onArchiveToggle, notice, badges, statusOf, now, onOpen, onEdit, onNew, onRetry,
-  loading, empty, error, fetching, inbox, attention, attentionStale, todaySelected, onToday, inboxSelected, assistantInboxId, onInbox }: {
+  loading, empty, error, fetching, inbox, attention, attentionStale, onToday, inboxSelected, assistantInboxId, onInbox }: {
   groups: ReturnType<typeof groupProfiles>;
   mobile: boolean;
   autoScope?: string;
@@ -164,7 +164,6 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
   inbox?: { open: number; urgent: number };
   attention?: AttentionSummary;
   attentionStale: boolean;
-  todaySelected: boolean;
   onToday(): void;
   inboxSelected: boolean;
   assistantInboxId?: string;
@@ -222,7 +221,7 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
           }}>⇄</button>
       </header>
       <nav className="assistants-side-body" aria-label="Профили помощников" aria-busy={loading || undefined}>
-        <button type="button" className="assistants-button assistants-side-inbox" aria-current={todaySelected ? 'page' : undefined}
+        <button type="button" className="assistants-button assistants-side-inbox"
           aria-label={todayLabel} data-assistants-tip={todayLabel} data-assistants-focus="today" onClick={onToday}>
           <PanelIcon name="aperture" size={18} /><span className="assistants-inbox-label">Сегодня</span>
           {attention?.paused ? <span className="assistants-inbox-count" data-urgent="true" aria-hidden="true">Ⅱ</span>
@@ -232,7 +231,7 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
         <button type="button" className="assistants-button assistants-side-inbox" aria-current={inboxSelected ? 'page' : undefined}
           aria-label={inboxLabel} data-assistants-tip={inboxLabel} data-assistants-focus="inbox" onClick={() => onInbox()}>
           <PanelIcon name="inbox" size={18} /><span className="assistants-inbox-label">Входящие</span>
-          {inbox && <span className="assistants-inbox-count" data-urgent={inbox.urgent > 0} data-empty={inbox.open === 0}
+          {inbox && (inbox.open > 0 || inbox.urgent > 0) && <span className="assistants-inbox-count" data-urgent={inbox.urgent > 0}
             aria-hidden="true">{inbox.open > 99 ? '99+' : inbox.open}</span>}
         </button>
         {profileGroups.map(([key, label]) => {

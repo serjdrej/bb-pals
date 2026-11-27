@@ -1,7 +1,7 @@
 import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { fitsCodePoints, handoffComment, handoffLimits } from './handoff-text.ts';
 import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type InboxItem, type RoutineSpec,
-  type Blueprint, type BlueprintApplyResult, type HandoffSource, type Result, type RoutineView, type RpcData, type RpcInput, type RunView,
+  type Blueprint, type BlueprintApplyResult, type HandoffSource, type Result, type RoutineView, type RpcData, type RpcInput, type RunView, type TodaySnapshot,
   type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
 import { assistantsRpc, ghPull, handoffExecution, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
@@ -20,6 +20,15 @@ export function approvalFormSubmission({ approvalId, nonce, hash }: ApprovalForm
   choice: RpcInput<'approvalDecide'>['choice'], note: string) {
   const text = note.trim();
   return { approvalId, nonce, hash, choice, ...(text ? { note: text } : {}) };
+}
+
+export function routineTime(row: TodaySnapshot['upcomingRoutines'][number], asOf: number) {
+  if (row.nextRunAt === null) return row.scheduleState === 'unscheduled' ? 'Без расписания' : 'Время уточняется';
+  const date = new Date(row.nextRunAt);
+  const sameDay = date.toDateString() === new Date(asOf).toDateString();
+  return date.toLocaleString('ru-RU', {
+    ...(sameDay ? {} : { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit',
+  });
 }
 
 export const todayInputs = {

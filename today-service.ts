@@ -1,7 +1,7 @@
 import { pendingApprovalSignals, type approvalService } from './approval-service.ts';
 import type { Database, Invalidate } from './assistant-storage.ts';
 import type { automationsAdapter } from './automations-adapter.ts';
-import { localDayStartMs } from './autonomy-policy.ts';
+import { effectiveLevel, localDayStartMs } from './autonomy-policy.ts';
 import { readGlobalAutonomy, usedAutonomyToday } from './autonomy-service.ts';
 import { activeAutonomySlots } from './dispatch-hook.ts';
 import type { pauseService } from './pause-service.ts';
@@ -15,7 +15,7 @@ type Routine = Owned & {
   routineId: string; name: string; projectId: string | null; automationId: string | null; revision: number;
   state: string; enabled: number | null; uncertain: number;
 };
-type External = { name: string; problem: 'paused' | 'failed' | null } | 'unavailable';
+type External = { name: string; nextRunAt: number | null; hasSchedule: boolean; problem: 'paused' | 'failed' | null } | 'unavailable';
 type ActiveWork = TodaySnapshot['activeWork'][number];
 type Result = TodaySnapshot['recentResults'][number];
 const oneDayMs = 86_400_000;
@@ -80,7 +80,8 @@ export function todayService(db: Database, {
   let cached: { at: number; entries: Map<string, { key: string; value: External }> } | undefined;
   let refreshing: Promise<RoutineHealth> | undefined;
 
-  function routineHealth(rows: Routine[], pauseState: ReturnType<typeof pause.localSnapshot>, at: number): RoutineHealth {
+  function routineSnapshot(rows: Routine[], pauseState: ReturnType<typeof pause.localSnapshot>, at: number) {
+    const upcomingRoutines: TodaySnapshot['upcomingRoutines'] = [];
     const external = cached && at - cached.at < routineFreshnessMs ? cached : undefined;
     const snapshots = new Map(pauseState.routines.filter(row => row.resumedAt === null).map(row => [row.routineId, row]));
     const health: RoutineHealth = { healthyCount: 0, uncheckedCount: 0, checkedAt: external?.at ?? null, issues: [] };
@@ -95,12 +96,18 @@ export function todayService(db: Database, {
       else if (value === 'unavailable' || snapshot?.pauseResult === 'missing') problem = 'unavailable';
       else if (value) problem = value.problem ?? undefined;
       else if (snapshot?.pauseResult === 'paused' || snapshot?.pauseResult === 'already_paused' || row.enabled === 0) problem = 'paused';
-      if (problem) health.issues.push({ routineId: row.routineId, assistantId: row.assistantId, assistantName: row.assistantName,
-        name: value && value !== 'unavailable' ? value.name : row.name, problem });
+      const actual = value && value !== 'unavailable' ? value : null;
+      const routine = { routineId: row.routineId, assistantId: row.assistantId, assistantName: row.assistantName,
+        name: actual?.name ?? row.name };
+      const nextRunAt = actual?.nextRunAt ?? null;
+      upcomingRoutines.push({ ...routine, nextRunAt, problem: problem ?? null,
+        scheduleState: nextRunAt !== null ? 'scheduled' : actual && !actual.hasSchedule ? 'unscheduled' : 'unknown' });
+      if (problem) health.issues.push({ ...routine, problem });
       else if (value || (row.state === 'ready' && row.enabled === 1)) health.healthyCount++;
       else health.uncheckedCount++;
     }
-    return health;
+    upcomingRoutines.sort((a, b) => (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity));
+    return { routinesHealth: health, upcomingRoutines };
   }
 
   async function refreshRoutines() {
@@ -115,7 +122,9 @@ export function todayService(db: Database, {
           if (row.projectId !== projectId || !row.automationId) continue;
           const actual = byId.get(row.automationId);
           const value: External = actual && !('problem' in actual)
-            ? { name: actual.name, problem: actual.lastRunStatus === 'failed' ? 'failed' : actual.enabled ? null : 'paused' }
+            ? { name: actual.name, nextRunAt: actual.enabled ? actual.nextRunAt : null,
+                hasSchedule: actual.enabled && (actual.trigger.triggerType === 'schedule' || actual.trigger.runAt > now()),
+                problem: actual.lastRunStatus === 'failed' ? 'failed' : actual.enabled ? null : 'paused' }
             : 'unavailable';
           entries.set(row.routineId, { key: bindingKey(row), value });
         }
@@ -124,7 +133,7 @@ export function todayService(db: Database, {
     const at = now();
     cached = { at, entries };
     invalidate(['today']);
-    return routineHealth(readRoutines(), pause.localSnapshot(0), at);
+    return routineSnapshot(readRoutines(), pause.localSnapshot(0), at).routinesHealth;
   }
 
   return {
@@ -169,7 +178,10 @@ export function todayService(db: Database, {
         activeWork,
         recentResults: (recent.all(Math.max(0, asOf - oneDayMs), asOf) as (Omit<Result, 'pr'> & { prJson: string | null })[])
           .map(({ prJson, ...row }) => ({ ...row, pr: cachedWorkPr(prJson) })),
-        routinesHealth: routineHealth(routineRows, pauseState, asOf),
+        team: owners.map(({ assistantId, level, trippedAt }) => ({
+          assistantId, effectiveLevel: effectiveLevel(level, trippedAt), tripped: trippedAt !== null,
+        })),
+        ...routineSnapshot(routineRows, pauseState, asOf),
         budgetAndQuotas: {
           activeSlots: activeAutonomySlots(db), maxParallel, decisionRetentionDays, revision,
           budgets: owners.flatMap(({ assistantId, assistantName, level, dailyBudget, timezone: configured }) => {

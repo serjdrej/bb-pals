@@ -1,39 +1,22 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
-import { assistantsRpc, type RpcData, type TodaySnapshot } from '../rpc.ts';
+import { assistantsRpc, type AssistantProfile, type RpcData, type TodaySnapshot } from '../rpc.ts';
 import { fullTime, prChip, todayInputs, workOutcomeLabel, workOutcomeTone } from '../ui-logic.ts';
 import { useInboxWakeup } from '../use-visible-polling.ts';
 import { ActionApprovalCard } from './ActionApprovalCard.tsx';
 import { EmergencyPauseBar } from './EmergencyPauseBar.tsx';
-import { PanelLink } from './PanelUi.tsx';
+import { TodayTeam } from './TodayTeam.tsx';
+import { TodaySchedule } from './TodaySchedule.tsx';
+import { PanelIcon, PanelLink } from './PanelUi.tsx';
 import { useTodayAction } from './use-today-action.ts';
 
-const workStates = {
-  starting: 'Запускается', working: 'В работе', waiting_input: 'Ждёт ответа',
-  waiting_approval: 'Ждёт одобрения', uncertain: 'Запуск не подтверждён',
-};
 const guardStates = {
   clean: 'Чисто', changed: 'Есть изменения', tripped: 'Сработала растяжка', unknown: 'Неизвестно',
-};
-const routineProblems = {
-  paused: 'На паузе', failed: 'Ошибка', waiting_root: 'Ждёт корневой чат',
-  uncertain: 'Нужна сверка', unavailable: 'Автоматизация недоступна',
-};
-const quotaStatuses = {
-  ok: 'Доступна', unknown: 'Нет свежих данных', error: 'Ошибка провайдера',
-  not_installed: 'Провайдер не установлен', unauthenticated: 'Нужен вход', expired: 'Доступ истёк',
 };
 const pushStates = {
   not_sent: 'Не отправлен', sending: 'Отправляется', sent: 'Доставлен',
   not_delivered: 'Не доставлен', uncertain: 'Доставка не подтверждена',
 };
-
-function Section({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
-  return <section className="assistants-console-card" aria-label={title}>
-    <header className="assistants-console-line"><h3>{title}</h3>{actions}</header>
-    {children}
-  </section>;
-}
 
 function ThreadButton({ id }: { id: string }) {
   const navigate = useBbNavigate();
@@ -50,9 +33,14 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
   const [note, setNote] = useState('');
   const [decided, setDecided] = useState(false);
   const action = useTodayAction(refetch);
-  const closed = decided || row.expiresAt <= Date.now();
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setClock(Date.now()), Math.max(0, row.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [row.expiresAt]);
+  const closed = decided || row.expiresAt <= Math.max(clock, Date.now());
   async function decide(choice: 'approve' | 'deny') {
-    if (closed || (choice === 'approve' && (blocked || !row.canApprove))) return;
+    if (closed || row.expiresAt <= Date.now() || (choice === 'approve' && (blocked || !row.canApprove))) return;
     const result = await action.run(JSON.stringify([row.approvalId, row.revision, choice, note.trim()]),
       id => rpc.call('approvalDecide', todayInputs.approval(row.approvalId, row.revision, id, choice, note)));
     if (!result) return;
@@ -60,22 +48,25 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
     onDecision(result.status === 'approved' ? `Одобрено · ${row.title}` : `Отклонено · ${row.title}`);
   }
   return <li className="assistants-console-approval">
-    <div className="assistants-console-line">
-      <span>{row.assistantName} · Push — {pushStates[row.pushState]}</span>
-      <ThreadButton id={row.threadId} />
-    </div>
-    <ActionApprovalCard payload={row.payload} expiresAt={row.expiresAt}>
-      <label>Заметка к решению
-        <textarea rows={2} maxLength={1000} value={note} disabled={action.busy || closed} onChange={e => setNote(e.target.value)} />
-      </label>
+    <div className="today-decision-copy">
+      <small>ОДОБРЕНИЕ L3 · ДО {clockTime(row.expiresAt)}</small><h3>{row.title}</h3>
+      <span>{row.assistantName}</span>
+      <details><summary>План и риск ↗</summary>
+        <ActionApprovalCard payload={row.payload} expiresAt={row.expiresAt}>
+          <span>Push · {pushStates[row.pushState]}</span><ThreadButton id={row.threadId} />
+          <label>Заметка к решению
+            <textarea rows={2} maxLength={1000} value={note} disabled={action.busy || closed} onChange={e => setNote(e.target.value)} />
+          </label>
+        </ActionApprovalCard>
+      </details>
       {!closed && (blocked || !row.canApprove) && <small>Сейчас одобрение недоступно.</small>}
-      {action.error && <p role="alert" className="assistants-console-error">{action.error}</p>}
-      <div className="assistants-approval-actions">
-        <button type="button" disabled={action.busy || closed || blocked || !row.canApprove}
-          onClick={() => void decide('approve')}>Одобрить</button>
-        <button type="button" disabled={action.busy || closed} onClick={() => void decide('deny')}>Отклонить</button>
-      </div>
-    </ActionApprovalCard>
+      {action.error && <p role="alert">{action.error}</p>}
+    </div>
+    <div className="assistants-approval-actions">
+      <button type="button" disabled={action.busy || closed || blocked || !row.canApprove}
+        onClick={() => void decide('approve')}>Одобрить</button>
+      <button type="button" disabled={action.busy || closed} onClick={() => void decide('deny')}>Отклонить</button>
+    </div>
   </li>;
 }
 
@@ -100,38 +91,52 @@ function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budget
   }
 
   return <details className="assistants-console-settings">
-    <summary>Глобальные настройки</summary>
-    <form onSubmit={event => void save(event)} className="assistants-console-fields">
-      <label>Параллельных запусков<input className="assistants-control" type="number" min={1} max={10} required
-        disabled={action.busy} value={values.maxParallel} onChange={e => setDraft({ ...values, maxParallel: e.target.value })} /></label>
-      <label>Хранить решения, дней<input className="assistants-control" type="number" min={7} max={365} required
-        disabled={action.busy} value={values.retention} onChange={e => setDraft({ ...values, retention: e.target.value })} /></label>
-      <div className="assistants-console-actions">
-        <button className="assistants-button" type="submit" disabled={action.busy || !draft || conflict}>Сохранить</button>
-        {conflict && <button className="assistants-button" type="button" onClick={() => setDraft(undefined)}>Загрузить текущие</button>}
-      </div>
-    </form>
-    {conflict && <p role="status">Общие настройки обновились. Загрузите текущие значения перед сохранением.</p>}
-    {action.error && <p role="alert" className="assistants-console-error">{action.error}</p>}
-    {confirmed && !draft && !action.busy && <p role="status">Настройки сохранены.</p>}
+    <summary aria-label="Настройки" title="Глобальные настройки"><PanelIcon name="settings" /><span>Настройки</span></summary>
+    <div className="today-popover">
+      <form onSubmit={event => void save(event)} className="assistants-console-fields">
+        <label>Параллельных запусков<input className="assistants-control" type="number" min={1} max={10} required
+          disabled={action.busy} value={values.maxParallel} onChange={e => setDraft({ ...values, maxParallel: e.target.value })} /></label>
+        <label>Хранить решения, дней<input className="assistants-control" type="number" min={7} max={365} required
+          disabled={action.busy} value={values.retention} onChange={e => setDraft({ ...values, retention: e.target.value })} /></label>
+        <div className="assistants-console-actions">
+          <button className="assistants-button" type="submit" disabled={action.busy || !draft || conflict}>Сохранить</button>
+          {conflict && <button className="assistants-button" type="button" onClick={() => setDraft(undefined)}>Загрузить текущие</button>}
+        </div>
+      </form>
+      {conflict && <p role="status">Общие настройки обновились. Загрузите текущие значения перед сохранением.</p>}
+      {action.error && <p role="alert" className="assistants-console-error">{action.error}</p>}
+      {confirmed && !draft && !action.busy && <p role="status">Настройки сохранены.</p>}
+    </div>
   </details>;
 }
 
-function QuotaAge({ ageMs }: { ageMs: number | null }) {
-  if (ageMs === null) return <>Время измерения неизвестно</>;
-  const minutes = Math.floor(ageMs / 60_000);
-  return <>Снимок {minutes < 1 ? 'меньше минуты назад' : minutes < 60 ? `${minutes} мин назад` : `${Math.floor(minutes / 60)} ч назад`}</>;
-}
+const clockTime = (at: number) => new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+const viewKey = 'bb-pals.today.view';
 
-export function TodayPanel({ onOpen, onItem }: { onOpen(path: string): void; onItem(id: string): void }) {
+export function TodayPanel({ profiles, statusOf, inboxCount, inboxStale, retryInbox, listLoading, listError, retryList, onNew, onInbox, onOpen, onItem }: {
+  profiles: AssistantProfile[]; statusOf(profile: AssistantProfile): { label: string }; inboxCount?: number;
+  inboxStale: boolean; retryInbox(): void; listLoading: boolean; listError: boolean; retryList(): void;
+  onNew(): void; onInbox(): void; onOpen(path: string): void; onItem(id: string): void;
+}) {
+  const [view, setView] = useState<'studio' | 'pulse'>(() => {
+    try { return localStorage.getItem(viewKey) === 'pulse' ? 'pulse' : 'studio'; } catch { return 'studio'; }
+  });
+  const pulse = view === 'pulse';
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'todayGet', input: todayInputs.snapshot() });
   const data = query.data?.ok ? query.data.data : undefined;
   const error = query.error || query.data?.ok === false;
   const rpc = useRpc<typeof assistantsRpc>();
-  const quotas = useTodayAction(query.refetch);
   const routines = useTodayAction(query.refetch);
   const [notice, setNotice] = useState('');
   useInboxWakeup(query.refetch, undefined, true, 60_000);
+
+  const warmed = useRef(false);
+  const check = () => void routines.run('routines', () => rpc.call('todayRefreshRoutines', todayInputs.routines()));
+  useEffect(() => {
+    if (warmed.current || !data) return;
+    warmed.current = true;
+    if (data.routinesHealth.checkedAt === null) check();
+  }, [data, check]);
 
   if (!data) return <div className="assistants-main-scroll assistants-console">
     {error ? <div role="alert">
@@ -145,26 +150,39 @@ export function TodayPanel({ onOpen, onItem }: { onOpen(path: string): void; onI
     return <PanelLink className="assistants-console-link" subPath={'inbox/item/' + itemId} onNavigate={() => onItem(itemId)}>{label}</PanelLink>;
   }
 
-  return <>
-    <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />
-    <div className="assistants-main-scroll assistants-console">
-      <div className="assistants-console-line assistants-console-header">
-        <p className="assistants-hint">Снимок на <time dateTime={new Date(asOf).toISOString()}>{fullTime(asOf)}</time></p>
-        <PanelLink className="assistants-button" subPath="decisions" onNavigate={() => onOpen('decisions')}>Журнал решений →</PanelLink>
-      </div>
-      {error && <div role="alert" className="assistants-console-line">
-        <p>Снимок устарел. Не удалось обновить данные.</p>
-        <button type="button" className="assistants-button" onClick={() => void query.refetch()}>Повторить</button>
-      </div>}
-      {notice && <p role="status" className="assistants-console-notice">{notice}</p>}
-      <div className="assistants-today-grid">
-        <Section title="Ждёт одобрения (L3)">
-          {approvals.length ? <ul className="assistants-console-list">
+  const jobs = activeWork.filter(row => row.status !== 'waiting_approval');
+  const attention = approvals.length + urgent.trips.length + urgent.items.length;
+  const newPal = <button type="button" className="assistants-button" onClick={onNew}><PanelIcon name="plus" />Новый помощник</button>;
+  return <div className="assistants-main-scroll today-scroll">
+    <div className="today-shell" data-view={view} data-paused={pause.paused}>
+      <header className="today-title"><time dateTime={new Date(asOf).toISOString()}>
+        {new Date(asOf).toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</time>
+        <h1 tabIndex={-1} data-assistants-focus="heading">Сегодня</h1></header>
+      <nav aria-label="Рабочая область" className="today-nav">
+        {pulse && <><small>РАБОЧАЯ ОБЛАСТЬ</small><span aria-current="page"><PanelIcon name="aperture" />Сегодня</span></>}
+        <button onClick={onInbox} aria-label="Входящие" title="Входящие"><PanelIcon name="inbox" /><span>Входящие</span>{!!inboxCount && inboxCount > 0 && <b>{inboxCount}</b>}</button>
+        <PanelLink subPath="decisions" aria-label="Журнал решений" title="Журнал решений" onNavigate={() => onOpen('decisions')}><PanelIcon name="draft" /><span>Журнал решений</span></PanelLink>
+      </nav>
+      <div className="today-views"><div role="group" aria-label="Вид Сегодня">
+        {(['studio', 'pulse'] as const).map(v => <button key={v} aria-pressed={v === view} onClick={() => {
+          setView(v);
+          try { localStorage.setItem(viewKey, v); } catch { /* Panel-local preference still works. */ }
+        }}>{v === 'studio' ? 'Студия' : 'Пульс'}</button>)}</div>{pulse && newPal}</div>
+      <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />
+      <GlobalSettings settings={budgetAndQuotas} refetch={query.refetch} />
+      <div className="today-body">
+        {error && <p role="alert">Снимок устарел. <button onClick={() => void query.refetch()}>Повторить</button></p>}
+        {inboxStale && <p role="alert">Не удалось обновить счётчик входящих. <button onClick={retryInbox}>Повторить</button></p>}
+        {notice && <p role="status" className="assistants-console-notice">{notice}</p>}
+        {pulse && <div className="today-numbers">{[
+          ['Одобрения L3', approvals.length], ['В работе', jobs.length], ['Итоги за 24 ч', recentResults.length],
+          ['Здоровые рутины', routinesHealth.healthyCount],
+        ].map(([label, n]) => <div key={label}><b>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
+        {attention > 0 ? <section className="today-priority" aria-label="Требуют внимания">
+          {approvals.length > 0 && <ul className="assistants-console-list">
             {approvals.map(row => <TodayApproval key={row.approvalId} row={row} blocked={pause.paused || !!error}
               refetch={query.refetch} onDecision={setNotice} />)}
-          </ul> : <p className="assistants-hint">Нет ожидающих одобрений.</p>}
-        </Section>
-        <Section title="Срочное и ограничения">
+          </ul>}
           {urgent.trips.length > 0 && <ul className="assistants-console-list">
             {urgent.trips.map(row => <li className="assistants-console-trip" key={row.assistantId}>
               <strong>Растяжка · {row.assistantName}</strong>
@@ -181,27 +199,25 @@ export function TodayPanel({ onOpen, onItem }: { onOpen(path: string): void; onI
               <p className="assistants-console-excerpt">{row.evidence}</p>
             </li>)}
           </ul>}
-          {!urgent.items.length && !urgent.trips.length && <p className="assistants-hint">Срочных карточек и ограничений нет.</p>}
-        </Section>
-        <Section title="Идёт работа">
-          {activeWork.length ? <ul className="assistants-console-list">
-            {activeWork.map(row => <li key={row.requestId}>
-              <small>{row.assistantName}</small>
-              <strong>{row.title}</strong>
-              <div className="assistants-console-actions">
-                <span className="assistants-console-chip">{row.level ? 'Автономный ' + row.level : 'Ручной'}</span>
-                <span className="assistants-console-chip" data-tone={row.status === 'uncertain' ? 'amber' : undefined}>{workStates[row.status]}</span>
-                {row.threadId ? <ThreadButton id={row.threadId} /> : row.itemId ? itemLink(row.itemId, 'Открыть карточку') : null}
-              </div>
-            </li>)}
-          </ul> : <p className="assistants-hint">Активных рабочих тредов нет.</p>}
-        </Section>
-        <Section title="Итоги за 24 часа">
-          {recentResults.length ? <ul className="assistants-console-list">
+        </section> : !error && !pause.paused && <div className="today-clear">
+          <strong>{jobs.length ? 'В работе · ' + jobs.length : 'Всё спокойно'}</strong>
+          <span>{jobs.length ? 'Нет запросов на одобрение и срочных дел' : 'Нет запросов на одобрение, срочных дел и активных работ'}</span>
+        </div>}
+        <section className="today-team">
+          <header className="today-section-head"><h2>{pulse ? 'Помощники' : 'Мои помощники'}</h2>{!pulse && newPal}</header>
+          {listLoading && <p role="status">Загрузка помощников…</p>}
+          {listError && <p role="alert">Не удалось обновить список. <button onClick={retryList}>Повторить</button></p>}
+          {!listLoading && !listError && !profiles.some(p => !p.archived) && <p>Пока нет активных помощников.</p>}
+          <TodayTeam profiles={profiles} statusOf={statusOf} onOpen={onOpen} data={data} pulse={pulse} />
+        </section>
+        <div className="today-lower" data-results={recentResults.length > 0}>
+          <TodaySchedule data={data} pulse={pulse} onOpen={onOpen} check={check} busy={routines.busy} error={routines.error} />
+          {recentResults.length > 0 && <section className="today-results"><h2>{pulse ? 'Итоги за 24 часа' : 'Итог за 24 часа'}</h2>
+          <ul className="assistants-console-list">
             {recentResults.map(row => {
               const pr = prChip(row.pr);
               return <li key={row.itemId}>
-                <small>{row.assistantName} · <time dateTime={new Date(row.at).toISOString()}>{fullTime(row.at)}</time></small>
+                <small title={row.assistantName}><time dateTime={new Date(row.at).toISOString()}>{clockTime(row.at)}</time></small>
                 {itemLink(row.itemId, row.title)}
                 <div className="assistants-console-actions">
                   <span className="assistants-console-chip" data-tone={workOutcomeTone(row.workOutcome)}>{workOutcomeLabel(row.workOutcome)}</span>
@@ -214,51 +230,11 @@ export function TodayPanel({ onOpen, onItem }: { onOpen(path: string): void; onI
                 </div>
               </li>;
             })}
-          </ul> : <p className="assistants-hint">За последние 24 часа нет результатов.</p>}
-        </Section>
-        <Section title="Здоровье рутин" actions={<button className="assistants-button" type="button" disabled={routines.busy}
-          onClick={() => void routines.run('routines', () => rpc.call('todayRefreshRoutines', todayInputs.routines()))}>
-          {routines.busy ? 'Проверка…' : 'Проверить рутины'}
-        </button>}>
-          <p className="assistants-hint">Здоровых: {routinesHealth.healthyCount} · С проблемами: {routinesHealth.issues.length}
-            {routinesHealth.uncheckedCount > 0 && ` · Ждут проверки: ${routinesHealth.uncheckedCount}`}
-          </p>
-          {routinesHealth.checkedAt !== null && <p className="assistants-hint">Проверено {fullTime(routinesHealth.checkedAt)}</p>}
-          {routines.error && <p role="alert" className="assistants-console-error">{routines.error}</p>}
-          {routinesHealth.issues.length > 0 && <ul className="assistants-console-list">
-            {routinesHealth.issues.map(row => <li key={row.routineId}>
-              <small>{row.assistantName}</small>
-              <PanelLink className="assistants-console-link" subPath={row.assistantId + '/routines'}
-                onNavigate={() => onOpen(row.assistantId + '/routines')}>{row.name}</PanelLink>
-              <span className="assistants-console-chip" data-tone="amber">{routineProblems[row.problem]}</span>
-            </li>)}
-          </ul>}
-        </Section>
-        <Section title="Бюджет и квоты" actions={<button className="assistants-button" type="button" disabled={quotas.busy}
-          onClick={() => void quotas.run('quotas', () => rpc.call('quotaList', todayInputs.quotas()))}>
-          {quotas.busy ? 'Обновление…' : 'Обновить квоты'}
-        </button>}>
-          <p>Занято слотов: <strong>{budgetAndQuotas.activeSlots} / {budgetAndQuotas.maxParallel}</strong></p>
-          {budgetAndQuotas.budgets.length > 0 && <ul className="assistants-console-list" aria-label="Расход по профилям">
-            {budgetAndQuotas.budgets.map(row => <li key={row.assistantId}>
-              <strong>{row.assistantName} · {row.level} · {row.usedToday} / {row.dailyBudget}</strong>
-              <small>День с {new Date(row.localDayStartMs).toLocaleString('ru-RU', {
-                timeZone: row.timezone, dateStyle: 'short', timeStyle: 'short',
-              })} ({row.timezone})</small>
-            </li>)}
-          </ul>}
-          {quotas.error && <p role="alert" className="assistants-console-error">{quotas.error}</p>}
-          {budgetAndQuotas.quotas.length ? <ul className="assistants-console-list" aria-label="Квоты провайдеров">
-            {budgetAndQuotas.quotas.map(row => <li key={row.resourceId}>
-              <strong>{row.providerId}{row.hostId && ` · ${row.hostId}`}</strong>
-              <span>{row.remainingPct === null ? quotaStatuses[row.status] : `Остаток ${Math.round(row.remainingPct)} %`}
-                {row.resetsAt !== null && ` · Сброс ${fullTime(row.resetsAt)}`}</span>
-              <small><QuotaAge ageMs={row.ageMs} /></small>
-            </li>)}
-          </ul> : <p className="assistants-hint">Нет снимков квот провайдеров.</p>}
-          <GlobalSettings settings={budgetAndQuotas} refetch={query.refetch} />
-        </Section>
+          </ul>
+          </section>}
+        </div>
+        <footer><span>Снимок в {clockTime(asOf)}</span><span>Слоты {budgetAndQuotas.activeSlots} / {budgetAndQuotas.maxParallel}</span></footer>
       </div>
     </div>
-  </>;
+  </div>;
 }

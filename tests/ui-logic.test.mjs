@@ -16,12 +16,20 @@ import {
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
   assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, firstHandoffSubmission, handoffFocusedThread, handoffMenuPanel, handoffMessageSource,
   decisionDetailInput, decisionListInput, handoffSourceAllowed, handoffTabVisible, rootAttention, setAssistantsTabScreen,
-  todayInputs,
+  routineTime, todayInputs,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
 const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+
+test('routine time distinguishes unchecked, disabled, same-day and later launches', () => {
+  const at = new Date(2026, 10, 27, 16).getTime();
+  assert.equal(routineTime({ nextRunAt: null, scheduleState: 'unknown' }, at), 'Время уточняется');
+  assert.equal(routineTime({ nextRunAt: null, scheduleState: 'unscheduled' }, at), 'Без расписания');
+  assert.equal(routineTime({ nextRunAt: at, scheduleState: 'scheduled' }, at), '16:00');
+  assert.match(routineTime({ nextRunAt: at + 86400000, scheduleState: 'scheduled' }, at), /28.*16:00/);
+});
 
 test('today and decisions routes support the dashboard and a validated assistant filter', () => {
   assert.deepEqual(assistantRoute('today'), { kind: 'today' });

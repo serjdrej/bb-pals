@@ -60,7 +60,7 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
       <div>
         <strong className="assistants-emergency-status"><PanelIcon name={paused ? 'alert' : 'aperture'} />
           {paused ? 'Стоп-кран включён' : 'Автономность активна'}</strong>
-        <p className="assistants-hint">Ручные чаты с помощниками продолжают работать.</p>
+        {paused && <p className="assistants-hint">Ручные чаты с помощниками продолжают работать.</p>}
       </div>
       {paused ? <button className="assistants-button" type="button" disabled={action.busy}
         onClick={() => void setPause(false)}>Снять паузу</button>

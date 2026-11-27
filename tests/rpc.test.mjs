@@ -113,9 +113,14 @@ test('todayGet is a strict local snapshot query subscribed to all related invali
   const routinesHealth = { healthyCount: 0, uncheckedCount: 0, checkedAt: null, issues: [] };
   const snapshot = { asOf: 0, pause: { paused: false, epoch: 0, revision: 0, pausedAt: null,
     activeAutonomousCount: 0, unresumedCount: 0, routines: [] }, approvals: [], urgent: { items: [], trips: [] },
-    activeWork: [], recentResults: [], routinesHealth,
+    team: [], upcomingRoutines: [], activeWork: [], recentResults: [], routinesHealth,
     budgetAndQuotas: { activeSlots: 0, maxParallel: 2, decisionRetentionDays: 30, revision: 0, budgets: [], quotas: [] } };
   assert.deepEqual(output.parse(z.json().parse({ ok: true, data: snapshot })), { ok: true, data: snapshot });
+  const row = { routineId: 'r1', assistantId, assistantName: 'Pal', name: 'Watch', scheduleState: 'unknown',
+    nextRunAt: null, problem: null };
+  const enriched = { ...snapshot, team: [{ assistantId, effectiveLevel: 'L0', tripped: false }], upcomingRoutines: [row] };
+  assert.deepEqual(output.parse({ ok: true, data: enriched }).data, enriched);
+  assert.equal(output.safeParse({ ok: true, data: { ...enriched, upcomingRoutines: [{ ...row, scheduleState: 'absent' }] } }).success, false);
   assert.equal(output.safeParse({ ok: true, data: { ...snapshot, urgent: { ...snapshot.urgent, unknown: true } } }).success, false);
   assert.equal(output.safeParse({ ok: true, data: { ...snapshot, approvals: [{}] } }).success, false);
   assert.equal(assistantsRpc.todayRefreshRoutines.input.safeParse({ refresh: true }).success, false);
