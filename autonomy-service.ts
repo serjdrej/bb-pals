@@ -136,7 +136,7 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
         return { ...policy, autonomyRevision: autonomyRevision + 1, trippedAt, trippedReason };
       });
       if (saved.changed && saved.data.autonomyRevision !== expectedRevision) {
-        invalidate([autonomyTag(assistantId), 'decisions']);
+        invalidate([autonomyTag(assistantId), 'decisions', 'approvals']);
         onPolicyChanged();
       }
       return saved.data;
@@ -155,7 +155,7 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
         return { ...state, autonomyRevision: expectedRevision + 1, trippedAt: null, trippedReason: null };
       });
       if (saved.changed && saved.data.autonomyRevision !== expectedRevision) {
-        invalidate([autonomyTag(assistantId), 'decisions']);
+        invalidate([autonomyTag(assistantId), 'decisions', 'approvals']);
         onPolicyChanged();
       }
       return saved.data;

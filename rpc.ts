@@ -251,6 +251,43 @@ const decision = z.strictObject({
   deferredUntil: ms.nullable(), expiresAt: ms.nullable(), metadata: z.json(), createdAt: ms, updatedAt: ms,
 });
 export type DecisionView = z.infer<typeof decision>;
+export const approvalKind = z.enum(['git_commit', 'git_push', 'pr_create', 'pr_ready', 'pr_merge', 'pr_comment', 'file_edit', 'command']);
+const approvalStatus = z.enum(['pending', 'approved', 'denied', 'executing', 'executed', 'failed', 'uncertain', 'cancelled', 'expired']);
+export const approvalParameters = z.strictObject({
+  kind: approvalKind,
+  title: z.string().trim().min(1).max(160),
+  plan: z.array(z.string().trim().min(1).max(300)).min(1).max(12),
+  risk: z.string().trim().min(1).max(400),
+  files: z.array(z.string().trim().min(1).max(512)).max(50).optional(),
+  diffExcerpt: z.string().max(16000).optional(),
+  target: z.strictObject({
+    repo: githubRepo.optional(), prNumber: positiveInt.optional(), ref: z.string().trim().min(1).max(256).optional(),
+    headSha: z.string().regex(/^[0-9a-f]{7,40}$/).optional(), mergeMethod: z.enum(['merge', 'squash', 'rebase']).optional(),
+  }).optional(),
+  rollback: z.string().trim().min(1).max(500).optional(),
+});
+export type ApprovalParameters = z.infer<typeof approvalParameters>;
+export const approvalRendererId = 'action-approval';
+const approvalIdFields = { approvalId: uuid };
+const approvalProof = { ...approvalIdFields, nonce: uuid, hash: z.string().length(64).regex(/^[0-9a-f]+$/) };
+const approvalAnswer = { choice: z.enum(['approve', 'deny']), note: z.string().trim().max(1000).optional() };
+export const approvalFormPayload = approvalParameters.extend({ ...approvalProof, expiresAt: ms });
+export type ApprovalFormPayload = z.infer<typeof approvalFormPayload>;
+export const approvalFormAnswer = z.strictObject({ ...approvalProof, ...approvalAnswer });
+export const approvalExecution = z.strictObject({
+  status: z.enum(['executed', 'failed', 'uncertain']), message: z.string().min(1).max(500),
+});
+export type ApprovalExecution = z.infer<typeof approvalExecution>;
+const approvalSummary = z.strictObject({
+  ...approvalIdFields, decisionId: uuid, assistantId: owner.assistantId, threadId: entityId, kind: approvalKind,
+  title: approvalParameters.shape.title, status: approvalStatus, revision, createdAt: ms, expiresAt: ms,
+  decidedAt: ms.nullable(), executedAt: ms.nullable(),
+});
+const approvalDetail = approvalSummary.extend({
+  payload: approvalParameters, note: approvalAnswer.note.unwrap().nullable(),
+  execution: approvalExecution.nullable(), canApprove: z.boolean(),
+});
+export const approvalTags = ['approvals', 'attention', 'decisions'];
 export const autonomyTag = (assistantId: string) => 'autonomy:' + assistantId;
 const inboxStatus = z.enum(['open', 'snoozed', 'resolved']);
 export const sourceRef = z.discriminatedUnion('kind', [
@@ -904,6 +941,17 @@ export const assistantsRpc = defineRpcContract({
     output: resultSchema(z.strictObject({ items: z.array(decision).max(100), nextCursor: cursor.nullable() })),
   },
   decisionGet: { tags: () => ['decisions'], input: z.strictObject({ decisionId: entityId }), output: resultSchema(decision) },
+  approvalList: {
+    tags: () => ['approvals'],
+    input: z.strictObject({ assistantId: owner.assistantId.optional(), status: approvalStatus.optional(),
+      cursor: cursor.optional(), limit: positiveInt.max(100).optional() }),
+    output: resultSchema(z.strictObject({ items: z.array(approvalSummary).max(100), nextCursor: cursor.nullable() })),
+  },
+  approvalGet: { tags: () => ['approvals'], input: z.strictObject(approvalIdFields), output: resultSchema(approvalDetail) },
+  approvalDecide: {
+    input: z.strictObject({ ...approvalIdFields, expectedRevision: revision, requestId: uuid, ...approvalAnswer }),
+    output: resultSchema(z.strictObject({ ...approvalIdFields, status: z.enum(['approved', 'denied']), revision })),
+  },
   memoryList: {
     tags: ({ assistantId }) => ['memory', assistantId],
     input: z.strictObject(owner),

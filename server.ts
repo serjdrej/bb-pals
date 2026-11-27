@@ -28,7 +28,9 @@ import { templateService } from './template-service.ts';
 import { autonomyService, readAutonomy, readGlobalAutonomy } from './autonomy-service.ts';
 import { autonomyGate } from './autonomy-gate.ts';
 import { effectiveLevel } from './autonomy-policy.ts';
-import { diagnosticProtocol, registerAutonomyTools } from './autonomy-tools.ts';
+import { approvalProtocol, diagnosticProtocol, registerAutonomyTools } from './autonomy-tools.ts';
+import { approvalService } from './approval-service.ts';
+import type { executePullAction } from './pr-executor.ts';
 import { dispatchHook } from './dispatch-hook.ts';
 import { worktreeGuard } from './worktree-guard.ts';
 import { getDecision, listDecisions, pruneDecisions } from './decision-log.ts';
@@ -62,7 +64,9 @@ export default function plugin(bb: BbPluginApi) {
 }
 
 export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof watchService>,
-  options: ObserverOptions & { routineGithub?: Parameters<typeof watchService>[1] } = {}) {
+  options: ObserverOptions & {
+    routineGithub?: Parameters<typeof watchService>[1]; approvalGithub?: Parameters<typeof executePullAction>[3];
+  } = {}) {
   const settings = bb.settings.define({
     threadId: {
       type: 'string',
@@ -423,6 +427,9 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
 
   const push = pushService(bb, db, options.now);
   bb.onDispose(push.dispose);
+  const approvals = approvalService(bb, db, transaction, { now: options.now, push: push.approval, runGh: options.approvalGithub });
+  void approvals.reconcileApprovals(true).catch(() => bb.log.warn('Не удалось восстановить одобрения.'));
+  bb.background.schedule('approval-tick', '* * * * *', () => approvals.reconcileApprovals());
   push.recoverInterruptedSending((options.now ?? Date.now)(), true);
   void push.drainWatchQueue();
   const routines = routineService(bb, db, transaction, adapter, invalidate, {
@@ -636,7 +643,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   });
   registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate);
   registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, observer.observe, prRefresh, push.evaluate, guard);
-  registerAutonomyTools(bb, db, gate, roles, roleOf, options.now);
+  registerAutonomyTools(bb, db, gate, approvals, roles, roleOf, options.now);
   registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, async (id, binding, targeted) => {
     const row = profile(id);
     if (row.watch_project_id !== binding.projectId || row.watch_automation_id !== binding.automationId) return;
@@ -666,8 +673,12 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         if (origin?.kind === 'fork' || (origin?.pluginId != null && origin.pluginId !== bb.pluginId)) return { tools: [], skills: [] };
         const autonomous = db.prepare('SELECT autonomy_level FROM assistant_work_launches WHERE request_id=? AND autonomy_level IS NOT NULL')
           .get(grant.requestId);
-        if (autonomous) return { tools: [...workToolNames, autonomyToolNames.claim, autonomyToolNames.status], skills: [],
-          instructions: diagnosticProtocol + '\n\n' + workProtocol(profile(grant.assistantId).name) };
+        if (autonomous) {
+          const useApproval = approvals.canConfigure(thread, projectId, grant);
+          return { tools: [...workToolNames, autonomyToolNames.claim, autonomyToolNames.status,
+            ...(useApproval ? [autonomyToolNames.approval] : [])], skills: [],
+            instructions: (useApproval ? approvalProtocol : diagnosticProtocol) + '\n\n' + workProtocol(profile(grant.assistantId).name) };
+        }
         return { tools: [...workToolNames], skills: [], instructions: workProtocol(profile(grant.assistantId).name) };
       }
       if (role.role === 'pending') {
@@ -751,6 +762,12 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     globalSettingsSave: input => result(() => autonomy.globalSave(input)),
     decisionList: input => result(() => listDecisions(db, input)),
     decisionGet: ({ decisionId }) => result(() => getDecision(db, decisionId)),
+    approvalList: input => result(() => approvals.approvalList(input)),
+    approvalGet: input => result(() => approvals.approvalGet(input)),
+    approvalDecide: (input, { experimental_caller }) => result(() => {
+      if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
+      return approvals.approvalDecide(input);
+    }),
     inboxList: input => result(() => inbox.list(input)),
     inboxGet: input => result(() => inbox.get(input)),
     inboxCounts: input => result(() => inbox.counts(input)),

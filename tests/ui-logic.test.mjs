@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { automaticAvatar, lensFinish, resolveAvatarDisplay, validateEmoji } from '../avatars.ts';
-import { assistantsRpc } from '../rpc.ts';
+import { approvalFormAnswer, approvalFormPayload, assistantsRpc } from '../rpc.ts';
 import { assistantsThreadTabRef } from '../handoff-target.ts';
 import { createHandoffChannel, newHandoffDraft, stashHandoffDraft, takeHandoffDraft } from '../handoff-store.ts';
 import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
 import {
-  appliedRoutineState, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
+  appliedRoutineState, approvalFormSubmission, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
   builderInputs, editBlueprintProfile, finishSidebarDrag, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
@@ -21,6 +21,17 @@ import { architectBlueprint, assistantId, composerRequest, profileInput } from '
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
 const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
+
+test('approval form replies carry only the proof, choice and an optional nonblank note', () => {
+  const proof = { approvalId: interviewId, nonce: requestId, hash: 'a'.repeat(64) };
+  const payload = approvalFormPayload.parse({ ...proof, kind: 'git_commit', title: 'Коммит', plan: ['Проверить diff'],
+    risk: 'Низкий', expiresAt: 20, diffExcerpt: '+ <script>text</script>' });
+  for (const [choice, note, fields] of [['approve', '  ', {}], ['deny', ' Нужно уточнение ', { note: 'Нужно уточнение' }]]) {
+    const answer = approvalFormSubmission(payload, choice, note);
+    assert.deepEqual(answer, { ...proof, choice, ...fields });
+    assert.deepEqual(approvalFormAnswer.parse(JSON.parse(JSON.stringify(z.json().parse(answer)))), answer);
+  }
+});
 
 test('autonomy read, save and reset payloads are JSON-safe with and without promotion confirmation', () => {
   const policy = { level: 'L1', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 0, quotaAction: 'reject', respectQuiet: false };

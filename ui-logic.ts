@@ -5,11 +5,17 @@ import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, t
   type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
 import { assistantsRpc, ghPull, handoffExecution, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
-  type AutonomyPolicy, type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
+  type ApprovalFormPayload, type AutonomyPolicy, type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
 
 export function autonomySaveInput(assistantId: string, expectedRevision: number, requestId: string,
   policy: AutonomyPolicy, confirm: boolean): RpcInput<'autonomySave'> {
   return { assistantId, expectedRevision, requestId, ...policy, ...(confirm ? { confirm: true } : {}) };
+}
+
+export function approvalFormSubmission({ approvalId, nonce, hash }: ApprovalFormPayload,
+  choice: RpcInput<'approvalDecide'>['choice'], note: string) {
+  const text = note.trim();
+  return { approvalId, nonce, hash, choice, ...(text ? { note: text } : {}) };
 }
 
 export const profileGroups = [

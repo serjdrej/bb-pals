@@ -65,6 +65,39 @@ test('all autonomy and decision RPC contracts have strict JSON inputs and result
   assert.equal(assistantsRpc.decisionList.output.safeParse({ ok: true, data: { items: [{ ...decision, claimTicket: 'secret' }], nextCursor: null } }).success, false);
 });
 
+test('approval RPCs round-trip strict JSON and keep native form proof private', () => {
+  const approvalId = 'a931020b-9872-45ac-a8ca-00669fa640a7';
+  const decisionId = '0b98dd57-3700-45ba-9d78-187876022c35';
+  const payload = { kind: 'file_edit', title: 'Correct example', plan: ['Edit one file'], risk: 'Low',
+    files: ['README.md'], diffExcerpt: '+<script>', rollback: 'Revert the edit' };
+  const summary = { approvalId, decisionId, assistantId, threadId: 'thr_work', kind: payload.kind, title: payload.title,
+    status: 'pending', revision: 0, createdAt: 1, expiresAt: 100, decidedAt: null, executedAt: null };
+  const decide = { approvalId, expectedRevision: 0, requestId: decisionId, choice: 'approve' };
+  const cases = [
+    ['approvalList', { assistantId, status: 'pending', limit: 10 }, { items: [summary], nextCursor: null }],
+    ['approvalGet', { approvalId }, { ...summary, payload, note: null, execution: null, canApprove: true }],
+    ['approvalDecide', decide, { approvalId, status: 'approved', revision: 1 }],
+  ];
+  for (const [method, input, data] of cases) {
+    const rpc = assistantsRpc[method];
+    assert.deepEqual(rpc.input.parse(JSON.parse(JSON.stringify(z.json().parse(input)))), input);
+    const result = { ok: true, data };
+    assert.deepEqual(rpc.output.parse(JSON.parse(JSON.stringify(z.json().parse(result)))), result);
+    assert.equal(rpc.input.safeParse({ ...input, extra: true }).success, false);
+    assert.equal(rpc.output.safeParse({ ok: true, data: { ...data, nonce: approvalId } }).success, false);
+  }
+  assert.deepEqual(assistantsRpc.approvalList.input.parse({}), {});
+  assert.deepEqual(assistantsRpc.approvalGet.tags(), ['approvals']);
+  assert.deepEqual(assistantsRpc.approvalList.tags(), ['approvals']);
+  assert.equal(assistantsRpc.approvalList.input.safeParse({ limit: 101 }).success, false);
+  assert.equal(assistantsRpc.approvalList.input.safeParse({ status: 'allowed' }).success, false);
+  assert.equal(assistantsRpc.approvalGet.input.safeParse({ approvalId: 'bad' }).success, false);
+  for (const patch of [{ expectedRevision: -1 }, { requestId: 'bad' }, { choice: 'cancel' }, { note: 'a'.repeat(1001) }])
+    assert.equal(assistantsRpc.approvalDecide.input.safeParse({ ...decide, ...patch }).success, false);
+  assert.equal(assistantsRpc.approvalList.output.safeParse({ ok: true,
+    data: { items: [{ ...summary, hash: 'a'.repeat(64) }], nextCursor: null } }).success, false);
+});
+
 test('handoff RPC inputs are strict and client-built values survive JSON round trips', () => {
   const thread = { kind: 'thread', threadId: 'thr_source' };
   const message = { ...thread, kind: 'message', seq: 4, messageId: 'msg_4' };
@@ -628,12 +661,12 @@ test('all builder RPC inputs are strict and use JSON-safe contracts', () => {
   assert.equal(z.toJSONSchema(blueprintSet, { io: 'input' }).type, 'object');
 });
 
-test('all nine native tool schemas compile with Ajv 2020-12 and their patterns with RE2', t => {
+test('all ten native tool schemas compile with Ajv 2020-12 and their patterns with re2-wasm', t => {
   const { tools } = harness(t);
   assert.deepEqual([...tools.keys()].sort(), [
     'bb_assistants_autonomy_launch', 'bb_assistants_autonomy_status', 'bb_assistants_blueprint_set',
     'bb_assistants_catalog_summary', 'bb_assistants_diagnostic_claim', 'bb_assistants_inbox_upsert',
-    'bb_assistants_memory_suggest', 'bb_assistants_propose_thread', 'bb_assistants_work_report',
+    'bb_assistants_memory_suggest', 'bb_assistants_propose_thread', 'bb_assistants_request_approval', 'bb_assistants_work_report',
   ]);
 
   function checkPatterns(schema, path) {
@@ -674,6 +707,13 @@ test('all nine native tool schemas compile with Ajv 2020-12 and their patterns w
   const { pattern } = schemas.get(catalog).properties.target.properties.repo;
   assert.equal(typeof pattern, 'string');
   assert.ok(new RegExp(pattern).test('Get-BB/bb'));
+  const approval = ajv.compile(schemas.get('bb_assistants_request_approval'));
+  const request = { kind: 'pr_merge', title: 'Merge', risk: 'CI', plan: ['Review changes'],
+    target: { repo: 'get-bb/bb', prNumber: 42, headSha: 'abc0123', mergeMethod: 'squash' } };
+  assert.equal(approval(request), true);
+  for (const target of [{ ...request.target, extra: true }, { ...request.target, headSha: '123-456' },
+    { ...request.target, repo: 'https://github.com/get-bb/bb' }, { ...request.target, prNumber: 0 }])
+    assert.equal(approval({ ...request, target }), false);
 });
 
 test('adaptation contracts require complete starts, scope-bound updates and JSON-safe values', () => {

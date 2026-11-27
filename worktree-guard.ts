@@ -105,7 +105,7 @@ export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transa
     if (!saved) return;
     if (saved.state === 'tripped') {
       void pushTrip(saved.threadId, saved.summary).catch(() => bb.log.warn('Не удалось отправить срочный push о worktree.'));
-      bb.rpc.experimental_invalidate([autonomyTag(saved.assistantId), 'decisions']);
+      bb.rpc.experimental_invalidate([autonomyTag(saved.assistantId), 'decisions', 'approvals']);
     }
     if (saved.itemId) bb.rpc.experimental_invalidate(['work:' + saved.itemId, 'inbox']);
   }

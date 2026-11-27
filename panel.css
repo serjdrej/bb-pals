@@ -1,3 +1,37 @@
+.assistants-approval {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  max-height: min(60vh, 36rem);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.assistants-approval header, .assistants-approval label { display: grid; gap: 4px; }
+.assistants-approval header span, .assistants-approval small { color: var(--muted-foreground); }
+.assistants-approval-target, .assistants-approval pre { padding: 8px; background: var(--muted); }
+.assistants-approval pre { max-height: 12rem; overflow: auto; white-space: pre; }
+.assistants-approval p { margin: 2px 0 0; white-space: pre-wrap; }
+.assistants-approval ol, .assistants-approval ul { margin: 4px 0 0; padding-inline-start: 24px; }
+.assistants-approval ol { list-style: decimal; }
+.assistants-approval ul { list-style: disc; }
+.assistants-approval summary { cursor: pointer; }
+.assistants-approval textarea, .assistants-approval button {
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--background);
+  color: inherit;
+  padding: 5px 9px;
+}
+.assistants-approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.assistants-approval-actions button:first-child { background: var(--primary); color: var(--primary-foreground); }
+.assistants-approval button:disabled { opacity: 0.5; }
+
 .assistants-panel {
   --assistants-lens-edge: #35434B;
   --assistants-watch-coral: #a63f37;

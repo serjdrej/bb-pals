@@ -76,7 +76,7 @@ export function getDecision(db: Database, id: string): DecisionView {
 
 const complete = `outcome NOT IN ('pending','deferred')`;
 const prunable = `${complete} AND NOT EXISTS (SELECT 1 FROM assistant_approvals a
-  WHERE a.decision_id=d.id AND a.status='pending') AND NOT EXISTS (
+  WHERE a.decision_id=d.id AND a.status IN ('pending','executing')) AND NOT EXISTS (
     SELECT 1 FROM assistant_work_launches l WHERE l.assistant_id=d.assistant_id AND l.autonomy_level IS NOT NULL
     AND l.decision_id=d.id AND l.state IN ('reserved','submitting'))`;
 const batchSize = 500;

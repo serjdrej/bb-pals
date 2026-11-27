@@ -159,6 +159,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     } },
     experimental_hooks: { on: (name, callback) => dispatchHooks.set(name, callback) },
     background: { schedule: (name, _cron, callback) => schedules.set(name, callback) },
+    ui: { requestInput: t.mock.fn(async () => ({ outcome: 'cancelled', reason: 'user' })) },
     settings: { define: () => ({
       get: async () => ({ threadId: importedId }),
       onChange: callback => { onSettingsChange = callback; },
@@ -198,8 +199,9 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       return tool.execute(tool.parameters.parse(params), ctx);
     },
     reload,
-    async call(method, input = {}) {
-      const result = await handlers[method](contract[method].input.parse(input));
+    async call(method, input = {}, caller = { kind: 'client' }) {
+      const result = await handlers[method](contract[method].input.parse(input),
+        { experimental_caller: caller, experimental_signal: new AbortController().signal });
       return contract[method].output.parse(result);
     },
     configure: context => configure({ origin: { pluginId: context.thread.originPluginId },
@@ -210,7 +212,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
 
 export const flush = () => new Promise(resolve => setImmediate(resolve));
 
-export async function autonomyFixture(t, { level = 'L2', maxParallel = 2 } = {}) {
+export async function autonomyFixture(t, { level = 'L2', maxParallel = 2, approvalGithub } = {}) {
   const root = makeThread('thr_assistant');
   const rows = [root], metadata = new Map([[root.id, { assistantId }]]);
   const host = { id: 'host_test', name: 'Test', status: 'connected', lifecycle: { phase: 'active' } };
@@ -232,7 +234,7 @@ export async function autonomyFixture(t, { level = 'L2', maxParallel = 2 } = {})
   };
   let at = Date.now(), next = 0;
   const rpcReplies = { 'bb--git/workspaceStatus': git(), 'bb--github-pr-status/refresh': { ok: true } };
-  const h = harness(t, { legacy: true, rows, metadata, sdk, rpcReplies, observerOptions: { now: () => at } });
+  const h = harness(t, { legacy: true, rows, metadata, sdk, rpcReplies, observerOptions: { now: () => at, approvalGithub } });
   await h.call('list');
   h.db.prepare("UPDATE assistant_profiles SET autonomy_level=?,push_timezone='UTC'").run(level);
   h.db.prepare('UPDATE assistant_global_state SET max_parallel=?').run(maxParallel);

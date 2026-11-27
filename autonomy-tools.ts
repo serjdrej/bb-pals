@@ -1,19 +1,24 @@
 import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import type { Database } from './assistant-storage.ts';
+import type { approvalService } from './approval-service.ts';
 import type { autonomyGate } from './autonomy-gate.ts';
 import { effectiveLevel, localDayStartMs } from './autonomy-policy.ts';
 import { readAutonomy, readGlobalAutonomy, usedAutonomyToday } from './autonomy-service.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
 import { activeAutonomySlots } from './dispatch-hook.ts';
 import { eventFields } from './inbox-service.ts';
-import { entityId, unsafeChars } from './rpc.ts';
+import { approvalParameters, entityId, unsafeChars } from './rpc.ts';
 import type { ThreadRole, ThreadRoleInput } from './thread-roles.ts';
 import { autonomyToolNames, type workRoles } from './work-roles.ts';
 
-export const diagnosticProtocol = 'Автономная диагностика в режиме только чтения. Сначала вызови bb_assistants_diagnostic_claim ' +
-  'с билетом из первого сообщения. Если назначение не выдано, остановись. Разрешено читать и анализировать проект. ' +
-  'Не меняй файлы, Git и pull requests. После диагностики передай итог через bb_assistants_work_report.';
+const claimProtocol = 'Сначала вызови bb_assistants_diagnostic_claim с билетом из первого сообщения. ' +
+  'Если назначение не выдано, остановись. После диагностики передай итог через bb_assistants_work_report.';
+export const diagnosticProtocol = claimProtocol + ' Автономная диагностика в режиме только чтения. Разрешено читать и анализировать проект. ' +
+  'Не меняй файлы, Git и pull requests.';
+export const approvalProtocol = claimProtocol + ' Для любого изменения или внешнего действия сначала вызови ' +
+  'bb_assistants_request_approval с точным планом и дождись решения. Выполняй только одобренный объём (scope). ' +
+  'pr_ready и pr_merge выполняет сам плагин. После статуса uncertain запроси проверку результата у пользователя.';
 
 const launchParameters = z.strictObject({
   key: eventFields.key.normalize('NFC').refine(value => !unsafeChars.test(value)),
@@ -25,7 +30,7 @@ const launchParameters = z.strictObject({
 });
 type RoleOf = (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['pluginMetadata'], pluginOrigin: boolean) => ThreadRole;
 
-export function registerAutonomyTools(bb: BbPluginApi, db: Database, gate: ReturnType<typeof autonomyGate>,
+export function registerAutonomyTools(bb: BbPluginApi, db: Database, gate: ReturnType<typeof autonomyGate>, approvals: ReturnType<typeof approvalService>,
   roles: ReturnType<typeof workRoles>, roleOf: RoleOf, now = Date.now) {
   async function execute(ctx: PluginAgentToolContext, body: (scope: Awaited<ReturnType<typeof scopeOf>>) => unknown) {
     try { return JSON.stringify(await body(await scopeOf(ctx))); }
@@ -72,5 +77,10 @@ export function registerAutonomyTools(bb: BbPluginApi, db: Database, gate: Retur
         paused: global.paused, tripped: state.trippedAt !== null, dailyBudget: state.dailyBudget,
         usedToday: usedAutonomyToday(db, grant.assistantId, localDayStartMs(at, timezone), at),
         activeSlots: activeAutonomySlots(db), maxParallel: global.maxParallel };
+    }) });
+  bb.agents.registerTool({ name: autonomyToolNames.approval, description: 'Запросить одобрение пользователя на конкретное действие L3.',
+    parameters: approvalParameters, execute: (params, ctx) => execute(ctx, ({ role, grant }) => {
+      if (role.role !== 'work' || grant.role !== 'work') throw new WatchFault('FORBIDDEN');
+      return approvals.requestApproval(ctx, params);
     }) });
 }

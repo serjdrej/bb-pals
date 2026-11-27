@@ -4,6 +4,7 @@ import {
   type PluginNavPanelProps,
 } from '@get-bb/plugin-sdk/app';
 import { AssistantAvatar } from './components/AssistantAvatar.tsx';
+import { ActionApprovalRenderer } from './components/ActionApprovalCard.tsx';
 import { AssistantBuilder } from './components/AssistantBuilder.tsx';
 import { AssistantSidebar } from './components/AssistantSidebar.tsx';
 import { AssistantsThreadTab, useAssistantsTabVisible } from './components/AssistantsThreadTab.tsx';
@@ -18,7 +19,7 @@ import { TemplateScreen, TemplatesGallery } from './components/TemplatesGallery.
 import { prepareTemplateInterview } from './panel-session.ts';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
 import { assistantsThreadTabRef } from './handoff-target.ts';
-import { assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
+import { approvalRendererId, assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
 import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, handoffMenuPanel, handoffMessageSource, inboxBadge, inboxPath, profileStatus, resolveProfile,
   sidebarViewport, templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from './use-assistant-attention.ts';
@@ -538,6 +539,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 }
 
 export default definePluginApp(app => {
+  app.slots.pendingInteraction({ id: approvalRendererId, component: ActionApprovalRenderer });
   app.slots.navPanel({ id: 'assistants', path: 'assistants', title: 'Помощники', icon: 'Bot', component: Assistants,
     experimental_useBadge: useAssistantsBadge });
   app.slots.experimental_tab({ ...assistantsThreadTabRef, title: 'Помощники', icon: 'Bot', layout: 'flush',

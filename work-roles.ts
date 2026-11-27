@@ -6,6 +6,7 @@ export const workToolNames = ['bb_assistants_work_report'] as const;
 export const architectToolNames = ['bb_assistants_catalog_summary', 'bb_assistants_blueprint_set'] as const;
 export const autonomyToolNames = {
   launch: 'bb_assistants_autonomy_launch', claim: 'bb_assistants_diagnostic_claim', status: 'bb_assistants_autonomy_status',
+  approval: 'bb_assistants_request_approval',
 } as const;
 export const toolNames = rootToolNames;
 

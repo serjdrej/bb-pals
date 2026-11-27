@@ -33,6 +33,10 @@ function localTime(at: number, timezone: string | null) {
   return { day: [p.year, p.month, p.day].join('-'), minute: Number(p.hour) * 60 + Number(p.minute) };
 }
 const statusCode = (error: unknown) => (error as { status?: number } | null)?.status;
+const inQuietHours = (p: Profile, minute: number) => {
+  const start = p.push_quiet_start, end = p.push_quiet_end;
+  return start !== null && end !== null && (start < end ? minute >= start && minute < end : minute >= start || minute < end);
+};
 
 export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
   const queues = new Map<string, Promise<void>>();
@@ -47,8 +51,21 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
     return p;
   }
   const invalidate = (id: string) => bb.rpc.experimental_invalidate(['push', id]);
-  const sent = (id: string, day: string) => (db.prepare(`SELECT count(*) AS n FROM assistant_push_deliveries
-    WHERE assistant_id=? AND local_day=? AND state='sent'`).get(id, day) as { n: number }).n;
+  const sent = (id: string, day: string, includeUnconfirmed = false) => (db.prepare(`SELECT
+    (SELECT count(*) FROM assistant_push_deliveries WHERE assistant_id=? AND local_day=? AND
+      (state='sent' OR (? AND state='sending'))) +
+    (SELECT count(*) FROM assistant_decisions WHERE assistant_id=? AND action='approval'
+      AND json_extract(metadata_json,'$.push.day')=? AND (json_extract(metadata_json,'$.push.state')='sent' OR
+      (? AND json_extract(metadata_json,'$.push.state') IN ('sending','uncertain')))) AS n`)
+    .get(id, day, Number(includeUnconfirmed), id, day, Number(includeUnconfirmed)) as { n: number }).n;
+  async function enqueue(owner: string, deliver: () => Promise<void>) {
+    const task = (queues.get(owner) ?? Promise.resolve()).then(async () => {
+      if (!disposed) await deliver();
+    }).catch(() => bb.log.debug('Не удалось обработать push.'));
+    queues.set(owner, task);
+    await task;
+    if (queues.get(owner) === task) queues.delete(owner);
+  }
   async function getSettings() {
     const r = await bb.sdk.plugins.getSettings({ pluginId, signal: AbortSignal.timeout(5000) });
     if (!r.ok) throw Error('settings unavailable');
@@ -82,12 +99,11 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
     let state: Delivery['state'] = 'suppressed', detail: string | null = null, reached: z.infer<typeof channels> = [];
     let dispatching = false;
     try {
-      const start = p.push_quiet_start, end = p.push_quiet_end;
       if (p.root_thread_id && (await bb.sdk.threads.get({ threadId: p.root_thread_id, signal: AbortSignal.timeout(5000) })).archivedAt != null)
         detail = 'archived';
-      else if (start !== null && end !== null && (start < end ? minute >= start && minute < end : minute >= start || minute < end))
-        detail = 'quiet_hours';
-      else if (sent(p.id, day) >= p.push_daily_limit) detail = 'daily_limit';
+      else if (inQuietHours(p, minute)) detail = 'quiet_hours';
+      // Inbox delivery has already reserved its own sending row.
+      else if (sent(p.id, day, true) > p.push_daily_limit) detail = 'daily_limit';
       else if (reason === 'failed' && await platformNotified(item.workThreadId!)) detail = 'platform_notified';
       else {
         if (disposed) return;
@@ -115,17 +131,39 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
     await Promise.all(items.map(async item => {
       try {
         const owner = readInboxItem(db, item.itemId).assistantId;
-        const task = (queues.get(owner) ?? Promise.resolve()).then(async () => {
-          if (disposed) return;
+        await enqueue(owner, async () => {
           await deliver(item);
           onEvaluated?.(item);
-        })
-          .catch(() => bb.log.debug('Не удалось обработать push ' + item.itemId));
-        queues.set(owner, task);
-        await task;
-        if (queues.get(owner) === task) queues.delete(owner);
+        });
       } catch { bb.log.debug('Карточка push недоступна'); }
     }));
+  }
+  async function approval(approvalId: string) {
+    const byId = db.prepare('SELECT assistant_id,decision_id,thread_id,title,status,expires_at FROM assistant_approvals WHERE id=?');
+    type Approval = { assistant_id: string; decision_id: string; thread_id: string; title: string; status: string; expires_at: number };
+    const owner = (byId.get(approvalId) as Approval | undefined)?.assistant_id;
+    if (!owner) return;
+    await enqueue(owner, async () => {
+      const item = byId.get(approvalId) as Approval | undefined;
+      if (!item || item.status !== 'pending' || item.expires_at <= now()) return;
+      const p = profile(owner), { day, minute } = localTime(now(), p.push_timezone);
+      if (p.push_mode === 'off' || inQuietHours(p, minute) || sent(owner, day, true) >= p.push_daily_limit) return;
+      // Keep the quota reservation in the approval's decision, including across a lost push response.
+      const claimed = db.prepare(`UPDATE assistant_decisions SET metadata_json=json_set(metadata_json,'$.push',json(?))
+        WHERE id=? AND json_type(metadata_json,'$.push') IS NULL`).run(JSON.stringify({ day, state: 'sending' }), item.decision_id);
+      if (!claimed.changes) return;
+      let state: 'sent' | 'not_delivered' | 'uncertain';
+      try {
+        state = (await send(p.name + ': Нужно одобрение', item.title, item.thread_id)).channels.length ? 'sent' : 'not_delivered';
+      } catch (error) {
+        const status = statusCode(error);
+        state = status !== undefined && status < 500 ? 'not_delivered' : 'uncertain';
+      }
+      if (disposed) return;
+      db.prepare("UPDATE assistant_decisions SET metadata_json=json_set(metadata_json,'$.push.state',?) WHERE id=?")
+        .run(state, item.decision_id);
+      invalidate(owner);
+    });
   }
   function recoverInterruptedSending(at: number, startup = false) {
     const owners = db.prepare(`UPDATE assistant_push_deliveries SET state='failed', detail='interrupted', updated_at=?
@@ -158,7 +196,7 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
       : { start: p.push_quiet_start, end: p.push_quiet_end! }, dailyLimit: p.push_daily_limit, revision: p.push_revision };
   }
   const testing = new Set<string>();
-  return { evaluate, recoverInterruptedSending, drainWatchQueue,
+  return { evaluate, approval, recoverInterruptedSending, drainWatchQueue,
     tripwire: (threadId: string, reason: string) => send('Сработала «растяжка» помощника', reason, threadId),
     dispose: () => { disposed = true; },
     pushSettingsGet({ assistantId }: RpcInput<'pushSettingsGet'>) {
