@@ -63,7 +63,8 @@ export function TodayTeam({ profiles, statusOf, onOpen, data, pulse }: TeamProps
       <thead><tr>{['Имя и состояние', 'Уровень', 'Следующий запуск', 'Чат'].map(h => <th key={h}>{h}</th>)}</tr></thead>
       <tbody>{active.map(p => {
         const next = data.upcomingRoutines.find(row => row.assistantId === p.id);
-        return <tr key={p.id}><td><div className="today-person">{avatar(p, 42)}<div><strong>{p.name}</strong>
+        return <tr key={p.id}><td><div className="today-person">{avatar(p, 42)}<div>
+          <PanelLink subPath={p.id} onNavigate={() => onOpen(p.id)} className="today-person-link"><strong>{p.name}</strong></PanelLink>
           {status(p)}</div></div></td><td>{level(p)}</td>
           <td>{next ? <PanelLink subPath={p.id + '/routines'} onNavigate={() => onOpen(p.id + '/routines')}>
             {routineTime(next, data.asOf)}<small>{next.name}</small></PanelLink> : '—'}</td>

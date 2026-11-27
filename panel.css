@@ -1290,7 +1290,8 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-title time, .today-body footer, .today-hours, .today-nav small, .today-level, .today-now, .today-run time, .today-decision-copy > small {
   font: 12px/1.4 var(--today-mono); color: var(--muted-foreground);
 }
-.today-title time { display: block; text-transform: capitalize; }
+.today-title time { display: block; }
+.today-title time::first-letter { text-transform: uppercase; }
 .today-title h1 { margin-top: 5px; font-size: clamp(36px, 4.1cqw, 56px); line-height: 1.06; font-weight: 600; letter-spacing: -.05em; }
 .today-shell h2 { font-size: clamp(18px, 1.65cqw, 24px); font-weight: 600; letter-spacing: -.035em; }
 .today-shell h3 { font-size: clamp(15px, 1.5cqw, 21px); font-weight: 600; letter-spacing: -.025em; }
@@ -1339,7 +1340,12 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-priority button:disabled { opacity: .55; }
 .today-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 18px; }
 .today-section-head { margin-bottom: 14px; }
-.today-cards article { overflow: hidden; background: var(--card); border: var(--today-line); border-radius: 9px; }
+.today-cards article { position: relative; cursor: pointer; overflow: hidden; background: var(--card); border: var(--today-line); border-radius: 9px; transition: border-color 140ms ease; }
+.today-cards article:hover { border-color: color-mix(in srgb, var(--pal-color) 55%, var(--border)); }
+.today-cards article:hover h3 { color: color-mix(in srgb, var(--pal-color) 40%, var(--foreground)); }
+.today-cards article:hover .today-chat { background: var(--accent); text-decoration: none; }
+.today-cards .today-chat::after, .today-person-link::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+.today-cards .today-shortcuts, .today-cards .today-status button, .today-person .today-status button { position: relative; z-index: 2; }
 .today-portrait { position: relative; isolation: isolate; display: flex; align-items: center; padding: 16px 24px; min-height: 110px; background: linear-gradient(120deg, color-mix(in srgb, var(--pal-color) 21%, var(--card)), color-mix(in srgb, var(--pal-color) 11%, var(--background))); }
 .today-waves { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; fill: none; stroke: var(--pal-color); stroke-width: .85; opacity: .57; }
 .today-level { display: inline-flex; align-items: center; padding: 1px 6px; border: var(--today-line); border-radius: 4px; }
@@ -1372,7 +1378,7 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-table { width: 100%; border-collapse: collapse; }
 .today-table :is(td,th) { text-align: start; padding: 10px 6px; border-bottom: var(--today-line); }
 .today-table th { border-top: var(--today-line); font: 10px var(--today-mono); text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground); }
-.today-person { display: flex; gap: 9px; align-items: center; }
+.today-person { position: relative; display: flex; gap: 9px; align-items: center; }
 .today-person > svg { flex: none; }
 .today-table small { display: block; }
 .today-table .today-shortcuts { display: inline-flex; }
@@ -1441,8 +1447,8 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
   .today-numbers > div + div { padding-left: 6px; }
   .today-table { table-layout: fixed; font-size: 12px; }
   .today-table :is(td,th) { padding: 7px 2px; }
-  .today-table th:first-child { width: 46%; }
-  .today-table th:nth-child(2) { width: 14%; }
+  .today-table th:first-child { width: 42%; }
+  .today-table th:nth-child(2) { width: 18%; white-space: nowrap; }
   .today-table th:last-child { width: 12%; }
   .today-table .today-shortcuts { display: flex; flex-wrap: wrap; }
   .today-icon { padding: 2px; }

@@ -10,7 +10,7 @@ test('package and both lockfile entries use the Pals name and version', () => {
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   for (const manifest of [pkg, lock, lock.packages['']]) {
     assert.equal(manifest.name, 'bb-plugin-bb-pals');
-    assert.equal(manifest.version, '0.6.3');
+    assert.equal(manifest.version, '0.6.4');
   }
   assert.equal(pkg.bb.name, 'Pals');
   assert.equal(Object.hasOwn(pkg.scripts, 'prebuild'), false);
@@ -31,7 +31,7 @@ test('npm packs the Pals bundles, evaluator and architect skill', t => {
     writeFileSync(join(cwd, file), '');
   }
   const [pack] = JSON.parse(execSync('npm pack --dry-run --ignore-scripts --json', { cwd, encoding: 'utf8' }));
-  assert.equal(pack.filename, 'bb-plugin-bb-pals-0.6.3.tgz');
+  assert.equal(pack.filename, 'bb-plugin-bb-pals-0.6.4.tgz');
   const files = new Set(pack.files.map(file => file.path));
   for (const file of required) assert.ok(files.has(file), file);
   for (const file of excluded) assert.ok(!files.has(file), file);
