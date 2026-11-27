@@ -292,6 +292,7 @@ test('v4 reads expose the same tags invalidated by writers', () => {
 });
 const resultItem = { ...item, source: 'work', kind: 'work_result', workThreadId: id, workOutcome: 'done' };
 const workResult = {
+  guardState: null, guardSummary: null,
   item: resultItem, launch: { requestId: uuid, threadId: id, observeState: 'reported', lastSignal: 'report',
     signalAt: 1, settledAt: null, reportCount: 1, failureText: null },
   report: { id: 'report', seq: 1, status: 'done', summary: 'Ready', artifacts: [
@@ -627,10 +628,11 @@ test('all builder RPC inputs are strict and use JSON-safe contracts', () => {
   assert.equal(z.toJSONSchema(blueprintSet, { io: 'input' }).type, 'object');
 });
 
-test('native tool JSON Schema patterns avoid unsupported RE2 syntax and accept mixed-case GitHub repos', t => {
+test('all nine native tool schemas compile with Ajv 2020-12 and their patterns with RE2', t => {
   const { tools } = harness(t);
   assert.deepEqual([...tools.keys()].sort(), [
-    'bb_assistants_blueprint_set', 'bb_assistants_catalog_summary', 'bb_assistants_inbox_upsert',
+    'bb_assistants_autonomy_launch', 'bb_assistants_autonomy_status', 'bb_assistants_blueprint_set',
+    'bb_assistants_catalog_summary', 'bb_assistants_diagnostic_claim', 'bb_assistants_inbox_upsert',
     'bb_assistants_memory_suggest', 'bb_assistants_propose_thread', 'bb_assistants_work_report',
   ]);
 

@@ -11,6 +11,7 @@ type Launch = {
   result_item_id: string | null;
   request_id: string; assistant_id: string; inbox_item_id: string | null; kind: 'work-thread' | 'launched-thread';
   project_id: string; request_hash: string; state: 'reserved' | 'submitting' | 'linked' | 'failed'; thread_id: string | null;
+  decision_id: string | null;
 };
 export function spawnInputRejected(error: unknown) {
   const rejection = error as { status?: number; code?: string } | null;
@@ -24,7 +25,8 @@ export function payloadHash(input: object) {
 }
 
 export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Transaction,
-  profile: (id: string) => StoredProfile, checkAvailable: (id: string) => Promise<void>, onLinked: (id: string) => void) {
+  profile: (id: string) => StoredProfile, checkAvailable: (id: string) => Promise<void>, onLinked: (id: string) => void,
+  onAutonomousLinked = onLinked) {
   const running = new Set<string>();
   const byRequest = (id: string) => db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=?').get(id) as Launch | undefined;
   const byItem = (id: string) => db.prepare(`SELECT * FROM assistant_work_launches WHERE inbox_item_id=?
@@ -48,6 +50,8 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
     if (!launch) throw new WatchFault('NOT_FOUND');
     if (launch.thread_id === threadId) return;
     if (launch.state !== 'submitting') throw new WatchFault('CONFLICT');
+    if (launch.decision_id && !db.prepare("SELECT 1 FROM assistant_decisions WHERE id=? AND outcome='allowed' AND thread_id=?")
+      .get(launch.decision_id, threadId)) throw new WatchFault('FORBIDDEN');
     const now = Date.now();
     db.prepare(`UPDATE assistant_work_launches SET state='linked', observe_state='linked', thread_id=?, updated_at=? WHERE request_id=?`)
       .run(threadId, now, launch.request_id);
@@ -61,10 +65,24 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
   }
   function link(launch: Launch, threadId: string) {
     transaction(() => linkInTransaction(launch.request_id, threadId));
-    onLinked(threadId);
+    (launch.decision_id ? onAutonomousLinked : onLinked)(threadId);
     bb.rpc.experimental_invalidate(inboxTags);
   }
   async function reconcile(launch: Launch) {
+    if (launch.decision_id) {
+      const admission = db.prepare("SELECT thread_id FROM assistant_decisions WHERE id=? AND outcome='allowed'")
+        .get(launch.decision_id) as { thread_id: string | null } | undefined;
+      if (!admission?.thread_id) return;
+      const thread = await bb.sdk.threads.get({ threadId: admission.thread_id });
+      const { threads } = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: [thread.id] });
+      const meta = threads.find(row => row.threadId === thread.id)?.metadata;
+      if (thread.id !== admission.thread_id || thread.originPluginId !== bb.pluginId || thread.projectId !== launch.project_id ||
+        thread.parentThreadId || thread.sourceThreadId || thread.lifecycleOwnerThreadId || thread.deletedAt != null ||
+        meta?.kind !== launch.kind || meta.requestId !== launch.request_id || meta.sourceAssistantId !== launch.assistant_id ||
+        meta.decisionId !== launch.decision_id || meta.inboxItemId !== (launch.inbox_item_id ?? undefined)) return;
+      link(launch, thread.id);
+      return thread.id;
+    }
     const matches = new Set<string>();
     for (const archived of [false, true]) {
       for (let offset = 0; ; offset += 200) {
@@ -137,6 +155,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         if (previous?.state === 'submitting')
           throw new WatchFault(running.has(previous.request_id) ? 'BUSY' : 'LAUNCH_UNCERTAIN');
         if (item && item.revision !== input.expectedItemRevision) throw new WatchFault('CONFLICT');
+        if (previous?.state === 'reserved' && previous.decision_id) throw new WatchFault('BUSY');
         if (previous?.state === 'reserved' && previous.request_id !== input.requestId) {
           // Nothing has left SQLite. A fresh composer can replace a stranded reservation.
           db.prepare("UPDATE assistant_work_launches SET state='failed', updated_at=? WHERE request_id=?")

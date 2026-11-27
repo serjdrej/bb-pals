@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
 import { harness, makeThread } from './server-fixture.mjs';
 import { upsertInboxItem, writeInboxItem } from '../inbox-service.ts';
+import { autonomyToolNames } from '../work-roles.ts';
 
 const owner = { assistantId };
 const second = 'asst_00000000-0000-4000-8000-000000000002';
@@ -55,8 +56,8 @@ async function setup(t) {
 test('native registration, trusted owner and cancellation across the SDK boundary', async t => {
   const h = await setup(t);
   assert.deepEqual([...h.tools.keys()], [...names, 'bb_assistants_work_report',
-    'bb_assistants_catalog_summary', 'bb_assistants_blueprint_set']);
-  assert.deepEqual(h.configure({ thread: h.root, pluginMetadata: owner }).tools, names);
+    ...Object.values(autonomyToolNames), 'bb_assistants_catalog_summary', 'bb_assistants_blueprint_set']);
+  assert.deepEqual(h.configure({ thread: h.root, pluginMetadata: owner }).tools, [...names, autonomyToolNames.status]);
   const params = [event, proposal, note];
   for (const [i, name] of names.entries()) {
     for (const field of ['threadId', 'assistantId', 'source', 'permissionMode']) {

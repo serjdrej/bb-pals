@@ -1,7 +1,8 @@
 import type { Database } from './assistant-storage.ts';
+import type { AutonomyLevel } from './autonomy-policy.ts';
 import { WatchFault } from './automations-adapter.ts';
 import { readInboxItem, writeInboxItem } from './inbox-service.ts';
-import { prView, type InboxItem, type RpcInput } from './rpc.ts';
+import { prView, type GuardState, type InboxItem, type RpcInput } from './rpc.ts';
 
 export type Outcome = NonNullable<InboxItem['workOutcome']>;
 export type ObserveState = 'linked' | 'working' | 'waiting' | 'reported' | 'settled_idle' | 'failed' | 'gone';
@@ -10,6 +11,8 @@ export interface WorkLaunch {
   project_id: string; observe_revision: number; observe_state: ObserveState; idle_due_at: number | null;
   last_signal: string | null; signal_at: number | null; settled_at: number | null; report_count: number;
   failure_text: string | null; environment_id: string | null; pr_json: string | null; pr_checked_at: number | null;
+  created_at: number; autonomy_level: AutonomyLevel | null; claim_claimed_at: number | null; baseline_head_sha: string | null;
+  guard_state: GuardState | null; guard_json: string | null;
 }
 export interface Candidate { key: string; title: string; body: string }
 interface Report {
@@ -62,5 +65,7 @@ export function workResultGet(db: Database, { itemId }: RpcInput<'workResultGet'
   return { item, launch: { requestId: row.request_id, threadId: row.thread_id, observeState: row.observe_state,
     lastSignal: row.last_signal, signalAt: row.signal_at, settledAt: row.settled_at, reportCount: row.report_count,
     failureText: row.failure_text }, report, lastOutput: item.workOutcome === 'settled' ? item.evidence : null,
+    guardState: row.guard_state ?? (row.autonomy_level ? 'unknown' as const : null),
+    guardSummary: row.guard_json ? (JSON.parse(row.guard_json) as { summary: string }).summary : null,
     pr, prCheckedAt: row.pr_checked_at };
 }

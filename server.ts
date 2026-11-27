@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { immediateTransaction, type StoredProfile } from './assistant-storage.ts';
 import { registerAssistantTools } from './assistant-tools.ts';
-import { architectToolNames, workRoles, rootToolNames, workToolNames } from './work-roles.ts';
+import { architectToolNames, autonomyToolNames, workRoles, rootToolNames, workToolNames } from './work-roles.ts';
 import { architectService } from './architect-service.ts';
 import { architectProtocol, registerArchitectTools } from './architect-tools.ts';
 import { workObserver, type ObserverOptions } from './work-observer.ts';
@@ -25,7 +25,12 @@ import { attentionService } from './attention-service.ts';
 import { handoffDeliveryError, handoffService } from './handoff-service.ts';
 import { modelAdvisor, modelPlacements } from './model-advisor.ts';
 import { templateService } from './template-service.ts';
-import { autonomyService, readGlobalAutonomy } from './autonomy-service.ts';
+import { autonomyService, readAutonomy, readGlobalAutonomy } from './autonomy-service.ts';
+import { autonomyGate } from './autonomy-gate.ts';
+import { effectiveLevel } from './autonomy-policy.ts';
+import { diagnosticProtocol, registerAutonomyTools } from './autonomy-tools.ts';
+import { dispatchHook } from './dispatch-hook.ts';
+import { worktreeGuard } from './worktree-guard.ts';
 import { getDecision, listDecisions, pruneDecisions } from './decision-log.ts';
 
 async function result<T>(action: () => Promise<T> | T): Promise<Result<T>> {
@@ -95,7 +100,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   settings.onChange(refresh);
 
   const transaction = immediateTransaction(db);
-  const autonomy = autonomyService(bb, db, transaction, invalidate, options.now);
+  bb.experimental_hooks.on('message.dispatch', dispatchHook(bb, db, transaction, options.now));
+  const autonomy = autonomyService(bb, db, transaction, invalidate, options.now, () => gate.policyChanged());
   function pruneDecisionLog() {
     try {
       if (pruneDecisions(db, (options.now ?? Date.now)())) invalidate(['decisions']);
@@ -431,7 +437,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       void routines.resumeWaiting(id).catch(() => bb.log.warn('Не удалось восстановить ожидающие ритуалы.'));
   }
   const prRefresh = prEnrichment(bb, db);
-  const observer = workObserver(bb, db, transaction, prRefresh, push, options);
+  const guard = worktreeGuard(bb, db, transaction, push.tripwire, options.now);
+  const observer = workObserver(bb, db, transaction, prRefresh, push, options, { check: guard, slotReleased: () => gate.wake() });
   const startupScan = scan();
   void startupScan.then(observer.reconcile).catch(error => bb.log.warn(`Сверка при старте отложена: ${String(error)}`));
   void startupScan.then(async ({ threads }) => {
@@ -519,9 +526,15 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     if (thread?.archivedAt != null) throw new WatchFault('FORBIDDEN', 'Помощник в архиве.');
     return row;
   }
-  const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observer.observe);
+  function observeAutonomousLink(id: string) {
+    observer.observe(id);
+    void observer.reconcileThread(id);
+  }
+  const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observer.observe,
+    observeAutonomousLink);
   const roles = workRoles(db, bb.pluginId, message => bb.log.warn(message));
   const models = modelAdvisor(bb.sdk);
+  const gate = autonomyGate(bb, db, transaction, models, work, roles, observeAutonomousLink, options.now);
   const saveBlueprintProfile = (id: string, { name, instructions, preferences, avatar }: Parameters<
     Parameters<typeof architectService>[4]['saveProfile']>[1]) =>
     writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar));
@@ -622,7 +635,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     start: (id, request) => launchRoot(id, request, true),
   });
   registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate);
-  registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, observer.observe, prRefresh, push.evaluate);
+  registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, observer.observe, prRefresh, push.evaluate, guard);
+  registerAutonomyTools(bb, db, gate, roles, roleOf, options.now);
   registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, async (id, binding, targeted) => {
     const row = profile(id);
     if (row.watch_project_id !== binding.projectId || row.watch_automation_id !== binding.automationId) return;
@@ -650,6 +664,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       }
       if (grant.role === 'work') {
         if (origin?.kind === 'fork' || (origin?.pluginId != null && origin.pluginId !== bb.pluginId)) return { tools: [], skills: [] };
+        const autonomous = db.prepare('SELECT autonomy_level FROM assistant_work_launches WHERE request_id=? AND autonomy_level IS NOT NULL')
+          .get(grant.requestId);
+        if (autonomous) return { tools: [...workToolNames, autonomyToolNames.claim, autonomyToolNames.status], skills: [],
+          instructions: diagnosticProtocol + '\n\n' + workProtocol(profile(grant.assistantId).name) };
         return { tools: [...workToolNames], skills: [], instructions: workProtocol(profile(grant.assistantId).name) };
       }
       if (role.role === 'pending') {
@@ -658,7 +676,12 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         refresh();
         resumeAfterBinding(role.assistantId);
       }
-      return { tools: [...rootToolNames], skills: [], instructions: memory.instructions(grant.assistantId) };
+      const { state } = readAutonomy(db, grant.assistantId);
+      const level = effectiveLevel(state.level, state.trippedAt);
+      const tools: string[] = rootToolNames.filter(name => level !== 'L0' || name !== rootToolNames[1]);
+      tools.push(autonomyToolNames.status);
+      if (level >= 'L2' && !readGlobalAutonomy(db).paused) tools.push(autonomyToolNames.launch);
+      return { tools, skills: [], instructions: memory.instructions(grant.assistantId) };
     } catch (error) {
       bb.log.warn(`Не удалось определить профиль треда ${thread.id}: ${String(error)}`);
       return { tools: [], skills: [] };

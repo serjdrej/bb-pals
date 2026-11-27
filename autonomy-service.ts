@@ -11,7 +11,7 @@ type GlobalState = RpcData<'globalSettingsGet'>;
 type Availability = RpcData<'autonomyGet'>['availability'];
 type Placement = Pick<StoredProfile, 'root_thread_id' | 'preferences_json'>;
 
-function samePlacement(a: Placement, b: Placement) {
+export function samePlacement(a: Placement, b: Placement) {
   return a.root_thread_id === b.root_thread_id && a.preferences_json === b.preferences_json;
 }
 
@@ -51,40 +51,41 @@ export function readAutonomy(db: Database, assistantId: string) {
 
 export function usedAutonomyToday(db: Database, assistantId: string, start: number, now: number): number {
   return (db.prepare(`SELECT count(*) AS count FROM assistant_decisions WHERE assistant_id=? AND action='launch'
-    AND outcome IN ('pending','allowed') AND created_at BETWEEN ? AND ?`).get(assistantId, start, now) as { count: number }).count;
+    AND outcome IN ('pending','allowed') AND updated_at BETWEEN ? AND ?`).get(assistantId, start, now) as { count: number }).count;
 }
 
-export function autonomyService(bb: BbPluginApi, db: Database, transaction: Transaction, invalidate: Invalidate, now = Date.now) {
-  async function availability(row: Placement): Promise<Availability> {
-    const selected = preferences.parse(JSON.parse(row.preferences_json));
-    let projectId = selected.projectId;
-    let hostId: string | null = null;
-    const signal = AbortSignal.timeout(5000);
-    try {
-      if (row.root_thread_id) {
-        const thread = await bb.sdk.threads.get({ threadId: row.root_thread_id, signal });
-        projectId = thread.projectId;
-        if (thread.archivedAt != null || thread.deletedAt != null) return { projectId, hostId, status: 'unavailable' };
-      }
-      if (!projectId || projectId === 'proj_personal') return { projectId, hostId, status: 'no_git_workspace' };
-      const project = await bb.sdk.projects.get({ projectId, signal });
-      if (project.kind === 'personal' || !project.sources.length) return { projectId, hostId, status: 'no_git_workspace' };
-      const hosts = new Set((await bb.sdk.hosts.list({ signal })).filter(host => host.status === 'connected'
-        && host.lifecycle.phase === 'active').map(host => host.id));
-      const sources = project.sources.filter(source => hosts.has(source.hostId)
-        && (!selected.hostId || selected.hostId === source.hostId));
-      hostId = (sources.find(source => source.isDefault) ?? sources[0])?.hostId ?? null;
-      if (!hostId) return { projectId, hostId, status: 'no_host' };
-      const { checkout } = await bb.sdk.projects.branches({ projectId, hostId, limit: '1', signal });
-      // A worktree needs a base commit. A remote URL alone does not prove a checkout exists.
-      return { projectId, hostId, status: (checkout.kind === 'branch' || checkout.kind === 'detached') && checkout.headSha
-        ? 'available' : 'no_git_workspace' };
-    } catch (cause) {
-      const status = (cause as { status?: number } | null)?.status;
-      return { projectId, hostId, status: status === 404 && hostId ? 'no_git_workspace' : 'unavailable' };
+export async function autonomyAvailability(bb: BbPluginApi, row: Placement): Promise<Availability> {
+  const selected = preferences.parse(JSON.parse(row.preferences_json));
+  let projectId = selected.projectId;
+  let hostId: string | null = null;
+  const signal = AbortSignal.timeout(5000);
+  try {
+    if (row.root_thread_id) {
+      const thread = await bb.sdk.threads.get({ threadId: row.root_thread_id, signal });
+      projectId = thread.projectId;
+      if (thread.archivedAt != null || thread.deletedAt != null) return { projectId, hostId, status: 'unavailable' };
     }
+    if (!projectId || projectId === 'proj_personal') return { projectId, hostId, status: 'no_git_workspace' };
+    const project = await bb.sdk.projects.get({ projectId, signal });
+    if (project.kind === 'personal' || !project.sources.length) return { projectId, hostId, status: 'no_git_workspace' };
+    const hosts = new Set((await bb.sdk.hosts.list({ signal })).filter(host => host.status === 'connected'
+      && host.lifecycle.phase === 'active').map(host => host.id));
+    const sources = project.sources.filter(source => hosts.has(source.hostId)
+      && (!selected.hostId || selected.hostId === source.hostId));
+    hostId = (sources.find(source => source.isDefault) ?? sources[0])?.hostId ?? null;
+    if (!hostId) return { projectId, hostId, status: 'no_host' };
+    const { checkout } = await bb.sdk.projects.branches({ projectId, hostId, limit: '1', signal });
+    // A worktree needs a base commit. A remote URL alone does not prove a checkout exists.
+    return { projectId, hostId, status: (checkout.kind === 'branch' || checkout.kind === 'detached') && checkout.headSha
+      ? 'available' : 'no_git_workspace' };
+  } catch (cause) {
+    const status = (cause as { status?: number } | null)?.status;
+    return { projectId, hostId, status: status === 404 && hostId ? 'no_git_workspace' : 'unavailable' };
   }
+}
 
+export function autonomyService(bb: BbPluginApi, db: Database, transaction: Transaction, invalidate: Invalidate,
+  now = Date.now, onPolicyChanged = () => {}) {
   function saveOnce<T extends object>(requestId: string, hash: string, action: (at: number) => T) {
     return transaction(() => {
       const receipt = readAutonomyReceipt<T>(db, requestId, hash);
@@ -99,7 +100,7 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
   return {
     async get({ assistantId }: RpcInput<'autonomyGet'>): Promise<RpcData<'autonomyGet'>> {
       const placement = readAutonomy(db, assistantId);
-      const environment = await availability(placement);
+      const environment = await autonomyAvailability(bb, placement);
       const { state, timezone, ...current } = readAutonomy(db, assistantId);
       const at = now();
       const start = localDayStartMs(at, timezone);
@@ -116,7 +117,7 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
       checkRevision(placement.state.autonomyRevision, expectedRevision);
       const promotion = promotes(placement.state, policy.level);
       if (promotion && confirm !== true) throw new WatchFault('INVALID_CONFIG', 'Подтвердите повышение уровня автономности.');
-      const environment = promotion ? await availability(placement) : null;
+      const environment = promotion ? await autonomyAvailability(bb, placement) : null;
       const saved = saveOnce(requestId, hash, at => {
         const current = readAutonomy(db, assistantId);
         const { autonomyRevision, trippedAt, trippedReason, ...previousPolicy } = current.state;
@@ -134,7 +135,10 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
           metadata: { before: previousPolicy, after: policy } }, at);
         return { ...policy, autonomyRevision: autonomyRevision + 1, trippedAt, trippedReason };
       });
-      if (saved.changed && saved.data.autonomyRevision !== expectedRevision) invalidate([autonomyTag(assistantId), 'decisions']);
+      if (saved.changed && saved.data.autonomyRevision !== expectedRevision) {
+        invalidate([autonomyTag(assistantId), 'decisions']);
+        onPolicyChanged();
+      }
       return saved.data;
     },
     resetTrip(input: RpcInput<'autonomyResetTrip'>) {
@@ -150,7 +154,10 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
           metadata: { trippedAt: state.trippedAt, trippedReason: state.trippedReason } }, at);
         return { ...state, autonomyRevision: expectedRevision + 1, trippedAt: null, trippedReason: null };
       });
-      if (saved.changed && saved.data.autonomyRevision !== expectedRevision) invalidate([autonomyTag(assistantId), 'decisions']);
+      if (saved.changed && saved.data.autonomyRevision !== expectedRevision) {
+        invalidate([autonomyTag(assistantId), 'decisions']);
+        onPolicyChanged();
+      }
       return saved.data;
     },
     globalSave(input: RpcInput<'globalSettingsSave'>) {
@@ -168,7 +175,10 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
           } }, at);
         return { ...current, maxParallel, decisionRetentionDays, updatedAt: at, revision: expectedRevision + 1 };
       });
-      if (saved.changed && saved.data.revision !== expectedRevision) invalidate(['autonomy-global', 'decisions']);
+      if (saved.changed && saved.data.revision !== expectedRevision) {
+        invalidate(['autonomy-global', 'decisions']);
+        onPolicyChanged();
+      }
       return saved.data;
     },
   };

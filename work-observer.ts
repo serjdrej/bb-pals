@@ -22,7 +22,8 @@ function clean(value: string, max: number) {
 }
 
 export function workObserver(bb: BbPluginApi, db: Database, transaction: Transaction, refresh: (id: string) => Promise<void>,
-  push: Pick<ReturnType<typeof pushService>, 'evaluate' | 'recoverInterruptedSending'>, options: ObserverOptions = {}) {
+  push: Pick<ReturnType<typeof pushService>, 'evaluate' | 'recoverInterruptedSending'>, options: ObserverOptions = {},
+  autonomy?: { check: (requestId: string, environmentId: string | null) => Promise<void>; slotReleased: () => void }) {
   const timing = { ...observerTiming, ...options }, now = options.now ?? Date.now;
   const rows = db.prepare("SELECT thread_id FROM assistant_work_launches WHERE state='linked' AND observe_state<>'gone'").all() as {thread_id: string}[];
   const observed = new Set(rows.map(row => row.thread_id));
@@ -73,6 +74,8 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
     const row = lookup.get(id) as WorkLaunch | undefined;
     if (!row || (deadline && (timers.get(id)?.deadline !== deadline || row.observe_revision !== deadline.rev || row.idle_due_at !== deadline.due))) return;
     const s = signal === 'thread.deleted' ? 'gone' : await snapshot(id);
+    if (row.autonomy_level && !disposed && !deadline && signal !== 'thread.active' && signal !== 'interaction.pending')
+      await autonomy?.check(row.request_id, typeof s === 'object' ? s.environmentId : row.environment_id);
     if (disposed || s === 'unavailable') return;
     const at = now();
     function transition(state: ObserveState, due: number | null, phase?: Phase,
@@ -97,6 +100,8 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
       if (phase !== 'busy') backoff.delete(id);
       if (phase !== 'failure') failures.delete(id);
       if (state === 'gone') observed.delete(id);
+      if (row.autonomy_level && (state === 'gone' || state === 'failed' || state === 'settled_idle' || (state === 'reported' && due === null)))
+        autonomy?.slotReleased();
       const itemId = saved.item?.id ?? row.result_item_id;
       if (itemId) bb.rpc.experimental_invalidate(saved.item ? [...inboxTags, 'work:' + itemId] : ['work:' + itemId]);
       if (saved.item) {
@@ -162,7 +167,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
       const pending = timers.get(id)?.deadline;
       if (pending?.phase === 'busy' && pending.rev === row.observe_revision) return;
       schedule('idle', row.observe_state === 'linked' ? 'linked' : 'working',
-        signal === 'reconcile' ? timing.START_IDLE_MS : timing.IDLE_DEBOUNCE_MS);
+        row.autonomy_level && calm(s) ? 0 : signal === 'reconcile' ? timing.START_IDLE_MS : timing.IDLE_DEBOUNCE_MS);
       return;
     }
     if (!calm(s)) {
@@ -214,5 +219,6 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
     for (const id of timers.keys()) clear(id);
     observed.clear(); backoff.clear(); failures.clear(); queues.clear();
   });
-  return { observe: (id: string) => { if (!disposed) observed.add(id); }, reconcile };
+  return { observe: (id: string) => { if (!disposed) observed.add(id); }, reconcile,
+    reconcileThread: (id: string) => enqueue(id, () => processSignal(id, 'reconcile')) };
 }

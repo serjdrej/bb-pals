@@ -92,6 +92,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   let configure;
   let onSettingsChange;
   const tools = new Map();
+  const dispatchHooks = new Map();
+  const schedules = new Map();
   let spawned = 0;
   const threads = {
     output: t.mock.fn(async () => ({ output: 'Последний ответ' })),
@@ -137,7 +139,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     callRpc: t.mock.fn(async args => {
       const { pluginId, method, input, outputSchema } = args;
       const reply = rpcReplies[pluginId + '/' + method];
-      if (reply) return outputSchema.parse(await reply(args));
+      if (reply) return outputSchema.parse(typeof reply === 'function' ? await reply(args) : reply);
       if (pluginId === 'push-notifications') {
         if (method === 'notifications.send') return outputSchema.parse({ ok: true, channels: ['web'] });
         if (method === 'pushSubscriptions.list') return outputSchema.parse({ subscriptions: [] });
@@ -155,6 +157,8 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       const previous = events.get(name);
       events.set(name, previous ? event => Promise.all([previous(event), callback(event)]) : callback);
     } },
+    experimental_hooks: { on: (name, callback) => dispatchHooks.set(name, callback) },
+    background: { schedule: (name, _cron, callback) => schedules.set(name, callback) },
     settings: { define: () => ({
       get: async () => ({ threadId: importedId }),
       onChange: callback => { onSettingsChange = callback; },
@@ -184,7 +188,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   };
   reload();
   return {
-    bb, db, threads, plugins, dispose, events,
+    bb, db, threads, plugins, dispose, events, dispatchHooks, schedules,
     async emit(name, event) { await new Promise(resolve => setImmediate(resolve)); await events.get(name)?.(event); },
     invalidate, warn, kv, tools,
     cliName: cli.name,
@@ -205,6 +209,66 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
 }
 
 export const flush = () => new Promise(resolve => setImmediate(resolve));
+
+export async function autonomyFixture(t, { level = 'L2', maxParallel = 2 } = {}) {
+  const root = makeThread('thr_assistant');
+  const rows = [root], metadata = new Map([[root.id, { assistantId }]]);
+  const host = { id: 'host_test', name: 'Test', status: 'connected', lifecycle: { phase: 'active' } };
+  const project = { id: root.projectId, name: 'Test', kind: 'standard', sources: [{ hostId: host.id, isDefault: true }] };
+  const branch = { kind: 'branch', branchName: 'main', headSha: 'a'.repeat(40) };
+  const environment = (id, patch = {}) => ({ id, projectId: project.id, hostId: host.id, managed: true, isWorktree: true,
+    isGitRepo: true, lifecycle: { phase: 'active' }, environmentProviderId: 'git-worktree', ...patch });
+  const git = (patch = {}) => ({ outcome: 'available', workspace: { checkout: branch, mergeBase: { aheadCount: 0 },
+    workingTree: { fileCount: 0, hasUncommittedChanges: false }, ...patch } });
+  const sdk = {
+    hosts: { list: async () => [host], get: async () => host },
+    projects: { get: async () => project, branches: async () => ({ checkout: branch }), list: async () => [project],
+      defaultExecutionOptions: async () => ({ providerId: 'codex' }) },
+    providers: { list: async () => [{ id: 'codex', available: true, capabilities: { modelCatalogScope: 'host' } }],
+      models: async () => ({ models: [{ id: 'test-model', model: 'test-model', isDefault: true, reasoningDiscovery: 'known',
+        supportedReasoningEfforts: [{ reasoningEffort: 'medium' }] }], selectedOnlyModels: [] }) },
+    system: { config: async () => ({ generalSettings: {} }) },
+    environments: { get: async ({ environmentId }) => environment(environmentId) },
+  };
+  let at = Date.now(), next = 0;
+  const rpcReplies = { 'bb--git/workspaceStatus': git(), 'bb--github-pr-status/refresh': { ok: true } };
+  const h = harness(t, { legacy: true, rows, metadata, sdk, rpcReplies, observerOptions: { now: () => at } });
+  await h.call('list');
+  h.db.prepare("UPDATE assistant_profiles SET autonomy_level=?,push_timezone='UTC'").run(level);
+  h.db.prepare('UPDATE assistant_global_state SET max_parallel=?').run(maxParallel);
+  const manualSpawn = h.threads.spawn;
+  async function autoSpawn(input, { bypassHook = false, afterDispatch } = {}) {
+    const thread = makeThread('thr_auto_' + ++next, { title: input.title, projectId: input.projectId,
+      visibility: input.visibility, environmentId: 'env_auto_' + next });
+    rows.push(thread);
+    metadata.set(thread.id, input.pluginMetadata);
+    if (!bypassHook) {
+      const response = h.dispatchHooks.get('message.dispatch')({ thread, attempt: 'start-turn', initiator: 'user',
+        originPluginId: h.bb.pluginId, experimental_submission: input.pluginSubmission, environment: null,
+        requestedExecution: { permissionMode: input.permissionMode }, environmentIntent: { ...input.environment, kind: 'provider' } });
+      if (response.action !== 'proceed')
+        throw Object.assign(Error(response.message), { status: 409, code: 'dispatch_rejected' });
+    }
+    await afterDispatch?.(thread);
+    return thread;
+  }
+  h.threads.spawn = t.mock.fn(input => input.pluginSubmission ? autoSpawn(input) : manualSpawn(input));
+  const task = { key: 'look-at-ci', title: 'Проверить CI', mode: 'diagnose', objective: 'Find the failing task',
+    expectedResult: 'List causes with evidence' };
+  async function invokeTool(name, params, thread = root, patch = {}) {
+    const out = await h.invoke(name, params, { threadId: thread.id, projectId: thread.projectId,
+      signal: new AbortController().signal, ...patch });
+    return typeof out === 'string' ? JSON.parse(out) : JSON.parse(out.content[0].text);
+  }
+  async function rpc(name, params) {
+    const result = await h.call(name, params);
+    assert.ok(result.ok, JSON.stringify(result));
+    return result.data;
+  }
+  const launchRow = id => h.db.prepare('SELECT * FROM assistant_work_launches WHERE decision_id=? ORDER BY created_at DESC').get(id);
+  return { ...h, rows, root, metadata, task, rpc, invokeTool, autoSpawn, sdk, git, rpcReplies, launchRow,
+    now: () => at, advance: ms => { at += ms; }, tick: () => h.schedules.get('autonomy-tick')() };
+}
 
 export async function workFixture(t, options = {}) {
   const root = makeThread('thr_assistant');

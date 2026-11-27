@@ -4,6 +4,9 @@ import type { ThreadRole, ThreadRoleInput } from './thread-roles.ts';
 export const rootToolNames = ['bb_assistants_inbox_upsert', 'bb_assistants_propose_thread', 'bb_assistants_memory_suggest'] as const;
 export const workToolNames = ['bb_assistants_work_report'] as const;
 export const architectToolNames = ['bb_assistants_catalog_summary', 'bb_assistants_blueprint_set'] as const;
+export const autonomyToolNames = {
+  launch: 'bb_assistants_autonomy_launch', claim: 'bb_assistants_diagnostic_claim', status: 'bb_assistants_autonomy_status',
+} as const;
 export const toolNames = rootToolNames;
 
 type Work = { requestId: string; assistantId: string };
@@ -15,8 +18,10 @@ type Metadata = ThreadRoleInput['pluginMetadata'];
 export function workRoles(db: Database, pluginId: string, warn: (message: string) => void) {
   const linked = db.prepare(`SELECT request_id AS requestId, assistant_id AS assistantId, observe_state AS observeState
     FROM assistant_work_launches WHERE thread_id=? AND state='linked'`);
-  const submitting = db.prepare(`SELECT request_id AS requestId, assistant_id AS assistantId FROM assistant_work_launches
-    WHERE request_id=? AND state='submitting' AND thread_id IS NULL AND kind=? AND assistant_id=? AND inbox_item_id IS ?`);
+  const submitting = db.prepare(`SELECT l.request_id AS requestId,l.assistant_id AS assistantId FROM assistant_work_launches l
+    LEFT JOIN assistant_decisions d ON d.id=l.decision_id
+    WHERE l.request_id=? AND l.state='submitting' AND l.thread_id IS NULL AND l.kind=? AND l.assistant_id=? AND l.inbox_item_id IS ?
+    AND (l.autonomy_level IS NULL OR (l.decision_id=? AND d.thread_id=? AND d.outcome='allowed'))`);
   const rootOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
   const interview = db.prepare('SELECT 1 FROM assistant_interviews WHERE thread_id=?');
 
@@ -29,7 +34,8 @@ export function workRoles(db: Database, pluginId: string, warn: (message: string
     const { kind, requestId, sourceAssistantId, inboxItemId } = metadata;
     if ((kind !== 'work-thread' && kind !== 'launched-thread') || typeof requestId !== 'string' ||
       typeof sourceAssistantId !== 'string' || (inboxItemId != null && typeof inboxItemId !== 'string')) return null;
-    return submitting.get(requestId, kind, sourceAssistantId, inboxItemId ?? null) as Work | undefined ?? null;
+    return submitting.get(requestId, kind, sourceAssistantId, inboxItemId ?? null,
+      typeof metadata.decisionId === 'string' ? metadata.decisionId : null, thread.id) as Work | undefined ?? null;
   }
 
   function grantFor(role: ThreadRole, thread: Thread, metadata: Metadata, originPluginId: string | null): Grant {

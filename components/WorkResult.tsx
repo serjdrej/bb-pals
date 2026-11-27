@@ -111,7 +111,7 @@ function MemoryCandidate({ candidate, input, name, assistantId, stale, onConflic
 }
 
 export function WorkResultDetails({ view, name, refetch }: { view: ResultView; name: string; refetch(): Promise<void> }) {
-  const { item, report, launch, lastOutput } = view;
+  const { item, report, launch, lastOutput, guardState, guardSummary } = view;
   const [conflict, setConflict] = useState<{ revision: number; reportId: string }>();
   const conflictAlert = useRef<HTMLParagraphElement>(null);
   const stale = !!conflict && conflict.revision === item.revision && conflict.reportId === report?.id;
@@ -121,6 +121,13 @@ export function WorkResultDetails({ view, name, refetch }: { view: ResultView; n
   }, [conflict, stale]);
 
   return <div className="assistants-work-details">
+    {guardState && <section className="assistants-item-inset">
+      <h4>Проверка worktree</h4>
+      <p role={guardState === 'tripped' ? 'alert' : 'status'}
+        className={guardState === 'tripped' || guardState === 'changed' ? 'assistants-error' : undefined}>
+        {guardSummary ?? 'Результат проверки пока недоступен.'}
+      </p>
+    </section>}
     {report && <section className="assistants-item-inset assistants-work-report">
       <h4>Отчёт исполнителя <small className="assistants-hint">· не проверен</small></h4>
       <p className="assistants-note-body">{report.summary}</p>

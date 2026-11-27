@@ -1,6 +1,8 @@
 import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { panelPath, type Database, type Transaction } from './assistant-storage.ts';
+import { effectiveLevel } from './autonomy-policy.ts';
+import { readAutonomy } from './autonomy-service.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
 import { eventFields, inboxTags, writeInboxItem, type InboxWrite } from './inbox-service.ts';
 import type { memoryService } from './memory-service.ts';
@@ -66,9 +68,11 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     name: rootToolNames[1], description: 'Предложить пользователю запуск самостоятельного треда по обсуждённой задаче.',
     parameters: z.strictObject({ key: eventFields.key, title: eventFields.title, objective: eventFields.evidence,
       expectedResult: z.string().trim().min(1).max(800), sourceRef: eventFields.sourceRef }),
-    execute: ({ objective, expectedResult, ...rest }, ctx) => execute(ctx, (assistantId, now) => inbox({
-      ...rest, assistantId, source: 'assistant', kind: 'launch_proposal', evidence: objective, recommendation: expectedResult,
-    }, now)),
+    execute: ({ objective, expectedResult, ...rest }, ctx) => execute(ctx, (assistantId, now) => {
+      const { state } = readAutonomy(db, assistantId);
+      const kind = effectiveLevel(state.level, state.trippedAt) === 'L0' ? 'event' : 'launch_proposal';
+      return inbox({ ...rest, assistantId, source: 'assistant', kind, evidence: objective, recommendation: expectedResult }, now);
+    }),
   });
   bb.agents.registerTool({
     name: rootToolNames[2], description: 'Предложить заметку личной памяти на проверку пользователю.',

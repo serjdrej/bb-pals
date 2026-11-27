@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { workReport } from '../work-report-tool.ts';
 import { prEnrichment } from '../pr-enrichment.ts';
-import { rootToolNames, workToolNames } from '../work-roles.ts';
+import { autonomyToolNames, rootToolNames, workToolNames } from '../work-roles.ts';
 import { assistantId, profileInput } from './fixtures.mjs';
 import { flush, makeThread, workFixture } from './server-fixture.mjs';
 
@@ -34,11 +34,12 @@ test('report input rejects unsafe text, URLs, paths, collisions, excess lengths 
 
 test('configure grants root, pending, submitting and linked roles independently of metadata claims', async t => {
   const h = await workFixture(t);
-  assert.deepEqual(h.configure(ctx(h, h.root)).tools, rootToolNames);
+  const rootTools = [...rootToolNames, autonomyToolNames.status];
+  assert.deepEqual(h.configure(ctx(h, h.root)).tools, rootTools);
   const second = 'asst_' + randomUUID(), pending = makeThread('thr_pending');
   await h.call('save', { ...profileInput, id: second });
   h.db.prepare('UPDATE assistant_profiles SET root_start_nonce=? WHERE id=?').run('nonce', second);
-  assert.deepEqual(h.configure({ thread: pending, pluginMetadata: { kind: 'assistant-root', assistantId: second, startNonce: 'nonce' } }).tools, rootToolNames);
+  assert.deepEqual(h.configure({ thread: pending, pluginMetadata: { kind: 'assistant-root', assistantId: second, startNonce: 'nonce' } }).tools, rootTools);
   const linked = h.configure(ctx(h, h.thread));
   assert.deepEqual(linked.tools, workToolNames);
   for (const origin of [{ kind: 'fork', pluginId: 'bb-assistants' }, { kind: null, pluginId: 'foreign' }])

@@ -158,7 +158,9 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
       : { start: p.push_quiet_start, end: p.push_quiet_end! }, dailyLimit: p.push_daily_limit, revision: p.push_revision };
   }
   const testing = new Set<string>();
-  return { evaluate, recoverInterruptedSending, drainWatchQueue, dispose: () => { disposed = true; },
+  return { evaluate, recoverInterruptedSending, drainWatchQueue,
+    tripwire: (threadId: string, reason: string) => send('Сработала «растяжка» помощника', reason, threadId),
+    dispose: () => { disposed = true; },
     pushSettingsGet({ assistantId }: RpcInput<'pushSettingsGet'>) {
       const current = policy(assistantId);
       const rows = db.prepare(`SELECT item_id AS itemId,item_revision AS itemRevision,reason,state,detail,channels_json,updated_at AS at

@@ -9,6 +9,7 @@ import { assistantId, avatar, composerRequest, profileInput } from './fixtures.m
 import { harness, makeThread, migrate } from './server-fixture.mjs';
 import { storageMigrations } from '../storage-migrations.ts';
 import { acceptWatchBatch } from '../watch-service.ts';
+import { autonomyToolNames, rootToolNames } from '../work-roles.ts';
 
 const otherId = 'asst_86ad98cd-9d69-4553-9a85-062445b97bf7';
 
@@ -744,11 +745,12 @@ test('agents.configure injects current profile instructions for owned and import
   await call('save', { ...profileInput, name: 'Release "Watch"' });
   await call('list');
   const config = { thread, pluginMetadata: { assistantId } };
+  const tools = [...rootToolNames, autonomyToolNames.status];
   assert.deepEqual(configure(config), {
-    tools: ['bb_assistants_inbox_upsert', 'bb_assistants_propose_thread', 'bb_assistants_memory_suggest'], skills: [], instructions: 'Твоё имя — "Release \\"Watch\\"".\n\n' + profileInput.instructions,
+    tools, skills: [], instructions: 'Твоё имя — "Release \\"Watch\\"".\n\n' + profileInput.instructions,
   });
   assert.deepEqual(configure({ thread: imported, pluginMetadata: {} }), {
-    tools: ['bb_assistants_inbox_upsert', 'bb_assistants_propose_thread', 'bb_assistants_memory_suggest'], skills: [], instructions: 'Твоё имя — "Legacy Watch".',
+    tools, skills: [], instructions: 'Твоё имя — "Legacy Watch".',
   });
   for (const patch of [{ parentThreadId: thread.id }, { sourceThreadId: thread.id }]) {
     assert.deepEqual(configure({ ...config, thread: { ...thread, ...patch } }), { tools: [], skills: [] });

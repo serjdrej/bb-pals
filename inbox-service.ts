@@ -74,13 +74,13 @@ export function readInboxItem(db: Database, id: string) {
 }
 
 // Call inside the writer's BEGIN IMMEDIATE, including the watch receipt or agent rate check.
-export function writeInboxItem(db: Database, input: InboxWrite, now: number, onWrite?: OnInboxWrite) {
+export function writeInboxItem(db: Database, input: InboxWrite, now: number, onWrite?: OnInboxWrite, systemGenerated = false) {
   const key = dedupeKey(input.kind, input.key);
   const row = db.prepare(`SELECT ${columns} FROM assistant_inbox_items WHERE assistant_id=? AND source=? AND dedupe_key=?`)
     .get(input.assistantId, input.source, key);
   const merged = upsertInboxItem(row ? decode(row) : null, input, now, row ? '' : randomUUID());
   const { item } = merged;
-  if (!row && item.source === 'assistant') {
+  if (!row && item.source === 'assistant' && !systemGenerated) {
     const counts = db.prepare(`SELECT count(*) FILTER (WHERE created_at>?) AS recent,
       count(*) FILTER (WHERE status IN ('open','snoozed')) AS active FROM assistant_inbox_items
       WHERE assistant_id=? AND source='assistant'`).get(now - 3600000, item.assistantId) as { recent: number; active: number };

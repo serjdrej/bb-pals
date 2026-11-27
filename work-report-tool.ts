@@ -25,7 +25,8 @@ export function workProtocol(name: string) {
 }
 export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: Transaction,
   roles: ReturnType<typeof workRoles>, link: (requestId: string, threadId: string) => void, observed: (threadId: string) => void,
-  refresh: (id: string) => Promise<void>, evaluate: (items: PushItem[]) => Promise<void>) {
+  refresh: (id: string) => Promise<void>, evaluate: (items: PushItem[]) => Promise<void>,
+  guard: (id: string, environmentId: string | null) => Promise<void>) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_report_writes (request_id TEXT NOT NULL, at INTEGER NOT NULL)');
   // A new SQLite connection starts with an empty TEMP schema. Restore the active window from committed reports.
   transaction(() => {
@@ -52,9 +53,11 @@ export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: T
           link(grant.requestId, threadId);
           const launch = db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=?').get(grant.requestId) as WorkLaunch;
           if (launch.project_id !== projectId) throw new WatchFault('FORBIDDEN');
+          if (launch.autonomy_level && launch.claim_claimed_at === null)
+            throw new WatchFault('FORBIDDEN', 'Сначала получите задание через diagnostic_claim.');
           const hash = payloadHash(params), latest = lastReport(db, grant.requestId);
           if (latest?.payload_hash === hash && launch.result_item_id)
-            return { itemId: launch.result_item_id, reportSeq: latest.seq, requestId: grant.requestId };
+            return { itemId: launch.result_item_id, reportSeq: latest.seq, requestId: grant.requestId, autonomy: launch.autonomy_level };
           const now = Date.now();
           db.prepare('DELETE FROM assistant_report_writes WHERE at<=?').run(now - 600000);
           const recent = db.prepare('SELECT count(*) AS n FROM assistant_report_writes WHERE request_id=?').get(grant.requestId) as { n: number };
@@ -71,10 +74,11 @@ export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: T
             idle_due_at=NULL,last_signal='report',signal_at=?,report_count=?,result_item_id=?,failure_text=NULL,settled_at=NULL
             WHERE request_id=? AND observe_revision=?`).run(now, reportSeq, item.id, grant.requestId, launch.observe_revision);
           if (!result.changes) throw new WatchFault('CONFLICT');
-          return { itemId: item.id, reportSeq, requestId: grant.requestId, revision: item.revision };
+          return { itemId: item.id, reportSeq, requestId: grant.requestId, revision: item.revision, autonomy: launch.autonomy_level };
         });
         observed(threadId);
         const { itemId, reportSeq } = saved;
+        if (saved.autonomy) await guard(saved.requestId, thread.environmentId);
         if (saved.revision !== undefined) {
           bb.rpc.experimental_invalidate([...inboxTags, 'work:' + itemId]);
           void refresh(saved.requestId);

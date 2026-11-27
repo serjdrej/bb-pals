@@ -223,7 +223,7 @@ export const dryRunState = z.discriminatedUnion('state', [
 export type DryRunState = z.infer<typeof dryRunState>;
 
 const assistantTag = () => ['assistants'];
-const entityId = z.string().min(1).max(128);
+export const entityId = z.string().min(1).max(128);
 export const handoffSourceTag = (threadId: string) => 'handoff-source:' + threadId;
 const owner = { assistantId: profileId.max(128) };
 const cursor = z.string().min(1).max(2048);
@@ -692,6 +692,9 @@ const deleted = resultSchema(z.strictObject({ deleted: z.literal(true) }));
 const templateWritten = resultSchema(z.strictObject({ templateId: userTemplateId, revision: positiveInt }));
 const jsonInput = <T extends z.ZodType>(schema: T) => schema.refine(input => z.json().safeParse(input).success);
 
+const guardState = z.enum(['clean', 'changed', 'tripped', 'unknown']);
+export type GuardState = z.infer<typeof guardState>;
+
 export const assistantsRpc = defineRpcContract({
   templateList: { tags: templateTags, input: jsonInput(z.strictObject({ source: templateSource.optional(),
     cursor: z.string().max(80).regex(/^[a-f0-9]{64}\.[1-9][0-9]*$/).optional() })),
@@ -844,6 +847,7 @@ export const assistantsRpc = defineRpcContract({
       launch: z.strictObject({ requestId: uuid, threadId: entityId, observeState, lastSignal: z.string().nullable(),
         signalAt: ms.nullable(), settledAt: ms.nullable(), reportCount: revision, failureText: z.string().max(500).nullable() }),
       report: reportView.nullable(), lastOutput: z.string().max(1200).nullable(),
+      guardState: guardState.nullable(), guardSummary: z.string().max(500).nullable(),
       pr: z.discriminatedUnion('outcome', [
         z.strictObject({ outcome: z.literal('available'), pullRequest: prView }), z.strictObject({ outcome: z.literal('absent') }),
       ]).nullable(), prCheckedAt: ms.nullable(),
