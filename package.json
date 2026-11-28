@@ -17,6 +17,7 @@
     "LICENSE",
     "README.md",
     "CHANGELOG.md",
+    "PLUGIN_OVERVIEW.md",
     "dist/",
     "!dist/*.map",
     "*.ts",
@@ -37,11 +38,20 @@
   },
   "bb": {
     "name": "Pals",
-    "description": "Pals — постоянные именованные AI-помощники с SOP, памятью, рутинами и контролируемой автономностью L0–L3 в bb.",
+    "description": "Persistent named AI assistants with SOP, curated memory, SQLite routines, and L0–L3 controlled autonomy.",
     "branding": { "icon": "Bot" },
     "server": "./server.ts",
     "app": "./app.tsx",
     "skills": ["skills"]
+  },
+  "bbMarketplace": {
+    "category": "agents-and-providers",
+    "secondaryCategories": ["tasks-and-workflows", "memory-and-context", "notifications"],
+    "screenshots": [
+      "./docs/pals-studio-calm.png",
+      "./docs/pals-studio-active.png",
+      "./docs/pals-pulse-active.png"
+    ]
   },
   "dependencies": {
     "@get-bb/plugin-sdk": "0.6.157",
