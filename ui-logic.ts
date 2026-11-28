@@ -1,3 +1,4 @@
+import { formatDate, t, type Locale, type MessageKey } from './i18n.ts';
 import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { fitsCodePoints, handoffComment, handoffLimits } from './handoff-text.ts';
 import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type InboxItem, type RoutineSpec,
@@ -16,9 +17,9 @@ export function sessionApplyInput(assistantId: string, expectedDigest: string, r
   return { assistantId, expectedDigest, mode: 'clear', requestId, confirm: true };
 }
 
-export function approvalTargetDetails({ kind, target }: ApprovalParameters) {
+export function approvalTargetDetails({ kind, target }: ApprovalParameters, locale: Locale = 'ru') {
   return [target?.repo, target?.prNumber === undefined ? null : '#' + target.prNumber, target?.ref, target?.headSha,
-    kind === 'pr_merge' ? target?.mergeMethod ?? 'squash' : kind === 'pr_ready' ? 'без слияния' : null]
+    kind === 'pr_merge' ? target?.mergeMethod ?? 'squash' : kind === 'pr_ready' ? t(locale, 'withoutMerging') : null]
     .filter(Boolean).join(' · ');
 }
 
@@ -28,11 +29,11 @@ export function approvalFormSubmission({ approvalId, nonce, hash }: ApprovalForm
   return { approvalId, nonce, hash, choice, ...(text ? { note: text } : {}) };
 }
 
-export function routineTime(row: TodaySnapshot['upcomingRoutines'][number], asOf: number) {
-  if (row.nextRunAt === null) return row.scheduleState === 'unscheduled' ? 'Без расписания' : 'Время уточняется';
+export function routineTime(row: TodaySnapshot['upcomingRoutines'][number], asOf: number, locale: Locale = 'ru') {
+  if (row.nextRunAt === null) return row.scheduleState === 'unscheduled' ? t(locale, 'unscheduled') : t(locale, 'scheduleTimeUnknown');
   const date = new Date(row.nextRunAt);
   const sameDay = date.toDateString() === new Date(asOf).toDateString();
-  return date.toLocaleString('ru-RU', {
+  return formatDate(locale, row.nextRunAt, {
     ...(sameDay ? {} : { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit',
   });
 }
@@ -68,14 +69,20 @@ export function decisionDetailInput(decisionId: string): RpcInput<'decisionGet'>
   return { decisionId };
 }
 
-export const profileGroups = [
-  ['active', 'Активные'],
-  ['draft', 'Черновики'],
-  ['archive', 'Архив'],
+const profileGroupKeys = [
+  ['active', 'active'],
+  ['draft', 'drafts'],
+  ['archive', 'archive'],
 ] as const;
 
+export function profileGroupLabels(locale: Locale = 'ru') {
+  return profileGroupKeys.map(([group, key]) => [group, t(locale, key)] as const);
+}
+
+export const profileGroups = profileGroupLabels();
+
 export function groupProfiles(profiles: readonly AssistantProfile[]) {
-  const groups: Record<(typeof profileGroups)[number][0], AssistantProfile[]> = {
+  const groups: Record<(typeof profileGroupKeys)[number][0], AssistantProfile[]> = {
     active: [], draft: [], archive: [],
   };
   for (const profile of profiles) {
@@ -178,69 +185,73 @@ export function handoffSourceAllowed(threadId: string, query: HandoffEligibility
   return !query.isLoading && !query.isFetching && handoffTabVisible(threadId, query);
 }
 
-const shortDate = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short' });
-const fullDate = new Intl.DateTimeFormat('ru', { dateStyle: 'long', timeStyle: 'short' });
-
-export function relativeTime(timestamp: number, now: number) {
+export function relativeTime(timestamp: number, now: number, locale: Locale = 'ru') {
   const minutes = Math.floor((now - timestamp) / 60_000);
-  if (minutes < 1) return 'сейчас';
-  if (minutes < 60) return `${minutes} мин`;
-  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} ч`;
-  if (minutes < 48 * 60) return 'вчера';
-  return shortDate.format(timestamp);
+  if (minutes < 1) return t(locale, 'justNow');
+  if (minutes < 60) return t(locale, 'minutesAgo', { count: minutes });
+  if (minutes < 24 * 60) return t(locale, 'hoursAgo', { count: Math.floor(minutes / 60) });
+  if (minutes < 48 * 60) return t(locale, 'yesterday');
+  return formatDate(locale, timestamp, { day: 'numeric', month: 'short' });
 }
 
-export function fullTime(timestamp: number) {
-  return fullDate.format(timestamp);
+export function fullTime(timestamp: number, locale: Locale = 'ru') {
+  return formatDate(locale, timestamp, { dateStyle: 'long', timeStyle: 'short' });
 }
 
-const runtimeLabels = new Map<string, string>(Object.entries({
-  active: 'В работе',
-  starting: 'Запускается',
-  stopping: 'Останавливается',
-  pending: 'Ожидает',
-  error: 'Ошибка',
-  provisioning: 'Подготовка',
-  'waiting-for-host': 'Ждёт машину',
-  idle: 'Чат открыт',
+const runtimeLabels = new Map<string, MessageKey>(Object.entries({
+  active: 'working',
+  starting: 'starting',
+  stopping: 'stopping',
+  pending: 'pending',
+  error: 'error',
+  provisioning: 'provisioning',
+  'waiting-for-host': 'waitingForHost',
+  idle: 'chatOpen',
 }));
 
-const indicatorLabels = new Map<string, string>(Object.entries({
-  'waiting-for-input': 'Ждёт ответа',
-  'queued-failed': 'Не отправлено',
-  'unread-error': 'Ошибка',
-  'queued-waiting': 'В очереди',
-  'unread-success': 'Готово',
-  workflow: 'Выполняет процесс',
-  'background-agent': 'Работает агент',
-  'background-command': 'Выполняет команду',
-  'plan-mode': 'Планирует',
-  draft: 'Есть черновик',
-  'working-draft': 'В работе · есть черновик',
+const indicatorLabels = new Map<string, MessageKey>(Object.entries({
+  'waiting-for-input': 'waitingForReply',
+  'queued-failed': 'notSent',
+  'unread-error': 'error',
+  'queued-waiting': 'queued',
+  'unread-success': 'done',
+  workflow: 'workflowRunning',
+  'background-agent': 'agentRunning',
+  'background-command': 'commandRunning',
+  'plan-mode': 'planning',
+  draft: 'hasDraft',
+  'working-draft': 'workingWithDraft',
 }));
 
-export function profileStatus(profile: AssistantProfile, thread?: PluginSidebarThread) {
-  const open = 'Чат открыт';
-  if (profile.archived) return { label: 'В архиве', accessible: 'В архиве', indicator: 'none', kind: 'archive' } as const;
-  if (profile.threadId === null) return { label: 'Без чата', accessible: 'Без чата', indicator: 'none', kind: 'draft' } as const;
+export function profileStatus(profile: AssistantProfile, thread?: PluginSidebarThread, locale: Locale = 'ru') {
+  const open = t(locale, 'chatOpen');
+  if (profile.archived) return { label: t(locale, 'archived'), accessible: t(locale, 'archived'), indicator: 'none', kind: 'archive' } as const;
+  if (profile.threadId === null) return { label: t(locale, 'noChat'), accessible: t(locale, 'noChat'), indicator: 'none', kind: 'draft' } as const;
   if (!thread) return { label: open, accessible: open, indicator: 'none', kind: 'thread' } as const;
-  return threadStatus(thread);
+  return threadStatus(thread, locale);
 }
 
-function threadStatus(thread: PluginSidebarThread) {
+function threadStatus(thread: PluginSidebarThread, locale: Locale) {
   const { indicator, indicatorLabel, runtimeStatus, status } = thread;
   const known = indicatorLabels.get(indicator);
   const runtime = indicator === 'runtime' || indicator === 'none';
-  const label = known ?? (runtime ? runtimeLabels.get(runtimeStatus) : undefined)
-    ?? (indicatorLabel || runtimeLabels.get(status)) ?? 'Чат открыт';
-  return { label, accessible: indicatorLabel || label, indicator: known || runtime ? indicator : 'none', kind: 'thread' } as const;
+  const key = known ?? (runtime ? runtimeLabels.get(runtimeStatus) : undefined);
+  const label = key ? t(locale, key) : indicatorLabel || t(locale, runtimeLabels.get(status) ?? 'chatOpen');
+  const accessible = locale === 'en' && key ? label : indicatorLabel || label;
+  return { label, accessible, indicator: known || runtime ? indicator : 'none', kind: 'thread' } as const;
 }
 
-export const inboxTabs = [
-  ['open', 'Требует внимания'],
-  ['snoozed', 'Отложенные'],
-  ['resolved', 'Закрытые'],
+const inboxTabKeys = [
+  ['open', 'needsAttentionTab'],
+  ['snoozed', 'snoozedItems'],
+  ['resolved', 'closedItems'],
 ] as const;
+
+export function inboxTabLabels(locale: Locale = 'ru') {
+  return inboxTabKeys.map(([status, key]) => [status, t(locale, key)] as const);
+}
+
+export const inboxTabs = inboxTabLabels();
 
 export function inboxPath(status: InboxItem['status'], assistantId?: string) {
   const base = assistantId ? assistantId + '/inbox' : 'inbox';
@@ -527,10 +538,20 @@ export function appliedRoutineState(summary: AppliedRoutine, live: RoutineView |
   };
 }
 
+const routineStatusKeys = {
+  draft: 'draft', pending: 'settingUpRoutine', waiting_root: 'awaitingFirstChat', ready: 'routineReady',
+  uncertain: 'routineNeedsVerification', failed: 'error', detached: 'detached', deleted: 'deleted',
+} satisfies Record<RoutineView['state'], MessageKey>;
+
+export function routineStatusLabel(status: RoutineView['state'], locale: Locale = 'ru') {
+  return t(locale, routineStatusKeys[status]);
+}
+
 export const routineStatusLabels = {
-  draft: 'Черновик', pending: 'Настраивается', waiting_root: 'Ожидает первый чат', ready: 'Готова',
-  uncertain: 'Требует сверки', failed: 'Ошибка', detached: 'Отвязана', deleted: 'Удалена',
-} satisfies Record<RoutineView['state'], string>;
+  draft: routineStatusLabel('draft'), pending: routineStatusLabel('pending'), waiting_root: routineStatusLabel('waiting_root'),
+  ready: routineStatusLabel('ready'), uncertain: routineStatusLabel('uncertain'), failed: routineStatusLabel('failed'),
+  detached: routineStatusLabel('detached'), deleted: routineStatusLabel('deleted'),
+};
 
 export function localDateTime(at?: number) {
   if (!at || !Number.isFinite(new Date(at).getTime())) return '';
@@ -540,46 +561,47 @@ export function localDateTime(at?: number) {
 
 export type WorkAvailability = 'active' | 'archived' | 'deleted' | 'unavailable';
 
-export function workThreadStatus(thread?: PluginSidebarThread, availability?: WorkAvailability) {
-  if (availability === 'archived') return { label: 'Тред в архиве' };
-  if (availability === 'deleted') return { label: 'Тред удалён' };
-  if (thread) return threadStatus(thread);
-  return { label: availability === 'unavailable' ? 'Тред недоступен' : 'Статус уточняется' };
+export function workThreadStatus(thread?: PluginSidebarThread, availability?: WorkAvailability, locale: Locale = 'ru') {
+  if (availability === 'archived') return { label: t(locale, 'threadArchived') };
+  if (availability === 'deleted') return { label: t(locale, 'threadDeleted') };
+  if (thread) return threadStatus(thread, locale);
+  return { label: availability === 'unavailable' ? t(locale, 'threadUnavailable') : t(locale, 'statusUnconfirmed') };
 }
 
 type WorkOutcome = NonNullable<InboxItem['workOutcome']>;
 const workOutcomes = {
-  done: ['Готово', 'jade'],
-  needs_decision: ['Нужно решение', 'amber'],
-  needs_input: ['Ждёт ответа', 'amber-ring'],
-  blocked: ['Блокер', 'coral'],
-  failed: ['Сбой', 'coral-struck'],
-  settled: ['Ход завершён без отчёта', 'muted'],
+  done: ['done', 'jade'],
+  needs_decision: ['decisionNeeded', 'amber'],
+  needs_input: ['waitingForReply', 'amber-ring'],
+  blocked: ['blocker', 'coral'],
+  failed: ['workFailed', 'coral-struck'],
+  settled: ['turnEndedWithoutReport', 'muted'],
 } as const satisfies Record<WorkOutcome, readonly [string, string]>;
 
-export function workOutcomeLabel(outcome: WorkOutcome) {
-  return workOutcomes[outcome][0];
+export function workOutcomeLabel(outcome: WorkOutcome, locale: Locale = 'ru') {
+  return t(locale, workOutcomes[outcome][0]);
 }
 
 export function workOutcomeTone(outcome: WorkOutcome) {
   return workOutcomes[outcome][1];
 }
 
-const prAttention = new Map(Object.entries({
-  checks_failed: 'Проверки завершились с ошибкой', checks_pending: 'Проверки выполняются',
-  changes_requested: 'Запрошены изменения', review_requested: 'Запрошено ревью',
-  conflicts: 'Есть конфликты слияния', blocked: 'Слияние заблокировано', draft: 'Черновик',
-  queued: 'В очереди на слияние', ready_to_merge: 'Готов к слиянию', merged: 'Слит', closed: 'Закрыт',
+const prAttention = new Map<string, MessageKey>(Object.entries({
+  checks_failed: 'checksFailed', checks_pending: 'checksRunning',
+  changes_requested: 'changesRequested', review_requested: 'reviewRequested',
+  conflicts: 'mergeConflicts', blocked: 'mergeBlocked', draft: 'draft',
+  queued: 'queuedToMerge', ready_to_merge: 'readyToMerge', merged: 'merged', closed: 'prClosed',
 }));
 
-export function prChip(pr: RpcData<'workResultGet'>['pr']) {
+export function prChip(pr: RpcData<'workResultGet'>['pr'], locale: Locale = 'ru') {
   if (pr?.outcome !== 'available') return null;
   const { number, state, checks, url, attention } = pr.pullRequest;
   if (!ghPull.safeParse(url).success) return null;
   const checksLabel = {
-    passing: '✓ checks', failing: '✕ checks', pending: '… checks', no_checks: 'нет проверок', unknown: 'статус проверок неизвестен',
+    passing: '✓ checks', failing: '✕ checks', pending: '… checks', no_checks: t(locale, 'noChecks'), unknown: t(locale, 'checksUnknown'),
   }[checks];
-  return { label: `#${number} · ${state} · ${checksLabel}`, url, attention: prAttention.get(attention) };
+  const attentionKey = prAttention.get(attention);
+  return { label: `#${number} · ${state} · ${checksLabel}`, url, attention: attentionKey && t(locale, attentionKey) };
 }
 
 export function hostOf(url: string) {
@@ -597,7 +619,7 @@ export function timeToMinutes(time: string) {
   return parts ? Number(parts[1]) * 60 + Number(parts[2]) : null;
 }
 
-export function quietHoursSummary(q: RpcInput<'pushSettingsSave'>['quietHours'], tz: string, now: number) {
+export function quietHoursSummary(q: RpcInput<'pushSettingsSave'>['quietHours'], tz: string, now: number, locale: Locale = 'ru') {
   try {
     const time = new Intl.DateTimeFormat('en-GB', {
       timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -605,49 +627,49 @@ export function quietHoursSummary(q: RpcInput<'pushSettingsSave'>['quietHours'],
     const minutes = timeToMinutes(time);
     const active = q && minutes !== null && (q.start <= q.end
       ? minutes >= q.start && minutes < q.end : minutes >= q.start || minutes < q.end);
-    return `сейчас ${time} по этой зоне${active ? ' · тихие часы действуют' : ''}`;
+    return t(locale, 'zoneTime', { time, suffix: active ? t(locale, 'quietHoursActive') : '' });
   } catch {
-    return 'Время для этой зоны недоступно';
+    return t(locale, 'zoneTimeUnavailable');
   }
 }
 
-export function pushReachText(status: RpcData<'pushStatus'>) {
-  if (status.plugin === 'disabled') return 'Плагин push-notifications выключен';
-  if (status.plugin === 'missing') return 'Плагин push-notifications не установлен';
-  if (status.hints.includes('register_mobile')) return 'На телефон уведомления не придут: устройство не зарегистрировано';
-  if (status.hints.includes('mobile_disabled')) return 'Мобильный канал выключен';
-  if (status.reach === 'mobile') return 'Мобильный канал доступен';
-  if (status.channels.mobile.enabled && status.channels.mobile.devices === null) return 'Доступность мобильного канала неизвестна';
-  if (status.reach === 'open_clients_only') return 'Доставка доступна в открытых клиентах bb';
-  return status.plugin === 'unavailable' ? 'Доступность каналов неизвестна' : 'Нет доступных каналов доставки';
+export function pushReachText(status: RpcData<'pushStatus'>, locale: Locale = 'ru') {
+  if (status.plugin === 'disabled') return t(locale, 'pushDisabled');
+  if (status.plugin === 'missing') return t(locale, 'pushMissing');
+  if (status.hints.includes('register_mobile')) return t(locale, 'mobileDeviceUnregistered');
+  if (status.hints.includes('mobile_disabled')) return t(locale, 'mobileDisabled');
+  if (status.reach === 'mobile') return t(locale, 'mobileAvailable');
+  if (status.channels.mobile.enabled && status.channels.mobile.devices === null) return t(locale, 'mobileUnknown');
+  if (status.reach === 'open_clients_only') return t(locale, 'openClientsOnly');
+  return status.plugin === 'unavailable' ? t(locale, 'channelsUnknown') : t(locale, 'noChannels');
 }
 
-export function snoozeOptions(now: number) {
+export function snoozeOptions(now: number, locale: Locale = 'ru') {
   const tomorrow = new Date(now);
   tomorrow.setDate(tomorrow.getDate() + 1);
   tomorrow.setHours(9, 0, 0, 0);
   return [
-    { label: 'На 2 часа', until: now + 2 * 60 * 60_000 },
-    { label: 'Завтра, 09:00', until: tomorrow.getTime() },
-  ].map(option => ({ ...option, localTime: fullTime(option.until) }));
+    { label: t(locale, 'snoozeTwoHours'), until: now + 2 * 60 * 60_000 },
+    { label: t(locale, 'snoozeTomorrow'), until: tomorrow.getTime() },
+  ].map(option => ({ ...option, localTime: fullTime(option.until, locale) }));
 }
 
-export function inboxBadge(counts?: { open: number; urgent: number }, readFailed = false): ExperimentalBadge | null {
+export function inboxBadge(counts?: { open: number; urgent: number }, readFailed = false, locale: Locale = 'ru'): ExperimentalBadge | null {
   if (readFailed || !counts?.open) return null;
-  return { count: counts.open, tone: counts.urgent ? 'warning' : 'neutral', label: `Требуют внимания: ${counts.open}` };
+  return { count: counts.open, tone: counts.urgent ? 'warning' : 'neutral', label: t(locale, 'needsAttentionCount', { count: counts.open }) };
 }
 
-export function attentionBadge(data?: AttentionCounts, stale = false): ExperimentalBadge | null {
+export function attentionBadge(data?: AttentionCounts, stale = false, locale: Locale = 'ru'): ExperimentalBadge | null {
   if (!data?.total) return null;
   const { total, tone, open, pendingRoots, unreadRoots, pendingApprovals, tripped } = data;
-  const label = [`Входящие: ${open}`, `Ожидают ответа: ${pendingRoots}`, `Непрочитанные чаты: ${unreadRoots}`,
-    pendingApprovals ? `Одобрения L3: ${pendingApprovals}` : '', tripped ? `Растяжки: ${tripped}` : ''].filter(Boolean).join(' · ');
-  return { count: total, tone, label: stale ? label + ' · Данные устарели' : label };
+  const label = [t(locale, 'inboxCount', { count: open }), t(locale, 'waitingForReplyCount', { count: pendingRoots }), t(locale, 'unreadChatCount', { count: unreadRoots }),
+    pendingApprovals ? t(locale, 'l3ApprovalCount', { count: pendingApprovals }) : '', tripped ? t(locale, 'tripwireCount', { count: tripped }) : ''].filter(Boolean).join(' · ');
+  return { count: total, tone, label: stale ? label + t(locale, 'staleDataSuffix') : label };
 }
 
-export function rootAttention(data?: Pick<AttentionCounts, 'pendingRoots' | 'unreadRoots'>) {
-  if (data?.pendingRoots) return { tone: 'warning', label: 'Чат ожидает ответа' };
-  if (data?.unreadRoots) return { tone: 'neutral', label: 'Непрочитанный чат' };
+export function rootAttention(data?: Pick<AttentionCounts, 'pendingRoots' | 'unreadRoots'>, locale: Locale = 'ru') {
+  if (data?.pendingRoots) return { tone: 'warning', label: t(locale, 'chatWaitingForReply') };
+  if (data?.unreadRoots) return { tone: 'neutral', label: t(locale, 'unreadChat') };
 }
 
 function routineKey({ assistantId, routineId }: RoutineView): RpcInput<'routineGet'> {
@@ -690,41 +712,41 @@ export function resolveProfile(profiles: readonly AssistantProfile[], id: string
   return profiles.find(profile => profile.id === id) ?? profiles.find(profile => profile.threadId === id);
 }
 
-export function watchTime(timestamp: number, timezone = 'UTC') {
-  if (!Number.isFinite(new Date(timestamp).getTime())) return 'Время недоступно';
+export function watchTime(timestamp: number, timezone = 'UTC', locale: Locale = 'ru') {
+  if (!Number.isFinite(new Date(timestamp).getTime())) return t(locale, 'timeUnavailable');
   function format(zone: string) {
-    return new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'medium', timeZone: zone })
-      .format(timestamp) + ' · ' + zone;
+    return formatDate(locale, timestamp, { dateStyle: 'medium', timeStyle: 'medium', timeZone: zone }) + ' · ' + zone;
   }
   try { return format(timezone); } catch { return format('UTC'); }
 }
 
-export function watchSchedule(trigger: WatchTrigger) {
-  if (trigger.triggerType === 'once') return watchTime(trigger.runAt);
+export function watchSchedule(trigger: WatchTrigger, locale: Locale = 'ru') {
+  if (trigger.triggerType === 'once') return watchTime(trigger.runAt, 'UTC', locale);
   const { cron, timezone } = trigger;
   const daily = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+\*$/.exec(cron.trim());
   if (!daily || Number(daily[1]) >= 60 || Number(daily[2]) >= 24) return `${cron} · ${timezone}`;
-  return `Ежедневно в ${daily[2].padStart(2, '0')}:${daily[1].padStart(2, '0')} · ${timezone}`;
+  return t(locale, 'dailySchedule', { hour: daily[2].padStart(2, '0'), minute: daily[1].padStart(2, '0'), timezone });
 }
 
-export function runDuration({ startedAt, finishedAt }: Pick<RunView, 'startedAt' | 'finishedAt'>) {
+export function runDuration({ startedAt, finishedAt }: Pick<RunView, 'startedAt' | 'finishedAt'>, locale: Locale = 'ru') {
   if (finishedAt === null || finishedAt < startedAt) return '—';
   const milliseconds = finishedAt - startedAt;
-  if (milliseconds < 1000) return `${milliseconds} мс`;
+  if (milliseconds < 1000) return t(locale, 'durationMilliseconds', { count: milliseconds });
   const seconds = Math.floor(milliseconds / 1000);
-  if (seconds < 60) return `${seconds} с`;
+  if (seconds < 60) return t(locale, 'durationSeconds', { count: seconds });
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} мин ${seconds % 60} с`;
-  return `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`;
+  if (minutes < 60) return t(locale, 'durationMinutes', { minutes, seconds: seconds % 60 });
+  return t(locale, 'durationHours', { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
 }
 
 const runLabels = {
-  running: 'Выполняется', quiet: 'Тихо', events: 'Найдены события',
-  error: 'Ошибка', skipped: 'Пропущен', success: 'Завершён',
-} satisfies Record<RunView['outcome'], string>;
+  running: 'running', quiet: 'quiet', events: 'eventsFound',
+  error: 'error', skipped: 'skipped', success: 'completed',
+} satisfies Record<RunView['outcome'], MessageKey>;
 
-export function runOutcome({ outcome, count }: Pick<RunView, 'outcome' | 'count'>) {
-  return outcome === 'events' && count !== null ? `${runLabels.events} · ${count}` : runLabels[outcome];
+export function runOutcome({ outcome, count }: Pick<RunView, 'outcome' | 'count'>, locale: Locale = 'ru') {
+  const label = t(locale, runLabels[outcome]);
+  return outcome === 'events' && count !== null ? `${label} · ${count}` : label;
 }
 
 export function watchRuns(view: Pick<Extract<WatchView, { state: 'ready' }>, 'runs' | 'lastCompleted'>) {
@@ -739,12 +761,12 @@ export function awaitingRunHistory(view: WatchView, ack: { revision: number; run
     (run.id === ack.run.id ? run.status !== 'running' : run.startedAt > ack.run.startedAt));
 }
 
-export function watchBadge(badge?: WatchBadge) {
+export function watchBadge(badge?: WatchBadge, locale: Locale = 'ru') {
   if (!badge || badge.stale || (!badge.paused && !badge.failed)) return undefined;
   return {
     tone: badge.failed ? 'error' : 'paused',
     glyph: badge.failed ? '!' : 'Ⅱ',
-    label: [badge.failed && 'Ошибка наблюдения', badge.paused && 'Наблюдение на паузе'].filter(Boolean).join(' · '),
+    label: [badge.failed && t(locale, 'watchError'), badge.paused && t(locale, 'watchPaused')].filter(Boolean).join(' · '),
   } as const;
 }
 
@@ -752,24 +774,32 @@ export function automationUrl({ projectId, automationId }: WatchTarget) {
   return `/plugins/automations/automations/${encodeURIComponent(projectId)}/${encodeURIComponent(automationId)}`;
 }
 
-export const profilePresets = [
+const profilePresetKeys = [
   {
-    label: 'Пустой', name: '', instructions: '',
+    label: 'emptyPreset', name: '', instructions: '',
     avatar: { v: 1, kind: 'preset', presetId: 'lenses-v1-orbit', color: 'slate' },
   },
   {
-    label: 'Наблюдатель релизов и PR', name: 'Наблюдатель релизов и PR',
-    instructions: 'Своди изменения отслеживаемых релизов и pull request. Укажи событие, ссылку и что требует внимания. При автоматическом уведомлении опирайся на переданные факты.',
+    label: 'releaseWatcher', name: 'releaseWatcher',
+    instructions: 'releaseWatcherInstructions',
     avatar: { v: 1, kind: 'preset', presetId: 'lenses-v1-watch', color: 'amber' },
   },
   {
-    label: 'Ревьюер PR', name: 'Ревьюер PR',
-    instructions: 'Проверяй предложенные изменения на ошибки, регрессии и пробелы в тестах. Для каждого замечания укажи файл, условие воспроизведения и последствия. Отдельно перечисли непроверенное.',
+    label: 'prReviewer', name: 'prReviewer',
+    instructions: 'prReviewerInstructions',
     avatar: { v: 1, kind: 'preset', presetId: 'lenses-v1-prism', color: 'iris' },
   },
   {
-    label: 'Хранитель документации', name: 'Хранитель документации',
-    instructions: 'Сверяй документацию с поведением проекта. Указывай устаревшие места и источники, предлагай минимальные точные правки и сохраняй терминологию автора.',
+    label: 'docsKeeper', name: 'docsKeeper',
+    instructions: 'docsKeeperInstructions',
     avatar: { v: 1, kind: 'preset', presetId: 'lenses-v1-folio', color: 'jade' },
   },
-] as const satisfies readonly { label: string; name: string; instructions: string; avatar: AssistantAvatar }[];
+] as const satisfies readonly { label: MessageKey; name: MessageKey | ''; instructions: MessageKey | ''; avatar: AssistantAvatar }[];
+
+export function localizedProfilePresets(locale: Locale = 'ru') {
+  return profilePresetKeys.map(({ label, name, instructions, avatar }) => ({
+    label: t(locale, label), name: name ? t(locale, name) : '', instructions: instructions ? t(locale, instructions) : '', avatar,
+  }));
+}
+
+export const profilePresets = localizedProfilePresets();

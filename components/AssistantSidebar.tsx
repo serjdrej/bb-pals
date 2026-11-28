@@ -1,6 +1,7 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { AssistantProfile, AttentionSummary } from '../rpc.ts';
-import { clampSidebarWidth, finishSidebarDrag, fullTime, groupProfiles, profileGroups, profileStatus, relativeTime, rootAttention,
+import { clampSidebarWidth, finishSidebarDrag, fullTime, groupProfiles, profileGroupLabels, profileStatus, relativeTime, rootAttention,
   sidebarDragWidth, sidebarKeyWidth, sidebarWidths, syncSidebarRail, toggleSidebarRail, watchBadge,
   type SidebarRail, type WatchBadge } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
@@ -29,6 +30,7 @@ function ResizeHandle({ asideId, disabled, width, setWidth }: {
   width: number;
   setWidth(width: number): void;
 }) {
+  const { t } = useLocale();
   const handle = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; startX: number; startWidth: number; latestWidth: number } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -80,7 +82,7 @@ function ResizeHandle({ asideId, disabled, width, setWidth }: {
   return (
     <div ref={handle} className="assistants-splitter" role="separator" tabIndex={disabled ? -1 : 0} data-dragging={dragging}
       data-assistants-focus="sidebar-resize"
-      aria-label="Ширина списка помощников" aria-controls={asideId} aria-orientation="vertical"
+      aria-label={t('palListWidth')} aria-controls={asideId} aria-orientation="vertical"
       aria-valuemin={sidebarWidths.min} aria-valuemax={sidebarWidths.max} aria-valuenow={width}
       onPointerDown={start} onPointerMove={move} onPointerUp={finish}
       onPointerCancel={finish} onLostPointerCapture={finish} onKeyDown={resizeByKey} />
@@ -100,14 +102,15 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
   onEdit(): void;
   onInbox(): void;
 }) {
-  const relative = relativeTime(profile.updatedAt, now);
-  const full = fullTime(profile.updatedAt);
-  const editLabel = 'Настройки ' + profile.name;
-  const watch = watchBadge(badge);
+  const { locale, t } = useLocale();
+  const relative = relativeTime(profile.updatedAt, now, locale);
+  const full = fullTime(profile.updatedAt, locale);
+  const editLabel = t('palSettingsFor', { name: profile.name });
+  const watch = watchBadge(badge, locale);
   const watchText = watch ? ' · ' + watch.label : '';
-  const chat = rootAttention(attention);
+  const chat = rootAttention(attention, locale);
   const chatText = chat ? ' · ' + chat.label : '';
-  const inboxLabel = `Входящие помощника «${profile.name}»` + (attention ? ` · ${attention.open} открыто` : '');
+  const inboxLabel = t('palInbox', { name: profile.name }) + (attention ? t('openCountSuffix', { count: attention.open }) : '');
 
   return (
     <div className="assistants-row" data-selected={selected}>
@@ -169,6 +172,7 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
   assistantInboxId?: string;
   onInbox(id?: string): void;
 }) {
+  const { locale, t } = useLocale();
   const id = useId();
   const [width, setWidth] = useState(initialWidth);
   const [rail, setRail] = useState<SidebarRail>(() => ({ autoScope, expanded: false, preferredCollapsed: stored(collapsedKey) === 'true' }));
@@ -191,16 +195,16 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
     else if (fallback) fallback.focus({ preventScroll: true });
     else onFocusMainHeading();
   }, [groups, inbox, archiveOpen, collapsed, mobile, onFocusMainHeading]);
-  const toggleLabel = collapsed ? 'Развернуть список' : 'Свернуть список';
-  const inboxLabel = inbox ? `Входящие · ${inbox.open} открыто` : 'Входящие';
+  const toggleLabel = collapsed ? t('expandPalList') : t('collapsePalList');
+  const inboxLabel = inbox ? t('inboxOpenCount', { count: inbox.open }) : t('inbox');
   const urgent = attention?.urgent ?? inbox?.urgent ?? 0;
   const approvals = attention?.pendingApprovals ?? 0, tripped = attention?.tripped ?? 0;
   const todayCount = urgent + approvals + tripped;
-  const todayLabel = ['Сегодня', attention?.paused && 'Стоп-кран включён', approvals > 0 && `Одобрения L3: ${approvals}`,
-    urgent > 0 && `Срочное: ${urgent}`, tripped > 0 && `Растяжки: ${tripped}`].filter(Boolean).join(' · ');
+  const todayLabel = [t('today'), attention?.paused && t('emergencyPauseOn'), approvals > 0 && t('l3ApprovalCount', { count: approvals }),
+    urgent > 0 && t('urgentCount', { count: urgent }), tripped > 0 && t('tripwireCount', { count: tripped })].filter(Boolean).join(' · ');
 
   return (
-    <aside ref={sidebar} id={id} className="assistants-sidebar bg-card border-border" aria-label="Список помощников"
+    <aside ref={sidebar} id={id} className="assistants-sidebar bg-card border-border" aria-label={t('palList')}
       data-collapsed={collapsed} style={{ width }} onFocusCapture={event => {
         focused.current = event.target instanceof HTMLElement ? event.target : null;
       }} onBlurCapture={event => {
@@ -220,21 +224,21 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
             event.currentTarget.focus({ preventScroll: true });
           }}>⇄</button>
       </header>
-      <nav className="assistants-side-body" aria-label="Профили помощников" aria-busy={loading || undefined}>
+      <nav className="assistants-side-body" aria-label={t('palProfiles')} aria-busy={loading || undefined}>
         <button type="button" className="assistants-button assistants-side-inbox"
           aria-label={todayLabel} data-assistants-tip={todayLabel} data-assistants-focus="today" onClick={onToday}>
-          <PanelIcon name="aperture" size={18} /><span className="assistants-inbox-label">Сегодня</span>
+          <PanelIcon name="aperture" size={18} /><span className="assistants-inbox-label">{t('today')}</span>
           {attention?.paused ? <span className="assistants-inbox-count" data-urgent="true" aria-hidden="true">Ⅱ</span>
             : todayCount > 0 && <span className="assistants-inbox-count" data-urgent={urgent + approvals > 0}
               aria-hidden="true">{todayCount > 99 ? '99+' : todayCount}</span>}
         </button>
         <button type="button" className="assistants-button assistants-side-inbox" aria-current={inboxSelected ? 'page' : undefined}
           aria-label={inboxLabel} data-assistants-tip={inboxLabel} data-assistants-focus="inbox" onClick={() => onInbox()}>
-          <PanelIcon name="inbox" size={18} /><span className="assistants-inbox-label">Входящие</span>
+          <PanelIcon name="inbox" size={18} /><span className="assistants-inbox-label">{t('inbox')}</span>
           {inbox && (inbox.open > 0 || inbox.urgent > 0) && <span className="assistants-inbox-count" data-urgent={inbox.urgent > 0}
             aria-hidden="true">{inbox.open > 99 ? '99+' : inbox.open}</span>}
         </button>
-        {profileGroups.map(([key, label]) => {
+        {profileGroupLabels(locale).map(([key, label]) => {
           const profiles = groups[key];
           if (profiles.length === 0) return null;
           const groupId = `${id}-${key}`;
@@ -243,7 +247,7 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
             <section key={key} aria-label={label}>
               {key === 'archive' ? (
                 <button type="button" className="assistants-group assistants-archive" aria-expanded={archiveOpen}
-                  aria-controls={groupId} aria-label={`Архив, ${profiles.length}`} data-assistants-tip="Архив"
+                  aria-controls={groupId} aria-label={t('archiveCount', { count: profiles.length })} data-assistants-tip={t('archive')}
                   data-assistants-focus="sidebar-archive"
                   onClick={onArchiveToggle}>
                   <span className="assistants-archive-arrow"><PanelIcon name="chevron" size={13} /></span>
@@ -265,24 +269,24 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
             </section>
           );
         })}
-        {loading && <p className="assistants-sidebar-message" role="status">Загрузка помощников…</p>}
-        {attentionStale && attention && <p className="assistants-sidebar-message" role="status">Данные о внимании устарели.</p>}
-        {empty && <p className="assistants-sidebar-message">Пока нет профилей</p>}
+        {loading && <p className="assistants-sidebar-message" role="status">{t('loadingPals')}</p>}
+        {attentionStale && attention && <p className="assistants-sidebar-message" role="status">{t('staleAttention')}</p>}
+        {empty && <p className="assistants-sidebar-message">{t('noProfiles')}</p>}
         {notice && <p className="assistants-sidebar-message" role="status">{notice}</p>}
         {error && (
           <div className="assistants-sidebar-error">
-            <p role="alert">Не удалось загрузить список.</p>
+            <p role="alert">{t('listLoadFailed')}</p>
             <button type="button" className="assistants-button" disabled={fetching} onClick={onRetry}
-              aria-label="Повторить загрузку списка" data-assistants-tip="Повторить загрузку списка">
-              <PanelIcon name="reset" /><span>Повторить</span>
+              aria-label={t('retryList')} data-assistants-tip={t('retryList')}>
+              <PanelIcon name="reset" /><span>{t('retry')}</span>
             </button>
           </div>
         )}
       </nav>
       <div className="assistants-side-foot">
-        <button type="button" className="assistants-button" aria-label="Новый помощник" data-assistants-tip="Новый помощник"
+        <button type="button" className="assistants-button" aria-label={t('newPal')} data-assistants-tip={t('newPal')}
           data-assistants-focus="new" onClick={onNew}>
-          <PanelIcon name="plus" /><span>Новый помощник</span>
+          <PanelIcon name="plus" /><span>{t('newPal')}</span>
         </button>
       </div>
     </aside>

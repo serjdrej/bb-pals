@@ -1,3 +1,4 @@
+import { useLocale } from './LocaleContext.tsx';
 import type { CSSProperties } from 'react';
 import { useBbNavigate } from '@get-bb/plugin-sdk/app';
 import { avatarColorHex, resolveAvatarDisplay } from '../avatars.ts';
@@ -13,9 +14,9 @@ type TeamProps = {
 };
 
 const workStates = {
-  starting: 'Запускается', working: 'В работе', waiting_input: 'Ждёт ответа',
-  waiting_approval: 'Ждёт одобрения', uncertain: 'Запуск не подтверждён',
-};
+  starting: 'starting', working: 'working', waiting_input: 'waitingForReply',
+  waiting_approval: 'waitingForApproval', uncertain: 'startUnconfirmed',
+} as const;
 
 const waves = Array.from({ length: 34 }, (_, i) => {
   const y = i * 5 - 50;
@@ -25,6 +26,7 @@ const waves = Array.from({ length: 34 }, (_, i) => {
 export function TodayTeam({ profiles, statusOf, onOpen, data, pulse }: TeamProps & {
   data: TodaySnapshot; pulse: boolean;
 }) {
+  const { locale, t } = useLocale();
   const navigate = useBbNavigate();
   const active = profiles.filter(profile => !profile.archived);
   const archive = profiles.filter(profile => profile.archived);
@@ -36,21 +38,21 @@ export function TodayTeam({ profiles, statusOf, onOpen, data, pulse }: TeamProps
   function status(profile: AssistantProfile) {
     const jobs = work.filter(row => row.assistantId === profile.id);
     return <div className="today-status">
-      {waiting.has(profile.id) && <span className="today-wait">Ждёт одобрения</span>}
+      {waiting.has(profile.id) && <span className="today-wait">{t('waitingForApproval')}</span>}
       {jobs.map(row => row.threadId
-        ? <button key={row.requestId} title={workStates[row.status]} onClick={() => navigate.toThread(row.threadId!)}>
+        ? <button key={row.requestId} title={t(workStates[row.status])} onClick={() => navigate.toThread(row.threadId!)}>
             {row.level && row.level + ' · '}{row.title} ↗</button>
-        : <span key={row.requestId}>{workStates[row.status]} · {row.title}</span>)}
+        : <span key={row.requestId}>{t(workStates[row.status])} · {row.title}</span>)}
       {!jobs.length && !waiting.has(profile.id) && <span>{statusOf(profile).label}</span>}
     </div>;
   }
   function link(path: string, label: string, icon: 'gear' | 'reset' | 'chat', text = false) {
     return <PanelLink subPath={path} onNavigate={() => onOpen(path)} aria-label={label} title={label}
-      className={text ? 'today-chat' : 'today-icon'}><PanelIcon name={icon} />{text && 'Открыть чат'}</PanelLink>;
+      className={text ? 'today-chat' : 'today-icon'}><PanelIcon name={icon} />{text && t('openChat')}</PanelLink>;
   }
   function settings(p: AssistantProfile) {
-    return <span className="today-shortcuts">{link(p.id + '/routines', 'Рутины · ' + p.name, 'reset')}
-      {link(p.id + '/edit', 'Настройки · ' + p.name, 'gear')}</span>;
+    return <span className="today-shortcuts">{link(p.id + '/routines', t('palRoutineLink', { name: p.name }), 'reset')}
+      {link(p.id + '/edit', t('palSettingsLink', { name: p.name }), 'gear')}</span>;
   }
   function avatar(p: AssistantProfile, size: number) {
     return <AssistantAvatar profileId={p.id} avatar={p.avatar} size={size} />;
@@ -60,26 +62,26 @@ export function TodayTeam({ profiles, statusOf, onOpen, data, pulse }: TeamProps
   }
   return <>
     {pulse && active.length > 0 ? <table className="today-table">
-      <thead><tr>{['Имя и состояние', 'Уровень', 'Следующий запуск', 'Чат'].map(h => <th key={h}>{h}</th>)}</tr></thead>
+      <thead><tr>{[t('nameAndStatus'), t('level'), t('nextRun'), t('chat')].map(h => <th key={h}>{h}</th>)}</tr></thead>
       <tbody>{active.map(p => {
         const next = data.upcomingRoutines.find(row => row.assistantId === p.id);
         return <tr key={p.id}><td><div className="today-person">{avatar(p, 42)}<div>
           <PanelLink subPath={p.id} onNavigate={() => onOpen(p.id)} className="today-person-link"><strong>{p.name}</strong></PanelLink>
           {status(p)}</div></div></td><td>{level(p)}</td>
           <td>{next ? <PanelLink subPath={p.id + '/routines'} onNavigate={() => onOpen(p.id + '/routines')}>
-            {routineTime(next, data.asOf)}<small>{next.name}</small></PanelLink> : '—'}</td>
-          <td>{link(p.id, 'Открыть чат · ' + p.name, 'chat')}{settings(p)}</td></tr>;
+            {routineTime(next, data.asOf, locale)}<small>{next.name}</small></PanelLink> : '—'}</td>
+          <td>{link(p.id, t('palChatLink', { name: p.name }), 'chat')}{settings(p)}</td></tr>;
       })}</tbody></table> : <div className="today-cards">{active.map(p =>
         <article key={p.id} style={{ '--pal-color': avatarColorHex(resolveAvatarDisplay(p.id, p.avatar).color) } as CSSProperties}>
           <div className="today-portrait"><svg aria-hidden="true" className="today-waves" viewBox="0 0 620 124" preserveAspectRatio="none">{waves}</svg>
             {avatar(p, 85)}{level(p)}</div>
           <div className="today-bio"><div className="today-name"><h3>{p.name}</h3>{settings(p)}</div>
-            <div className="today-card-base">{status(p)}{link(p.id, 'Открыть чат · ' + p.name, 'chat', true)}</div></div>
+            <div className="today-card-base">{status(p)}{link(p.id, t('palChatLink', { name: p.name }), 'chat', true)}</div></div>
         </article>)}</div>}
     {work.filter(row => !visible.has(row.assistantId)).map(row => <p key={row.requestId}>
-      {row.assistantName} · {row.title} · {workStates[row.status]} {row.threadId &&
-        <button onClick={() => navigate.toThread(row.threadId!)}>Открыть тред ↗</button>}</p>)}
-    {archive.length > 0 && <details className="today-archive"><summary>Архив · {archive.length}</summary>
+      {row.assistantName} · {row.title} · {t(workStates[row.status])} {row.threadId &&
+        <button onClick={() => navigate.toThread(row.threadId!)}>{t('openThreadArrow')}</button>}</p>)}
+    {archive.length > 0 && <details className="today-archive"><summary>{t('archiveWithCount', { count: archive.length })}</summary>
       {archive.map(p => <PanelLink key={p.id} subPath={p.id} onNavigate={() => onOpen(p.id)}>{p.name}</PanelLink>)}</details>}
   </>;
 }

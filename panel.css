@@ -1177,6 +1177,32 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .assistants-console-fields > label { min-width: 0; display: grid; gap: 4px; }
 .assistants-console-fields .assistants-control { width: 100%; min-width: 0; background: var(--background); }
 .assistants-console-fields > :is(.assistants-console-actions, .assistants-console-error) { grid-column: 1 / -1; }
+.assistants-locale {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
+}
+.assistants-main-head > .assistants-locale { margin-inline-start: auto; }
+.today-popover > .assistants-locale { margin-block-end: 8px; }
+.assistants-locale button {
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.assistants-locale button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--foreground);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.assistants-locale button:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
 .assistants-console summary, .assistants-emergency summary { cursor: pointer; }
 .assistants-decisions-list summary > span { margin-block-start: 3px; }
 .assistants-decision-reason { display: block; }

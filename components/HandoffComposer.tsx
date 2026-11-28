@@ -1,3 +1,4 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { experimental_NewThreadComposer as NewThreadComposer, experimental_PluginRpcCallError as RpcCallError, experimental_useRpcQuery,
   useBbNavigate, useRpc, type NewThreadRequest } from '@get-bb/plugin-sdk/app';
@@ -10,7 +11,6 @@ import { ComposerCatalogState, useAssistantComposerDefaults } from './FirstChat.
 type Prepared = RpcData<'handoffPrepare'>;
 type Execution = Extract<RpcInput<'handoffSend'>, { kind: 'first' }>['execution'];
 type ActiveDraft = NonNullable<ReturnType<HandoffChannel['snapshot']>['active']>;
-const unknownDelivery = 'Результат неизвестен. Проверьте чат помощника и его очередь.';
 
 function FirstHandoffSettings({ draftKey, preferences, previous, comment, onSelect }: {
   draftKey: string;
@@ -19,23 +19,24 @@ function FirstHandoffSettings({ draftKey, preferences, previous, comment, onSele
   comment: string;
   onSelect(selection: { execution: Execution; comment: string }): void;
 }) {
+  const { t } = useLocale();
   const { props, waitingForCatalog, catalog } = useAssistantComposerDefaults(preferences);
   const [error, setError] = useState('');
   function select(request: NewThreadRequest) {
     const selection = firstHandoffSubmission(request);
     if (!selection) {
-      const message = 'Введите поручение от 1 до 2000 символов без вложений и упоминаний и выберите немедленный запуск.';
+      const message = t('handoffTaskInvalid');
       setError(message);
       throw new Error(message);
     }
     onSelect(selection);
   }
   return <div className="assistants-handoff-settings">
-    <p className="assistants-hint">Проверьте поручение и настройки запуска. После этого появится кнопка «Создать чат и передать».</p>
+    <p className="assistants-hint">{t('handoffCheckSettings')}</p>
     {waitingForCatalog && !previous
-      ? <ComposerCatalogState catalog={catalog} loadingLabel="Загрузка настроек первого чата…" />
+      ? <ComposerCatalogState catalog={catalog} loadingLabel={t('loadingFirstChatSettings')} />
       : <NewThreadComposer className="assistants-first-composer" layout="document" draftKey={draftKey} focusRequest={1}
-        initialPrompt={comment} placeholder="Поручение помощнику…" {...props}
+        initialPrompt={comment} placeholder={t('handoffTaskPlaceholder')} {...props}
         {...(previous && { defaultProjectId: previous.projectId, defaultEnvironment: previous.environment,
           defaultProviderId: previous.providerId, defaultModel: previous.model, defaultReasoningLevel: previous.reasoningLevel,
           defaultServiceTier: previous.serviceTier, defaultPermissionMode: previous.permissionMode })}
@@ -45,28 +46,30 @@ function FirstHandoffSettings({ draftKey, preferences, previous, comment, onSele
 }
 
 function PreviewCard({ preview }: { preview: Prepared['preview'] }) {
+  const { t } = useLocale();
   const token = `@thread:${preview.threadId}`;
   return <section className="assistants-handoff-preview">
-    <h3>{preview.kind === 'thread' ? 'Карточка треда и последний ответ' :
-      `Сообщение №${preview.seq} · ${preview.role === 'user' ? 'Пользователь' : 'Ассистент'}`}</h3>
+    <h3>{preview.kind === 'thread' ? t('threadCardAndReply') :
+      t('messagePreviewTitle', { number: preview.seq, role: preview.role === 'user' ? t('user') : t('assistantRole') })}</h3>
     <pre>{token}{preview.kind === 'message' && ` (${token}#msg=${preview.seq})`}{'\n\n'}{preview.attachment}</pre>
-    {preview.truncated && <p className="assistants-hint">Текст предпросмотра усечён.</p>}
+    {preview.truncated && <p className="assistants-hint">{t('previewTruncated')}</p>}
   </section>;
 }
 
 function SourcePreview({ source, onWholeMessage }: { source: HandoffSource; onWholeMessage(): void }) {
+  const { t } = useLocale();
   const { data, error, isFetching, refetch } = experimental_useRpcQuery({
     contract: assistantsRpc, method: 'handoffPreview', input: { source },
   });
   if (error || data?.ok === false) return <div>
-    <p role="alert" className="assistants-error">{data?.ok === false ? data.message : 'Не удалось загрузить предпросмотр.'}</p>
+    <p role="alert" className="assistants-error">{data?.ok === false ? data.message : t('previewLoadFailed')}</p>
     {data?.ok === false && data.code === 'SELECTION_MISMATCH'
-      ? <button type="button" className="assistants-button" onClick={onWholeMessage}>Предпросмотреть целое сообщение</button>
+      ? <button type="button" className="assistants-button" onClick={onWholeMessage}>{t('previewWholeMessage')}</button>
       : <button type="button" className="assistants-button" disabled={isFetching}
-          onClick={() => void refetch()}>Обновить предпросмотр</button>}
+          onClick={() => void refetch()}>{t('refreshPreview')}</button>}
   </div>;
   return data?.ok ? <PreviewCard preview={data.data} /> :
-    <p role="status">Подготовка предпросмотра…</p>;
+    <p role="status">{t('preparingPreview')}</p>;
 }
 
 function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retryAccess, visible, onClose }: {
@@ -79,6 +82,7 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
   visible: boolean;
   onClose(): void;
 }) {
+  const { t } = useLocale();
   const { draft, comment, sending, outcome, execution } = active;
   const { source, assistantId = '' } = draft;
   const selectionTooLong = !!(draft.source && draft.selectionTooLong);
@@ -106,7 +110,7 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
   const cleaned = handoffComment(comment);
   const count = Array.from(cleaned).length;
   const validComment = count > 0 && count <= handoffLimits.comment;
-  const ask = source?.kind === 'message' ? 'Что сделать с этим сообщением?' : 'Что сделать с контекстом?';
+  const ask = source?.kind === 'message' ? t('whatToDoWithMessage') : t('whatToDoWithContext');
 
   useLayoutEffect(() => {
     if (visible) (textarea.current ?? closeButton.current)?.focus({ preventScroll: true });
@@ -125,7 +129,7 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
       if (!cancelled) setReply({ key, result });
     }, () => {
       if (!cancelled) setReply({ key, result: { ok: false, code: 'UNAVAILABLE', retryable: true,
-        message: 'Не удалось подготовить передачу.' } });
+        message: t('handoffPrepareFailed') } });
     });
     return () => { cancelled = true; };
   }, [key, outcome, selectedId, selectionTooLong, source, sourceDenied]);
@@ -163,9 +167,9 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
       }
     }).catch((error: unknown) => {
       if (error instanceof RpcCallError && error.code === 'invalid_input') {
-        setSendError('BB отклонил параметры передачи. Откройте новый предпросмотр.');
+        setSendError(t('handoffInputRejected'));
         setNeedsFresh(true);
-      } else channel.update(draft.id, { outcome: { delivery: 'uncertain', message: unknownDelivery } });
+      } else channel.update(draft.id, { outcome: { delivery: 'uncertain', message: t('deliveryUnknown') } });
     }).finally(() => {
       submission.current = null;
       channel.update(draft.id, { sending: false });
@@ -185,44 +189,44 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
         {prepared?.destination.kind === 'existing'
           ? <button type="button" className="assistants-button" onClick={() => {
             if (prepared.destination.kind === 'existing') openChat(prepared.destination.rootThreadId);
-          }}>Открыть чат помощника</button>
+          }}>{t('openPalChat')}</button>
           : <button type="button" className="assistants-button" onClick={() => {
             onClose();
             navigate.toPluginPanel('assistants', { subPath: assistantId });
-          }}>Открыть профиль помощника</button>}
+          }}>{t('openPalProfile')}</button>}
       </div> : <div className="assistants-actions">
-        <p role="status">{outcome.delivery === 'queued' ? 'В очереди' : outcome.delivery === 'started' ? 'Чат создан, поручение передано' : 'Отправлено'}</p>
+        <p role="status">{outcome.delivery === 'queued' ? t('queued') : outcome.delivery === 'started' ? t('chatStartedAndSent') : t('sent')}</p>
         <button type="button" className="assistants-button assistants-primary" onClick={() => openChat(outcome.threadId)}>
-          Открыть чат помощника
+          {t('openPalChat')}
         </button>
       </div>
-    ) : !source ? <p role="alert">Черновик истёк или утрачен. Повторите действие в исходном треде.</p>
+    ) : !source ? <p role="alert">{t('draftLost')}</p>
       : sourceDenied ? <>
-        <p role="status">{sourceAccess === 'denied' ? 'Передача из этого треда недоступна.' :
-          sourceAccess === 'loading' ? 'Проверка исходного треда…' : 'Не удалось проверить исходный тред.'}</p>
-        {sourceAccess === 'error' && <button type="button" className="assistants-button" onClick={retryAccess}>Повторить</button>}
+        <p role="status">{sourceAccess === 'denied' ? t('handoffSourceDenied') :
+          sourceAccess === 'loading' ? t('checkingSource') : t('sourceCheckFailed')}</p>
+        {sourceAccess === 'error' && <button type="button" className="assistants-button" onClick={retryAccess}>{t('retry')}</button>}
         {comment && <p className="assistants-handoff-retained">{comment}</p>}
       </> : <>
-      <label className="assistants-field">Помощник
+      <label className="assistants-field">{t('pal')}
         <select className="assistants-control" disabled={sending || loading} value={profile?.id ?? ''} onChange={event => {
           channel.edit({ ...draft, assistantId: event.target.value });
           resetPreparation();
         }}>
-          <option value="">{loading ? 'Загрузка помощников…' : 'Выберите помощника'}</option>
+          <option value="">{loading ? t('loadingPals') : t('choosePal')}</option>
           {profiles.filter(handoffRecipientAvailable).map(item => <option key={item.id} value={item.id}>
-            {item.name} · {item.threadId ? 'существующий чат' : 'первый чат'}
+            {item.name} · {item.threadId ? t('existingChat') : t('firstChat')}
           </option>)}
         </select>
       </label>
       {prepared ? <PreviewCard preview={prepared.preview} /> :
         !selectionTooLong && !prepareError && <SourcePreview source={source} onWholeMessage={prepareWholeMessage} />}
-      {profile && reply?.key !== key && !selectionTooLong && <p role="status">Проверка получателя…</p>}
-      {selectionTooLong && <p role="alert" className="assistants-error">Выделение слишком длинное. Выделите более короткий фрагмент.</p>}
+      {profile && reply?.key !== key && !selectionTooLong && <p role="status">{t('checkingRecipient')}</p>}
+      {selectionTooLong && <p role="alert" className="assistants-error">{t('selectionTooLong')}</p>}
       {prepareError && <p role="alert" className="assistants-error">{prepareError.message}</p>}
       {(selectionTooLong || prepareError?.code === 'SELECTION_MISMATCH') &&
-        <button type="button" className="assistants-button" onClick={prepareWholeMessage}>Предпросмотреть целое сообщение</button>}
+        <button type="button" className="assistants-button" onClick={prepareWholeMessage}>{t('previewWholeMessage')}</button>}
       {prepareError && prepareError.code !== 'SELECTION_MISMATCH' && <button type="button" className="assistants-button"
-        onClick={resetPreparation}>Обновить предпросмотр</button>}
+        onClick={resetPreparation}>{t('refreshPreview')}</button>}
       {!editingSettings && <>
         <label className="assistants-field">{ask}
           <textarea ref={textarea} className="assistants-control" rows={3} value={comment} disabled={sending}
@@ -238,20 +242,20 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
           preferences={prepared.destination.preferences} previous={execution} comment={comment}
           onSelect={selection => { channel.update(draft.id, selection); setSettings(false); }} />
           : <button type="button" className="assistants-button" disabled={sending} onClick={() => setSettings(true)}>
-            {execution ? 'Изменить настройки запуска' : 'Выбрать настройки запуска'}
+            {execution ? t('editLaunchSettings') : t('chooseLaunchSettings')}
           </button>}
       </>}
       {sendError && <p role="alert" className="assistants-error">{sendError}</p>}
-      {needsFresh && <button type="button" className="assistants-button" onClick={resetPreparation}>Обновить предпросмотр</button>}
+      {needsFresh && <button type="button" className="assistants-button" onClick={resetPreparation}>{t('refreshPreview')}</button>}
       {prepared?.destination.kind === 'first' && execution && !settings && !needsFresh &&
-        <p className="assistants-hint">Получатель · {profile?.name}</p>}
+        <p className="assistants-hint">{t('recipient', { name: profile?.name ?? '' })}</p>}
     </>}
     <div className="assistants-actions">
       {!outcome && prepared && !needsFresh && (prepared.destination.kind === 'existing' || (execution && !settings)) &&
         <button ref={confirmButton} type="button" className="assistants-button assistants-primary" disabled={sending || !validComment}
-          onClick={send}>{sending ? 'Передача…' : prepared.destination.kind === 'first' ? 'Создать чат и передать' : `Отправить ${profile?.name}`}</button>}
+          onClick={send}>{sending ? t('sendingHandoff') : prepared.destination.kind === 'first' ? t('startChatAndHandOff') : t('sendToPal', { name: profile?.name ?? '' })}</button>}
       <button ref={closeButton} type="button" className="assistants-button" disabled={sending} onClick={onClose}>
-        {outcome ? 'Закрыть' : 'Отмена'}
+        {outcome ? t('close') : t('cancel')}
       </button>
     </div>
   </div>;
@@ -266,6 +270,7 @@ export function HandoffComposer({ channel, profiles, loading, listError, onRefre
   visible?: boolean;
   onClose(): void;
 }) {
+  const { t } = useLocale();
   const { active, incoming } = useSyncExternalStore(channel.subscribe, channel.snapshot);
   const keepButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -278,7 +283,7 @@ export function HandoffComposer({ channel, profiles, loading, listError, onRefre
     eligibility.isFetching || eligibility.isLoading ? 'loading' :
     eligibility.error || !eligibility.data?.ok ? 'error' : 'denied';
   if (!active) return null;
-  return <section aria-label="Передать помощнику" className="assistants-handoff"
+  return <section aria-label={t('handoffToPal')} className="assistants-handoff"
     onKeyDown={event => {
       if (event.key !== 'Escape' || event.defaultPrevented || active.sending) return;
       event.preventDefault();
@@ -287,15 +292,15 @@ export function HandoffComposer({ channel, profiles, loading, listError, onRefre
       else onClose();
     }}>
     {incoming && <div className="assistants-item-inset assistants-handoff-conflict">
-      <p role="alert">Уже открыта передача. Какой черновик открыть?</p>
+      <p role="alert">{t('handoffAlreadyOpen')}</p>
       <div className="assistants-actions">
-        <button ref={keepButton} type="button" className="assistants-button" onClick={() => channel.keep()}>Сохранить текущий черновик</button>
-        <button type="button" className="assistants-button" disabled={active.sending} onClick={() => channel.replace()}>Заменить новым</button>
+        <button ref={keepButton} type="button" className="assistants-button" onClick={() => channel.keep()}>{t('keepCurrentDraft')}</button>
+        <button type="button" className="assistants-button" disabled={active.sending} onClick={() => channel.replace()}>{t('replaceDraft')}</button>
       </div>
     </div>}
     {listError && <div className="assistants-query-error">
-      <p role="status">Не удалось обновить список помощников.</p>
-      <button type="button" className="assistants-button" onClick={onRefresh}>Повторить</button>
+      <p role="status">{t('palsRefreshFailed')}</p>
+      <button type="button" className="assistants-button" onClick={onRefresh}>{t('retry')}</button>
     </div>}
     <div inert={!!incoming}>
       <HandoffEditor key={active.draft.id} channel={channel} active={active} profiles={profiles} loading={loading}

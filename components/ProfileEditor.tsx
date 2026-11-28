@@ -1,9 +1,10 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type Ref, type SetStateAction } from 'react';
 import {
   experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc, type PluginRpcResult,
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantAvatar, type AssistantBlueprint, type AssistantPreferences, type AssistantProfile } from '../rpc.ts';
-import { fullTime, omitUndefined, profilePresets } from '../ui-logic.ts';
+import { fullTime, omitUndefined, localizedProfilePresets, profilePresets } from '../ui-logic.ts';
 import { AssistantAvatar as Avatar } from './AssistantAvatar.tsx';
 import { AvatarPicker } from './AvatarPicker.tsx';
 import { PushSettings } from './PushSettings.tsx';
@@ -12,7 +13,6 @@ import { SaveAsTemplateDialog } from './SaveAsTemplateDialog.tsx';
 import { ProjectModelPicker } from './ProjectModelPicker.tsx';
 
 export const defaultPreferences: AssistantPreferences = { projectId: null, hostId: null, model: null };
-const defaultLabel = 'По умолчанию в BB';
 const instructionLimit = 3500;
 
 class ProfileActionError extends Error {}
@@ -23,16 +23,18 @@ export function FirstChatPreferences({ value, onChange, disabled, modelRationale
   disabled: boolean;
   modelRationale?: { value: string; onChange(value: string): void };
 }) {
+  const { t } = useLocale();
   const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {} });
+  const defaultLabel = t('bbDefault');
   const [selectingModel, setSelectingModel] = useState(!!value.model);
   const fields = [
-    ['projectId', 'Проект', catalog.data?.projects ?? []],
-    ['hostId', 'Машина', catalog.data?.hosts ?? []],
+    ['projectId', t('project'), catalog.data?.projects ?? []],
+    ['hostId', t('host'), catalog.data?.hosts ?? []],
   ] as const;
 
   return (
     <details className="assistants-preferences" open>
-      <summary>Настройки первого чата</summary>
+      <summary>{t('firstChatSettings')}</summary>
       <fieldset disabled={disabled} className="min-w-0">
         <div className="assistants-columns">
           {fields.map(([key, label, options]) => {
@@ -54,7 +56,7 @@ export function FirstChatPreferences({ value, onChange, disabled, modelRationale
           })}
         </div>
         <div className="assistants-field">
-          <span>Модель</span>
+          <span>{t('model')}</span>
           <div className="assistants-model">
             {selectingModel ? (
               <>
@@ -74,20 +76,20 @@ export function FirstChatPreferences({ value, onChange, disabled, modelRationale
             ) : (
               <>
                 <span className="text-muted-foreground">{defaultLabel}</span>
-                <button type="button" className="assistants-button" onClick={() => setSelectingModel(true)}>Выбрать модель</button>
+                <button type="button" className="assistants-button" onClick={() => setSelectingModel(true)}>{t('chooseModel')}</button>
               </>
             )}
           </div>
-          {modelRationale && <label className="assistants-field">Почему выбрана эта модель
+          {modelRationale && <label className="assistants-field">{t('modelRationale')}
             <textarea className="assistants-control" rows={2} maxLength={240} value={modelRationale.value}
               onChange={event => modelRationale.onChange(event.target.value)} />
           </label>}
         </div>
         {catalog.error && (
           <div className="assistants-query-error">
-            <p role="alert" className="assistants-error">Не удалось загрузить проекты и машины.</p>
+            <p role="alert" className="assistants-error">{t('projectsAndHostsFailed')}</p>
             <button type="button" className="assistants-button" disabled={catalog.isFetching}
-              onClick={() => void catalog.refetch()}>Повторить</button>
+              onClick={() => void catalog.refetch()}>{t('retry')}</button>
           </div>
         )}
       </fieldset>
@@ -107,26 +109,27 @@ function ProfileFields({ id, value, onChange, disabled, nameField, nameError, pr
   preferences?: boolean;
   children?: ReactNode;
 }) {
+  const { t } = useLocale();
   const inputId = useId();
   return <>
     <label className="assistants-field">
-      Имя помощника
+      {t('palName')}
       <input ref={nameField} className="assistants-control" value={value.name} required maxLength={80} disabled={disabled}
         data-assistants-focus="editor-name" aria-invalid={nameError}
         aria-describedby={nameError ? inputId + '-name-error' : undefined}
         onChange={event => onChange({ name: event.target.value })} />
-      {nameError && <span id={inputId + '-name-error'} className="assistants-error" role="alert">Введите имя помощника.</span>}
+      {nameError && <span id={inputId + '-name-error'} className="assistants-error" role="alert">{t('palNameRequired')}</span>}
     </label>
     <AvatarPicker id={id} name={value.name} avatar={value.avatar} disabled={disabled}
       onChange={update => onChange({ avatar: typeof update === 'function' ? update(value.avatar) : update })} />
     <div className="assistants-field">
       <div className="assistants-field-line">
-        <label htmlFor={inputId}>Инструкции / SOP</label>
+        <label htmlFor={inputId}>{t('instructions')}</label>
         <span className="assistants-counter">{value.instructions.length} / {instructionLimit}</span>
       </div>
       <textarea className="assistants-control" id={inputId} value={value.instructions}
         rows={3} maxLength={instructionLimit} disabled={disabled}
-        placeholder="Как помощнику отвечать и на что обращать внимание"
+        placeholder={t('instructionsPlaceholder')}
         onChange={event => onChange({ instructions: event.target.value })} />
       {children}
     </div>
@@ -139,14 +142,14 @@ type Preset = (typeof profilePresets)[number];
 type ArchivePreview = Extract<PluginRpcResult<typeof assistantsRpc.archivePreview>, { ok: true }>['data'];
 
 const archiveWatchLabels = {
-  enabled: 'Расписание активно.',
-  paused: 'Расписание на паузе.',
-  unbound: 'Наблюдение не привязано.',
-  unknown: 'Состояние связанного расписания неизвестно.',
-};
+  enabled: 'scheduleActive',
+  paused: 'schedulePaused',
+  unbound: 'watchNotLinked',
+  unknown: 'linkedScheduleUnknown',
+} as const;
 const archiveRoutineLabels = {
-  enabled: 'Будет приостановлена', paused: 'На паузе', unbound: 'Расписание не привязано', error: 'Требует проверки',
-};
+  enabled: 'willPause', paused: 'paused', unbound: 'scheduleNotLinked', error: 'needsCheck',
+} as const;
 
 type ProfileEditorProps = {
   profile?: AssistantProfile;
@@ -168,6 +171,7 @@ export function ProfileEditor(props: ProfileEditorProps | { imported: Parameters
 
 function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onRoutines,
   onAdapt }: ProfileEditorProps) {
+  const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [id] = useState(() => profile?.id ?? 'asst_' + crypto.randomUUID());
@@ -266,7 +270,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         return;
       }
       await onSaved(id);
-    }, 'Не удалось сохранить профиль.');
+    }, t('saveProfileFailed'));
   }
 
   function resolveProfileConflict(latest: AssistantProfile, useLatest: boolean) {
@@ -296,7 +300,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         throw cause;
       }
       await onDiscarded(id);
-    }, 'Не удалось удалить черновик.');
+    }, t('deleteDraftFailed'));
   }
 
   function applyPreset(next: Preset, keepEdits = false) {
@@ -310,7 +314,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   }
 
   function choosePreset(next: Preset) {
-    if (next === preset) {
+    if (next.avatar.presetId === preset.avatar.presetId) {
       setNextPreset(undefined);
       if (next.name === '') nameField.current?.focus();
       return;
@@ -329,7 +333,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
       const response = await rpc.call('cloneProfile', { id, draftId: request.draftId }).catch(() => undefined);
       if (!response) {
         request.uncertain = true;
-        if (!await recoverDraft()) throw new ProfileActionError('Не удалось подтвердить создание черновика. Повторите клонирование.');
+        if (!await recoverDraft()) throw new ProfileActionError(t('cloneDraftUnconfirmed'));
       } else if (!response.ok) {
         if (!(response.code === 'CONFLICT' && request.uncertain && await recoverDraft())) {
           throw new ProfileActionError(response.message);
@@ -337,7 +341,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
       }
       request.uncertain = true;
       await onCloned(request.draftId);
-    }, 'Не удалось клонировать профиль.');
+    }, t('cloneProfileFailed'));
   }
 
   function cancelArchive() {
@@ -352,7 +356,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
       if (!response.ok) throw new ProfileActionError(response.message);
       if (response.data.threadId !== profile?.threadId) {
         await onRefresh();
-        throw new ProfileActionError('Чат профиля изменился. Повторите запрос.');
+        throw new ProfileActionError(t('profileChatChanged'));
       }
       if (response.data.archived) {
         await onArchived(id);
@@ -362,7 +366,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         ? await rpc.call('watchGet', { id }).catch(() => undefined)
         : undefined;
       setArchive({ preview: response.data, mode: watch?.ok && watch.data.state === 'ready' ? watch.data.mode : undefined });
-    }, 'Не удалось проверить последствия архивации.');
+    }, t('archivePreviewFailed'));
   }
 
   function setArchived(archived: boolean, expectedThreadId: string) {
@@ -378,17 +382,17 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
       let notice: string | undefined;
       if (archived && preview?.mode === 'agent') {
         const watch = await rpc.call('watchGet', { id }).catch(() => undefined);
-        notice = archiveWatchLabels[watch?.ok && watch.data.state === 'ready' ? (watch.data.enabled ? 'enabled' : 'paused') : 'unknown'];
+        notice = t(archiveWatchLabels[watch?.ok && watch.data.state === 'ready' ? (watch.data.enabled ? 'enabled' : 'paused') : 'unknown']);
       }
       if (response.data.routineFailures?.length) {
         const failed = response.data.routineFailures.map(({ routineId, code }) => {
           const name = preview?.preview.routines?.find(row => row.routineId === routineId)?.name ?? routineId;
           return `${name} (${code})`;
         }).join(', ');
-        notice = [notice, 'Не удалось приостановить рутины · ' + failed].filter(Boolean).join(' · ');
+        notice = [notice, t('archiveRoutinesFailed') + failed].filter(Boolean).join(' · ');
       }
       await onArchived(response.data.id, notice);
-    }, archived ? 'Не удалось архивировать чат.' : 'Не удалось вернуть чат из архива.');
+    }, archived ? t('archiveFailed') : t('restoreFailed'));
   }
 
   return (
@@ -402,21 +406,21 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           else setNextPreset(undefined);
         }
       }}>
-        <h2 className="assistants-page-title">{profile ? 'Настройки помощника' : 'Новый помощник'}</h2>
+        <h2 className="assistants-page-title">{profile ? t('palSettings') : t('newPal')}</h2>
         {!profile && <fieldset className="assistants-presets" disabled={busy}>
-          <legend>Пресеты</legend>
+          <legend>{t('presets')}</legend>
           <div className="assistants-preset-options">
-            {profilePresets.map(item => (
-              <button key={item.label} type="button" className="assistants-button" aria-pressed={item === preset}
+            {localizedProfilePresets(locale).map(item => (
+              <button key={item.avatar.presetId} type="button" className="assistants-button" aria-pressed={item.avatar.presetId === preset.avatar.presetId}
                 onClick={() => choosePreset(item)}>
                 <Avatar profileId={id} avatar={item.avatar} size={24} />{item.label}
               </button>
             ))}
           </div>
-          {nextPreset && <div className="assistants-confirm" role="group" aria-label="Смена пресета">
-            <span>Применить «{nextPreset.label}» к полям, которые вы изменили?</span>
-            <button type="button" className="assistants-button" onClick={() => applyPreset(nextPreset)}>Заменить изменённые поля</button>
-            <button type="button" className="assistants-button" onClick={() => applyPreset(nextPreset, true)}>Оставить свой ввод</button>
+          {nextPreset && <div className="assistants-confirm" role="group" aria-label={t('changePreset')}>
+            <span>{t('applyPresetToEdits', { preset: nextPreset.label })}</span>
+            <button type="button" className="assistants-button" onClick={() => applyPreset(nextPreset)}>{t('replaceEditedFields')}</button>
+            <button type="button" className="assistants-button" onClick={() => applyPreset(nextPreset, true)}>{t('keepYourInput')}</button>
           </div>}
         </fieldset>}
         <ProfileFields id={id} value={{ name, instructions, avatar, preferences }} disabled={busy}
@@ -427,75 +431,75 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
             if (patch.preferences) setPreferences(patch.preferences);
           }}>
           {profile && <p className="assistants-hint">
-            Ревизия {instructionsBase.revision} · {instructionsBase.updatedAt === null ? 'До обновления на 0.5.1' : fullTime(instructionsBase.updatedAt)}
+            {t('revision')} {instructionsBase.revision} · {instructionsBase.updatedAt === null ? t('beforeUpdate051') : fullTime(instructionsBase.updatedAt, locale)}
           </p>}
           {instructionsConflict && <div className="assistants-item-inset">
-            <p role="alert">Профиль изменился после открытия редактора. Ваш ввод сохранён.</p>
-            <p className="assistants-hint">«{instructionsConflict.name}» · Ревизия {instructionsConflict.profileRevision} · {
-              instructionsConflict.instructionsUpdatedAt === null ? 'До обновления на 0.5.1' : fullTime(instructionsConflict.instructionsUpdatedAt)
+            <p role="alert">{t('profileChanged')}</p>
+            <p className="assistants-hint">{t('profileRevision', { name: instructionsConflict.name, revision: instructionsConflict.profileRevision })} · {
+              instructionsConflict.instructionsUpdatedAt === null ? t('beforeUpdate051') : fullTime(instructionsConflict.instructionsUpdatedAt, locale)
             }</p>
-            <p className="assistants-note-body">{instructionsConflict.instructions || 'Инструкции пусты'}</p>
+            <p className="assistants-note-body">{instructionsConflict.instructions || t('noInstructions')}</p>
             <div className="assistants-actions">
               <button type="button" className="assistants-button" disabled={busy}
-                onClick={() => resolveProfileConflict(instructionsConflict, false)}>Оставить мой ввод</button>
+                onClick={() => resolveProfileConflict(instructionsConflict, false)}>{t('keepMyInput')}</button>
               <button type="button" className="assistants-button" disabled={busy}
-                onClick={() => resolveProfileConflict(instructionsConflict, true)}>Взять текущий профиль</button>
+                onClick={() => resolveProfileConflict(instructionsConflict, true)}>{t('useCurrentProfile')}</button>
             </div>
           </div>}
           {profile?.threadId && (
-            <p className="assistants-hint">Инструкции применятся при следующем запуске сессии провайдера.</p>
+            <p className="assistants-hint">{t('newSessionInstructions')}</p>
           )}
         </ProfileFields>
         <div className="assistants-form-end">
           {error && <p role="alert" className="assistants-error">{error}</p>}
           <div className="assistants-actions">
             <button type="submit" className="assistants-button assistants-primary"
-              disabled={busy || confirming || !!preview || !!nextPreset || !!instructionsConflict}>Сохранить профиль</button>
-            <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={onCancel}>Отмена</button>
+              disabled={busy || confirming || !!preview || !!nextPreset || !!instructionsConflict}>{t('saveProfile')}</button>
+            <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={onCancel}>{t('cancel')}</button>
             {canDiscard && !confirming && (
               <button ref={discardButton} type="button" className="assistants-button assistants-quiet assistants-danger assistants-discard"
-                disabled={busy} onClick={() => setConfirmDiscard(true)}>Удалить черновик</button>
+                disabled={busy} onClick={() => setConfirmDiscard(true)}>{t('deleteDraft')}</button>
             )}
           </div>
           {confirming && (
-            <div className="assistants-confirm" role="group" aria-label="Подтверждение удаления">
-              <span>Удалить черновик «{profile?.name}»?</span>
-              <button ref={keepButton} type="button" className="assistants-button" disabled={busy} onClick={keep}>Оставить</button>
-              <button type="button" className="assistants-button assistants-danger" disabled={busy} onClick={discard}>Удалить</button>
+            <div className="assistants-confirm" role="group" aria-label={t('confirmDelete')}>
+              <span>{t('deleteNamedDraft', { name: profile?.name ?? '' })}</span>
+              <button ref={keepButton} type="button" className="assistants-button" disabled={busy} onClick={keep}>{t('keep')}</button>
+              <button type="button" className="assistants-button assistants-danger" disabled={busy} onClick={discard}>{t('delete')}</button>
             </div>
           )}
         </div>
         {profile && <div className="assistants-profile-lifecycle">
           {onAdapt && !profile.archived && <button type="button" className="assistants-button"
-            disabled={busy || dirty || confirming || !!preview || !!profile.rootStartPending} onClick={onAdapt}>Адаптировать через интервью</button>}
+            disabled={busy || dirty || confirming || !!preview || !!profile.rootStartPending} onClick={onAdapt}>{t('adaptViaInterview')}</button>}
           <button type="button" className="assistants-button" disabled={busy || confirming || !!preview}
-            onClick={() => setSavingTemplate(true)}>Сохранить как шаблон</button>
+            onClick={() => setSavingTemplate(true)}>{t('saveAsTemplate')}</button>
           <button type="button" className="assistants-button" disabled={busy || confirming || !!preview} onClick={clone}>
-            {dirty ? 'Клонировать сохранённый профиль' : 'Клонировать профиль'}
+            {dirty ? t('cloneSavedProfile') : t('cloneProfile')}
           </button>
           {profile.threadId && !preview && (profile.archived ? (
             <button ref={archiveButton} type="button" className="assistants-button" disabled={busy}
-              onClick={() => setArchived(false, profile.threadId!)}>Вернуть из архива</button>
+              onClick={() => setArchived(false, profile.threadId!)}>{t('restoreFromArchive')}</button>
           ) : (
             <button ref={archiveButton} type="button" className="assistants-button assistants-danger" disabled={busy}
-              onClick={prepareArchive}>В архив</button>
+              onClick={prepareArchive}>{t('archiveAction')}</button>
           ))}
           {preview && (
-            <div className="assistants-confirm assistants-archive-confirm" role="group" aria-label="Подтверждение архивации">
-              <p>Видимые зависимые треды · {preview.preview.visibleDependentCount ?? 'число недоступно'}. Вместе с чатом BB может архивировать и скрытые зависимые треды.</p>
-              <p>{archiveWatchLabels[preview.preview.watch]}</p>
+            <div className="assistants-confirm assistants-archive-confirm" role="group" aria-label={t('confirmArchive')}>
+              <p>{t('dependentThreadsPrefix')} {preview.preview.visibleDependentCount ?? t('countUnavailable')}{t('archiveDependentThreads')}</p>
+              <p>{t(archiveWatchLabels[preview.preview.watch])}</p>
               {!!preview.preview.routines?.length && <ul>{preview.preview.routines.map(row =>
-                <li key={row.routineId}>{row.name} · {archiveRoutineLabels[row.state]}</li>)}</ul>}
+                <li key={row.routineId}>{row.name} · {t(archiveRoutineLabels[row.state])}</li>)}</ul>}
               {preview.preview.watch === 'enabled' && (preview.mode === 'script'
-                ? <p>Расписание продолжит запускаться и может попытаться отправить сообщение в архивный чат</p>
-                : preview.mode === 'agent' ? <p>BB может отключить расписание, если чат указан получателем.</p>
-                  : <p>Сценарий может продолжить запуски после архивации чата.</p>)}
+                ? <p>{t('scheduleMaySendToArchivedChat')}</p>
+                : preview.mode === 'agent' ? <p>{t('scheduleMayDisable')}</p>
+                  : <p>{t('scriptMayKeepRunning')}</p>)}
               <div className="assistants-actions">
-                <button ref={cancelArchiveButton} type="button" className="assistants-button" disabled={busy} onClick={cancelArchive}>Оставить</button>
+                <button ref={cancelArchiveButton} type="button" className="assistants-button" disabled={busy} onClick={cancelArchive}>{t('keep')}</button>
                 {(preview.preview.watch !== 'unbound' || !!preview.preview.routines?.length) &&
-                  <button type="button" className="assistants-button" disabled={busy} onClick={onRoutines}>Открыть рутины</button>}
+                  <button type="button" className="assistants-button" disabled={busy} onClick={onRoutines}>{t('openRoutines')}</button>}
                 <button type="button" className="assistants-button assistants-danger" disabled={busy}
-                  onClick={() => setArchived(true, preview.preview.threadId)}>Архивировать чат</button>
+                  onClick={() => setArchived(true, preview.preview.threadId)}>{t('archiveChat')}</button>
               </div>
             </div>
           )}

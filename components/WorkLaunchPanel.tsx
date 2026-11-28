@@ -1,3 +1,4 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   experimental_NewThreadComposer as NewThreadComposer, experimental_PluginRpcCallError as RpcCallError,
@@ -14,9 +15,9 @@ type Preparation = Extract<PluginRpcResult<typeof assistantsRpc.workPrepare>, { 
 type WorkStatus = Extract<PluginRpcResult<typeof assistantsRpc.workGet>, { ok: true }>['data'];
 type Owner = RpcInput<'workPrepare'>;
 type WorkSeed = Pick<Preparation, 'initialPrompt' | 'preferences'> & { draftKey: string };
-const checking = 'Проверяем, создан ли тред';
 
 function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initial: Preparation; seededDraftKey?: string }) {
+  const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const navigate = useBbNavigate();
   const [prepared, setPrepared] = useState(initial);
@@ -56,7 +57,7 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
       setRequestId(undefined);
     }
     if (!threadId) {
-      setError('Запуск отклонён. Проверьте параметры и повторите отправку.');
+      setError(t('launchRejected'));
       setConflict(true);
     }
   }, [requestId, reservationKey, seededDraftKey, status?.state, statusQuery.isFetching, threadId]);
@@ -74,7 +75,7 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
       setPrepared(result.data);
       setConflict(false);
     } catch {
-      setError('Не удалось обновить сведения для запуска.');
+      setError(t('launchInfoRefreshFailed'));
     } finally {
       setRefreshing(false);
     }
@@ -83,14 +84,14 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
   function submit(request: NewThreadRequest) {
     if (submission.current) return submission.current;
     if (uncertain || conflict || threadId || (owner.itemId && !status)) {
-      return Promise.reject(new Error('Проверьте состояние запуска перед отправкой.'));
+      return Promise.reject(new Error(t('checkLaunchBeforeSending')));
     }
     setError('');
     sessionValue(reservationKey, prepared.requestId);
     const attempt = async () => {
       const result = await rpc.call('workStart', workStartInput(owner, prepared, request)).catch((cause: unknown) => {
         if (cause instanceof RpcCallError && cause.code === 'invalid_input') {
-          return { ok: false, code: 'INVALID_CONFIG', message: 'BB отклонил параметры запуска.' } as const;
+          return { ok: false, code: 'INVALID_CONFIG', message: t('bbRejectedLaunch') } as const;
         }
         return undefined;
       });
@@ -99,19 +100,19 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
         const { threadId, visibility, canSpawnChild } = result.data;
         setPrepared(current => ({ ...current, existingThreadId: threadId }));
         if (visibility !== 'visible' || !canSpawnChild) {
-          setLaunchNotice(visibility !== 'visible' ? 'BB создал скрытый тред.' : 'BB создал тред без возможности запускать дочерние треды.');
+          setLaunchNotice(visibility !== 'visible' ? t('bbCreatedHiddenThread') : t('bbCreatedThreadWithoutChildren'));
         } else if (mounted.current) navigate.toThread(threadId);
         return;
       }
       if (!result || result.code === 'LAUNCH_UNCERTAIN' || result.code === 'BUSY' || result.code === 'UNAVAILABLE') {
         setRequestId(prepared.requestId);
         if (owner.itemId) void statusQuery.refetch();
-        throw new Error(checking);
+        throw new Error(t('checkingThreadCreated'));
       }
       sessionValue(reservationKey, null);
       if (result.code === 'CONFLICT') {
         setConflict(true);
-        throw new Error('Данные для запуска изменились. Черновик сохранён.');
+        throw new Error(t('launchInfoChanged'));
       }
       setError(result.message);
       // A confirmed failed attempt can have a request hash tied to the previous draft.
@@ -128,32 +129,32 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
       <h3 className="assistants-page-title">{prepared.title}</h3>
       {threadId ? <div className="assistants-actions">
         <button type="button" className="assistants-button assistants-primary" ref={recoveryAction} disabled={linked?.availability === 'deleted'}
-          onClick={() => navigate.toThread(threadId)}>Открыть рабочий тред</button>
-        {linked && linked.availability !== 'active' && <p className="assistants-hint">{workThreadStatus(undefined, linked.availability).label}</p>}
+          onClick={() => navigate.toThread(threadId)}>{t('openWorkThread')}</button>
+        {linked && linked.availability !== 'active' && <p className="assistants-hint">{workThreadStatus(undefined, linked.availability, locale).label}</p>}
         {(launchNotice || linked?.canSpawnChild === false) && <p className="assistants-hint">
-          {launchNotice || 'Тред не может запускать дочерние треды.'}</p>}
+          {launchNotice || t('threadCannotStartChildren')}</p>}
       </div> : <>
         {seed && <div inert={uncertain || conflict || waitingForStatus}>
           <NewThreadComposer className="assistants-first-composer" layout="document" initialPrompt={initial.initialPrompt}
-            draftKey={draftKey} placeholder="Задача для рабочего треда…" {...seed} onSubmit={submit} />
+            draftKey={draftKey} placeholder={t('workThreadTaskPlaceholder')} {...seed} onSubmit={submit} />
         </div>}
-        {!seed && !uncertain && <ComposerCatalogState catalog={catalog} loadingLabel="Загрузка настроек запуска…" />}
+        {!seed && !uncertain && <ComposerCatalogState catalog={catalog} loadingLabel={t('loadingLaunchSettings')} />}
         {(waitingForStatus || uncertain) && <div className="assistants-item-inset">
-          <p role="status">{uncertain ? checking : 'Проверяем состояние запуска…'}</p>
-          {uncertain && <p className="assistants-hint">Черновик сохранён. Можно повторить сверку или вернуться к карточке позже.</p>}
-          {statusError && <p className="assistants-error" role="alert">Не удалось сверить состояние запуска.</p>}
+          <p role="status">{uncertain ? t('checkingThreadCreated') : t('checkingLaunch')}</p>
+          {uncertain && <p className="assistants-hint">{t('launchDraftSaved')}</p>}
+          {statusError && <p className="assistants-error" role="alert">{t('launchVerifyFailed')}</p>}
           <button type="button" className="assistants-button" ref={conflict ? undefined : recoveryAction} disabled={statusQuery.isFetching}
-            onClick={() => void statusQuery.refetch()}>Повторить сверку</button>
+            onClick={() => void statusQuery.refetch()}>{t('retryVerification')}</button>
           {requestId && status?.state === 'ready' && !statusError && !statusQuery.isFetching &&
             <button type="button" className="assistants-button" onClick={() => {
               setPrepared(current => ({ ...current, requestId }));
               setRequestId(undefined);
-            }}>Вернуться к отправке этого запроса</button>}
+            }}>{t('backToSending')}</button>}
         </div>}
         {conflict && <div className="assistants-item-inset">
-          <p role="alert">Данные для запуска требуют обновления. Введённый текст сохранён.</p>
+          <p role="alert">{t('launchInfoNeedsRefresh')}</p>
           <button type="button" className="assistants-button" ref={recoveryAction} disabled={refreshing}
-            onClick={() => void refreshPreparation()}>Обновить данные запуска</button>
+            onClick={() => void refreshPreparation()}>{t('refreshLaunchInfo')}</button>
         </div>}
       </>}
       {error && <p className="assistants-error" role="alert">{error}</p>}
@@ -162,6 +163,7 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
 }
 
 export function WorkLaunchPanel({ assistantId, itemId, seed }: Owner & { seed?: WorkSeed }) {
+  const { t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const latestRpc = useRef(rpc);
   useLayoutEffect(() => { latestRpc.current = rpc; }, [rpc]);
@@ -176,20 +178,20 @@ export function WorkLaunchPanel({ assistantId, itemId, seed }: Owner & { seed?: 
       if (result.ok) setInitial(result.data);
       else setError(result.message);
     }, () => {
-      if (!cancelled) setError('Не удалось подготовить запуск.');
+      if (!cancelled) setError(t('launchPrepareFailed'));
     });
     return () => { cancelled = true; };
   }, [assistantId, itemId, attempt]);
   return (
     <div className="assistants-main-scroll">
-      <section className="assistants-records assistants-work" aria-label="Запуск рабочего треда">
+      <section className="assistants-records assistants-work" aria-label={t('workThreadLaunch')}>
         <span className="assistants-work-mark"><PanelIcon name="aperture" size={24} /></span>
         {initial ? <WorkComposer owner={workPrepareInput(assistantId, itemId)}
           initial={seed ? { ...initial, initialPrompt: seed.initialPrompt, preferences: seed.preferences } : initial}
           seededDraftKey={seed?.draftKey} /> : error ? <div className="assistants-query-error">
           <p className="assistants-error" role="alert">{error}</p>
-          <button type="button" className="assistants-button" onClick={() => setAttempt(value => value + 1)}>Повторить</button>
-        </div> : <p role="status">Подготовка рабочего треда…</p>}
+          <button type="button" className="assistants-button" onClick={() => setAttempt(value => value + 1)}>{t('retry')}</button>
+        </div> : <p role="status">{t('preparingWorkThread')}</p>}
       </section>
     </div>
   );

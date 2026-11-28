@@ -1,23 +1,26 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useId, useState } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData, type TodaySnapshot } from '../rpc.ts';
+import type { MessageKey } from '../i18n.ts';
 import { fullTime, todayInputs } from '../ui-logic.ts';
 import { PanelIcon } from './PanelUi.tsx';
 import { useTodayAction } from './use-today-action.ts';
 
-const resumeStates: Record<RpcData<'pauseResumeRoutines'>['items'][number]['status'], string> = {
-  resumed: 'Возобновлена', already_resumed: 'Уже возобновлена', ineligible: 'Не готова к возобновлению',
-  changed: 'Привязка или расписание изменились', archived: 'Помощник в архиве',
-  missing: 'Рутина недоступна', failed: 'Не удалось возобновить',
+const resumeStates: Record<RpcData<'pauseResumeRoutines'>['items'][number]['status'], MessageKey> = {
+  resumed: 'resumed', already_resumed: 'alreadyResumed', ineligible: 'ineligibleToResume',
+  changed: 'bindingOrScheduleChanged', archived: 'palArchived',
+  missing: 'routineUnavailable', failed: 'resumeFailed',
 };
 const pauseStates = {
-  pending: 'Пауза применяется', paused: 'Готова к возобновлению', already_paused: 'Была на паузе',
-  failed: 'Не удалось приостановить', missing: 'Рутина недоступна',
-};
+  pending: 'applyingPause', paused: 'readyToResume', already_paused: 'alreadyPaused',
+  failed: 'pauseFailed', missing: 'routineUnavailable',
+} as const;
 
 export function EmergencyPauseBar({ snapshot, refetch }: {
   snapshot: TodaySnapshot['pause']; refetch(): Promise<void>;
 }) {
+  const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const confirmId = useId();
   const { epoch, revision, paused, pausedAt, unresumedCount, routines } = snapshot;
@@ -55,51 +58,51 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
 
   const failed = routines.filter(row => row.pauseResult === 'failed').length;
 
-  return <section className="assistants-emergency" data-paused={paused} aria-label="Стоп-кран" aria-busy={action.busy}>
+  return <section className="assistants-emergency" data-paused={paused} aria-label={t('emergencyPause')} aria-busy={action.busy}>
     <div className="assistants-console-line">
       <div>
         <strong className="assistants-emergency-status"><PanelIcon name={paused ? 'alert' : 'aperture'} />
-          {paused ? 'Стоп-кран включён' : 'Автономность активна'}</strong>
-        {paused && <p className="assistants-hint">Ручные чаты с помощниками продолжают работать.</p>}
+          {paused ? t('emergencyPauseOn') : t('autonomyActive')}</strong>
+        {paused && <p className="assistants-hint">{t('manualChatsStillWork')}</p>}
       </div>
       {paused ? <button className="assistants-button" type="button" disabled={action.busy}
-        onClick={() => void setPause(false)}>Снять паузу</button>
+        onClick={() => void setPause(false)}>{t('liftPause')}</button>
         : <button className="assistants-button assistants-emergency-button" type="button" disabled={action.busy}
           aria-expanded={confirming} aria-controls={confirmId} onClick={() => {
             setStopRunning(true);
             setConfirming(true);
-          }}>Стоп-кран</button>}
+          }}>{t('emergencyPause')}</button>}
     </div>
     {paused && pausedAt !== null && <p className="assistants-hint">
-      Пауза с <time dateTime={new Date(pausedAt).toISOString()}>{fullTime(pausedAt)}</time>
-      {' · Не возобновлено рутин: '}{unresumedCount}
+      {t('pausedSince')} <time dateTime={new Date(pausedAt).toISOString()}>{fullTime(pausedAt, locale)}</time>
+      {' · '}{t('unresumedCount', { count: unresumedCount })}
     </p>}
     {paused && failed > 0 && <div className="assistants-console-line">
-      <p role="status">Не удалось приостановить следующие рутины ({failed}).</p>
+      <p role="status">{t('pauseRoutinesFailed', { count: failed })}</p>
       <button className="assistants-button" type="button" disabled={action.busy}
-        onClick={() => void setPause(true)}>Повторить остановку</button>
+        onClick={() => void setPause(true)}>{t('retryPause')}</button>
     </div>}
     <div id={confirmId} hidden={!confirming || paused}>
-      <p>Автономные запуски и одобрения будут остановлены, управляемые рутины встанут на паузу.</p>
+      <p>{t('pauseDescription')}</p>
       <label className="assistants-console-check">
         <input type="checkbox" checked={stopRunning} disabled={action.busy} onChange={e => setStopRunning(e.target.checked)} />
-        Остановить идущие автономные треды{live.data?.ok && ` (${live.data.data.activeAutonomousCount})`}
+        {t('stopActiveThreads')}{live.data?.ok && ` (${live.data.data.activeAutonomousCount})`}
       </label>
       <div className="assistants-console-actions">
         <button type="button" className="assistants-button assistants-emergency-button" disabled={action.busy}
-          onClick={() => void setPause(true)}>Включить стоп-кран</button>
+          onClick={() => void setPause(true)}>{t('activateEmergencyPause')}</button>
         <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
-          onClick={() => setConfirming(false)}>Отмена</button>
+          onClick={() => setConfirming(false)}>{t('cancel')}</button>
       </div>
     </div>
     {action.error && <p role="alert" className="assistants-console-error">{action.error}</p>}
     {pauseResult && pauseResult.epoch === epoch && pauseResult.paused === paused && <p role="status">
-      {paused ? `Остановлено тредов: ${pauseResult.stoppedCount}.` : 'Пауза снята. Рутина возобновится после вашего выбора.'}
-      {!!pauseResult.stopFailures.length && ` Не удалось подтвердить остановку: ${pauseResult.stopFailures.length}.`}
+      {paused ? t('threadsStopped', { count: pauseResult.stoppedCount }) : t('pauseLifted')}
+      {!!pauseResult.stopFailures.length && t('stopUnconfirmed', { count: pauseResult.stopFailures.length })}
     </p>}
     {pending.length > 0 && <details className="assistants-emergency-routines">
-      <summary>Рутины после паузы ({unresumedCount})</summary>
-      {paused && <p className="assistants-hint">Чтобы возобновить выбранные рутины, сначала снимите общую паузу.</p>}
+      <summary>{t('routinesAfterPause', { count: unresumedCount })}</summary>
+      {paused && <p className="assistants-hint">{t('liftPauseBeforeResuming')}</p>}
       <ul className="assistants-console-list">
         {pending.map(row => <li key={row.routineId}>
           <label className="assistants-console-check">
@@ -107,15 +110,15 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
               disabled={action.busy || (!selected.includes(row.routineId) && selected.length >= 50)} onChange={e => {
                 setSelection({ epoch, ids: e.target.checked ? [...selected, row.routineId] : selected.filter(id => id !== row.routineId) });
               }} />}
-            <span>{names.get(row.routineId)} <small>{pauseStates[row.pauseResult]}</small></span>
+            <span>{names.get(row.routineId)} <small>{t(pauseStates[row.pauseResult])}</small></span>
           </label>
         </li>)}
       </ul>
       <button type="button" className="assistants-button" disabled={paused || action.busy || selected.length === 0}
-        onClick={() => void resume()}>Возобновить выбранные{selected.length ? ` (${selected.length})` : ''}</button>
+        onClick={() => void resume()}>{t('resumeSelected')}{selected.length ? ` (${selected.length})` : ''}</button>
     </details>}
     {resumed?.epoch === epoch && <ul className="assistants-console-list assistants-emergency-routines" aria-live="polite">
-      {resumed.items.map(row => <li key={row.routineId}>{names.get(row.routineId) ?? row.routineId} · {resumeStates[row.status]}</li>)}
+      {resumed.items.map(row => <li key={row.routineId}>{names.get(row.routineId) ?? row.routineId} · {t(resumeStates[row.status])}</li>)}
     </ul>}
   </section>;
 }

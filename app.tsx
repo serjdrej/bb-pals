@@ -1,3 +1,4 @@
+import { currentLocale, LocaleProvider, LocaleSwitcher, useCurrentLocale, useLocale } from './components/LocaleContext.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   definePluginApp, experimental_THREAD_ACTION_GROUPS, experimental_useRpcQuery, experimental_useSidebarThreads, ThreadChat, useBbNavigate, useRpc,
@@ -26,6 +27,7 @@ import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, hand
   sidebarViewport, templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from './use-assistant-attention.ts';
 import { useVisiblePolling } from './use-visible-polling.ts';
+import { ru, t, type MessageKey } from './i18n.ts';
 import './panel.css';
 
 const getSidebarViewport = () => sidebarViewport(window.innerWidth);
@@ -35,8 +37,8 @@ function subscribeToViewport(callback: () => void) {
   return () => window.removeEventListener('resize', callback);
 }
 
-const profileSections = [['chat', 'Чат'], ['routines', 'Рутины'], ['memory', 'Память']] as const;
-type ProfileSection = (typeof profileSections)[number][0];
+const profileSections = ['chat', 'routines', 'memory'] as const;
+type ProfileSection = (typeof profileSections)[number];
 
 function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, section, onSection, onWork, children }: {
   title: string;
@@ -50,9 +52,10 @@ function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, secti
   onWork?: () => void;
   children?: ReactNode;
 }) {
+  const { t } = useLocale();
   const actions = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
-  const currentSection = profileSections.find(([key]) => key === section)?.[1];
+  const currentSection = section && t(section);
   function closeActions() {
     if (actions.current) actions.current.open = false;
     trigger.current?.focus();
@@ -61,16 +64,16 @@ function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, secti
     <header className="assistants-main-head">
       {onBack && (
         <button type="button" className="assistants-button assistants-quiet assistants-back" data-always={alwaysBack} onClick={onBack}>
-          <PanelIcon name="back" />Назад
+          <PanelIcon name="back" />{t('back')}
         </button>
       )}
       {profile && <AssistantAvatar profileId={profile.id} avatar={profile.avatar} />}
       <h2 className="truncate" tabIndex={-1} data-assistants-focus="heading">{title}</h2>
-      {onSection && <nav className="assistants-section-tabs assistants-profile-tabs" aria-label="Разделы профиля">
-        {profileSections.map(([key, label]) => (
+      {onSection && <nav className="assistants-section-tabs assistants-profile-tabs" aria-label={t('profileSections')}>
+        {profileSections.map(key => (
           <button type="button" key={key} className="assistants-button assistants-quiet"
             aria-current={key === section ? 'page' : undefined} data-assistants-focus={'section:' + key}
-            onClick={() => onSection(key)}>{label}</button>
+            onClick={() => onSection(key)}>{t(key)}</button>
         ))}
       </nav>}
       {status && (
@@ -92,23 +95,23 @@ function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, secti
           }
         }}>
           <summary className="assistants-button assistants-quiet" ref={trigger}
-            data-assistants-focus="header-actions" aria-label={'Действия профиля' + (currentSection ? ' · ' + currentSection : '')}>
+            data-assistants-focus="header-actions" aria-label={t('profileActions') + (currentSection ? ' · ' + currentSection : '')}>
             <span className="assistants-current-section">{currentSection}</span><PanelIcon name="more" />
           </summary>
           <div className="assistants-head-menu-options">
-            {onSection && <nav className="assistants-compact-sections" aria-label="Разделы профиля">
-              {profileSections.map(([key, label]) => (
+            {onSection && <nav className="assistants-compact-sections" aria-label={t('profileSections')}>
+              {profileSections.map(key => (
                 <button type="button" key={key} className="assistants-button assistants-quiet"
                   aria-current={section === key ? 'page' : undefined}
-                  onClick={() => { closeActions(); onSection(key); }}>{label}</button>
+                  onClick={() => { closeActions(); onSection(key); }}>{t(key)}</button>
               ))}
             </nav>}
             {onWork && <button type="button" className="assistants-button assistants-quiet"
-              onClick={() => { closeActions(); onWork(); }}>Открыть рабочий тред</button>}
+              onClick={() => { closeActions(); onWork(); }}>{t('openWorkThread')}</button>}
           </div>
         </details>
-        <button type="button" className="assistants-icon" aria-label="Настройки профиля"
-          data-assistants-tip="Настройки профиля" data-assistants-focus="header-edit" onClick={onEdit}><PanelIcon name="gear" /></button>
+        <button type="button" className="assistants-icon" aria-label={t('profileSettings')}
+          data-assistants-tip={t('profileSettings')} data-assistants-focus="header-edit" onClick={onEdit}><PanelIcon name="gear" /></button>
       </div>}
     </header>
   );
@@ -116,32 +119,33 @@ function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, secti
 
 function useAssistantsBadge() {
   const { data, stale } = useAttentionSummary();
-  return attentionBadge(data, stale);
+  return attentionBadge(data, stale, useCurrentLocale());
 }
 
 function ItemWork({ itemId }: { itemId: string }) {
+  const { t } = useLocale();
   const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxGet', input: { itemId } });
   const owner = result.data?.ok ? result.data.data.assistantId : undefined;
   const [lastOwner, setLastOwner] = useState(owner);
   if (owner && owner !== lastOwner) setLastOwner(owner);
   if (lastOwner) return <WorkLaunchPanel assistantId={lastOwner} itemId={itemId} />;
-  const error = result.data?.ok === false ? result.data.message : result.error ? 'Не удалось загрузить карточку.' : undefined;
+  const error = result.data?.ok === false ? result.data.message : result.error ? t('itemLoadFailed') : undefined;
   return <div className="assistants-main-scroll">
     <section className="assistants-records">
       {error ? <div className="assistants-query-error">
         <p className="assistants-error" role="alert">{error}</p>
         <button type="button" className="assistants-button" disabled={result.isFetching}
-          onClick={() => void result.refetch()}>Повторить</button>
-      </div> : <p role="status">Загрузка карточки…</p>}
+          onClick={() => void result.refetch()}>{t('retry')}</button>
+      </div> : <p role="status">{t('loadingItem')}</p>}
     </section>
   </div>;
 }
 
 const readStates = {
-  loading: { title: 'Загрузка помощников…' },
-  empty: { title: 'Создайте первого помощника', icon: 'aperture', copy: 'Задайте ему имя и инструкции. У помощника будет свой постоянный чат.', action: 'Новый помощник' },
-  error: { title: 'Не удалось загрузить помощников', icon: 'alert', copy: 'Проверьте соединение и повторите запрос.', action: 'Повторить' },
-  missing: { title: 'Не найдено', icon: 'chat', copy: 'Вернитесь к списку и выберите другой профиль.', action: 'К списку' },
+  loading: { title: 'loadingPals' },
+  empty: { title: 'createFirstPal', icon: 'aperture', copy: 'firstPalDescription', action: 'newPal' },
+  error: { title: 'palsLoadFailed', icon: 'alert', copy: 'checkConnection', action: 'retry' },
+  missing: { title: 'notFound', icon: 'chat', copy: 'chooseAnotherProfile', action: 'backToList' },
 } as const;
 
 function ReadScreen({ state, fetching, onAction }: {
@@ -149,6 +153,7 @@ function ReadScreen({ state, fetching, onAction }: {
   fetching: boolean;
   onAction(): void;
 }) {
+  const { t } = useLocale();
   const content = readStates[state];
   return (
     <div className="assistants-main-scroll" aria-busy={state === 'loading' || undefined}>
@@ -156,14 +161,14 @@ function ReadScreen({ state, fetching, onAction }: {
         <div className={'assistants-well ' + ('icon' in content ? 'assistants-optical' : 'assistants-mask')} aria-hidden="true">
           {'icon' in content && <PanelIcon name={content.icon} size={35} />}
         </div>
-        <h2 className="assistants-page-title" role={state === 'error' ? 'alert' : state === 'loading' ? 'status' : undefined}>{content.title}</h2>
-        {'copy' in content ? <p>{content.copy}</p> : (
+        <h2 className="assistants-page-title" role={state === 'error' ? 'alert' : state === 'loading' ? 'status' : undefined}>{t(content.title)}</h2>
+        {'copy' in content ? <p>{t(content.copy)}</p> : (
           <div className="assistants-skeletons" aria-hidden="true"><span /><span /></div>
         )}
         {'action' in content && (
           <button type="button" className={'assistants-button' + (state === 'empty' ? ' assistants-primary' : '')}
             disabled={state === 'error' && fetching} onClick={onAction}>
-            {state === 'empty' && <PanelIcon name="plus" />}{content.action}
+            {state === 'empty' && <PanelIcon name="plus" />}{t(content.action)}
           </button>
         )}
       </section>
@@ -171,54 +176,59 @@ function ReadScreen({ state, fetching, onAction }: {
   );
 }
 
+const sessionBlockKeys = ['sessionWaitingForMessage', 'sessionWaitingForIdle', 'sessionWaitingForQueue', 'sessionWaitingForForms'] as const;
+
 function SessionFreshnessBanner({ assistantId }: { assistantId: string }) {
+  const { t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'sessionStatus', input: { assistantId } });
   const [confirmDigest, setConfirmDigest] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ message: string } | { key: MessageKey }>();
   const submitting = useRef(false);
   const session = query.data?.ok ? query.data.data : undefined;
   if (!session || (session.status !== 'stale' && session.status !== 'applying') && !error) return null;
   const confirming = confirmDigest === session.desiredDigest;
+  const blocked = sessionBlockKeys.find(key => ru[key] === session.blockedReason);
 
   async function apply() {
     if (!session || submitting.current || !session.canClear || !confirming) return;
     submitting.current = true;
     setBusy(true);
-    setError('');
+    setError(undefined);
     try {
       const input = sessionApplyInput(assistantId, session.desiredDigest, crypto.randomUUID());
       const response = await rpc.call('sessionApply', input);
-      if (!response.ok) setError(response.message);
+      if (!response.ok) setError({ message: response.message });
       setConfirmDigest(undefined);
       await query.refetch();
-    } catch { setError('Не удалось проверить применение настроек.'); }
+    } catch { setError({ key: 'sessionApplyFailed' }); }
     finally { submitting.current = false; setBusy(false); }
   }
 
   return <div className="assistants-session-banner" aria-live="polite">
-    {session.status === 'applying' && <span>Применятся со следующим сообщением в новом контексте</span>}
+    {session.status === 'applying' && <span>{t('sessionApplying')}</span>}
     {session.status === 'stale' && <>
       <div className="assistants-session-actions">
-        <span>Настройки обновлены</span>
+        <span>{t('settingsUpdated')}</span>
         <button type="button" className="assistants-button" disabled={busy || !session.canClear} aria-expanded={confirming}
-          onClick={() => setConfirmDigest(confirming ? undefined : session.desiredDigest)}>Применить в чистом контексте</button>
+          onClick={() => setConfirmDigest(confirming ? undefined : session.desiredDigest)}>{t('applyFreshContext')}</button>
       </div>
-      {session.blockedReason && <small>{session.blockedReason}</small>}
+      {session.blockedReason && <small>{blocked ? t(blocked) : session.blockedReason}</small>}
       {confirming && <div className="assistants-session-actions">
-        <span>История останется видна вам. Модель начнёт новый контекст с обновлёнными настройками со следующим сообщением.</span>
+        <span>{t('freshContextDescription')}</span>
         <button type="button" className="assistants-button" disabled={busy}
-          onClick={() => setConfirmDigest(undefined)}>Отмена</button>
+          onClick={() => setConfirmDigest(undefined)}>{t('cancel')}</button>
         <button type="button" className="assistants-button" disabled={busy || !session.canClear}
-          onClick={() => void apply()}>Подтвердить сброс</button>
+          onClick={() => void apply()}>{t('confirmReset')}</button>
       </div>}
     </>}
-    {error && <small role="alert">{error}</small>}
+    {error && <small role="alert">{'key' in error ? t(error.key) : error.message}</small>}
   </div>;
 }
 
 function Assistants({ subPath }: PluginNavPanelProps) {
+  const { locale, t } = useLocale();
   const navigate = useBbNavigate();
   const rpc = useRpc<typeof assistantsRpc>();
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
@@ -352,7 +362,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   }, []);
 
   function statusOf(profile: AssistantProfile) {
-    return profileStatus(profile, profile.threadId ? byThread.get(profile.threadId) : undefined);
+    return profileStatus(profile, profile.threadId ? byThread.get(profile.threadId) : undefined, locale);
   }
 
   function open(path = '', ...focus: string[]) {
@@ -458,8 +468,10 @@ function Assistants({ subPath }: PluginNavPanelProps) {
           open('', next ? 'row:' + next.id : 'new');
         }} />;
     body = <>
-      <PanelHeader title={route.kind === 'new-builder' ? 'Новый помощник' : 'Профиль'}
-        onBack={route.kind === 'new-builder' ? () => open('new', 'heading') : cancelEdit} />
+      <PanelHeader title={route.kind === 'new-builder' ? t('newPal') : t('profileSettings')}
+        onBack={route.kind === 'new-builder' ? () => open('new', 'heading') : cancelEdit}>
+        <LocaleSwitcher />
+      </PanelHeader>
       {route.kind === 'new-builder'
         ? <AssistantBuilder key={route.mode} mobile={mobile} profiles={profiles} manualForm={editor} initialMode={route.mode}
           onOpen={path => {
@@ -471,7 +483,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     </>;
   } else if (route.kind === 'new') {
     body = <>
-      <PanelHeader title="Новый помощник" onBack={cancelEdit} />
+      <PanelHeader title={t('newPal')} onBack={cancelEdit} />
       <TemplatesGallery onOpen={path => open(path, 'heading')} />
     </>;
   } else if (route.kind === 'template') {
@@ -490,7 +502,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         if (route.view !== 'adapt') open(templatePath(input.templateId, 'adapt'), 'heading');
       }} />;
     body = <>
-      <PanelHeader title={route.view === 'adapt' ? 'Адаптация шаблона' : 'Шаблон помощника'} onBack={back} />
+      <PanelHeader title={route.view === 'adapt' ? t('adaptTemplateTitle') : t('palTemplate')} onBack={back} />
       {route.view === 'adapt' ? <AssistantBuilder key={subPath} mobile={mobile} profiles={profiles}
         template={{ id: route.templateId, staged, prepare: templateScreen }} onOpen={path => {
           void list.refetch().then(() => {
@@ -509,13 +521,13 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     </>;
   } else if (route.kind === 'decisions') {
     body = <>
-      <PanelHeader title="Журнал решений" alwaysBack onBack={() => open('today', 'heading')} />
+      <PanelHeader title={t('decisionJournal')} alwaysBack onBack={() => open('today', 'heading')}><LocaleSwitcher /></PanelHeader>
       <DecisionsPanel key={subPath} profiles={ordered} assistantId={'assistantId' in route ? route.assistantId : undefined} onItem={openItem} />
     </>;
   } else if (route.kind === 'inbox' && (!route.id || selected)) {
     const path = inboxPath(route.status, selectedId);
     body = <>
-      <PanelHeader title="Входящие" onBack={() => selected ? backToList() : open('', 'inbox')}>
+      <PanelHeader title={t('inbox')} onBack={() => selected ? backToList() : open('', 'inbox')}>
         <InboxFilter profiles={ordered} assistantId={selectedId}
           onFilter={id => open(inboxPath(route.status, id), 'inbox-filter')} />
       </PanelHeader>
@@ -529,7 +541,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     const { itemId } = route;
     const itemPath = 'inbox/item/' + itemId;
     body = <>
-      <PanelHeader title={route.kind === 'item' ? 'Карточка входящих' : 'Рабочий тред'} alwaysBack onBack={() => {
+      <PanelHeader title={route.kind === 'item' ? t('inboxItem') : t('workThread')} alwaysBack onBack={() => {
         if (route.kind === 'item-work') backFromWork(itemId, itemPath, 'work:' + itemId);
         else open(itemOpener.current?.itemId === itemId ? itemOpener.current.path : 'inbox', 'item:' + itemId);
       }} />
@@ -541,11 +553,11 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     const profile = selected;
     const section = view === 'routines' || view === 'memory' ? view : 'chat';
     body = view === 'adapt' ? <>
-      <PanelHeader title="Адаптация помощника" profile={profile} alwaysBack onBack={() => openProfile(profile.id)} />
+      <PanelHeader title={t('adaptPal')} profile={profile} alwaysBack onBack={() => openProfile(profile.id)} />
       <AssistantBuilder key={subPath} mobile={mobile} profiles={profiles} target={profile}
         onOpen={path => void list.refetch().then(() => { if (previous.current.subPath === subPath) open(path, 'heading'); })} />
     </> : view === 'work' ? <>
-      <PanelHeader title="Рабочий тред" profile={selected} alwaysBack
+      <PanelHeader title={t('workThread')} profile={selected} alwaysBack
         onBack={() => backFromWork(profile.id, profile.id, 'header-actions')} />
       <WorkLaunchPanel key={profile.id} assistantId={profile.id} />
     </> : <>
@@ -581,8 +593,8 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   }
 
   return (
-    <div ref={root} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute}>
-      <main className="assistants-main" aria-label="Рабочая область" onFocusCapture={() => { mainHadFocus.current = true; }}
+    <div ref={root} lang={locale} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute}>
+      <main className="assistants-main" aria-label={t('workspace')} onFocusCapture={() => { mainHadFocus.current = true; }}
         onBlurCapture={event => {
           if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) mainHadFocus.current = false;
         }}>{showMain ? body : null}</main>
@@ -603,26 +615,26 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 }
 
 export default definePluginApp(app => {
-  app.slots.pendingInteraction({ id: approvalRendererId, component: ActionApprovalRenderer });
-  app.slots.navPanel({ id: 'pals', path: 'pals', title: 'Pals', icon: 'Bot', component: Assistants,
+  app.slots.pendingInteraction({ id: approvalRendererId, component: props => <LocaleProvider><ActionApprovalRenderer {...props} /></LocaleProvider> });
+  app.slots.navPanel({ id: 'pals', path: 'pals', title: 'Pals', icon: 'Bot', component: props => <LocaleProvider><Assistants {...props} /></LocaleProvider>,
     experimental_useBadge: useAssistantsBadge });
   app.slots.experimental_tab({ ...assistantsThreadTabRef, title: 'Pals', icon: 'Bot', layout: 'flush',
-    component: AssistantsThreadTab, useVisible: useAssistantsTabVisible });
+    component: props => <LocaleProvider><AssistantsThreadTab {...props} /></LocaleProvider>, useVisible: useAssistantsTabVisible });
   app.slots.experimental_appOverlay({ id: 'handoff', component: HandoffOverlay });
   app.slots.messageAction({
-    id: 'handoff-message', title: 'Передать помощнику', icon: 'Bot',
+    id: 'handoff-message', title: t(currentLocale(), 'handoffToPal'), icon: 'Bot',
     run(ctx) {
       const draft = handoffMessageSource(ctx);
       if (draft) openHandoff(draft.source, ctx.experimental_panel, draft.selectionTooLong);
     },
   });
   app.slots.experimental_threadAction({
-    id: 'handoff-thread', title: 'Передать помощнику', icon: 'Bot',
+    id: 'handoff-thread', title: t(currentLocale(), 'handoffToPal'), icon: 'Bot',
     group: experimental_THREAD_ACTION_GROUPS.open, placement: 'menu', useData: useThreadHandoffData,
     item({ thread, data, experimental_panel }) {
       if (!data?.allowed(thread.id)) return null;
       const capturedFocus = data.focusThreadId;
-      return { label: 'Передать помощнику', icon: 'Bot', run() {
+      return { label: data.label, icon: 'Bot', run() {
         openHandoff({ kind: 'thread', threadId: thread.id },
           handoffMenuPanel(experimental_panel, thread.id, capturedFocus, data.focused.current));
       } };

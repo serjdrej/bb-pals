@@ -1,63 +1,67 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useBbNavigate } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type DecisionView } from '../rpc.ts';
+import type { MessageKey } from '../i18n.ts';
 import { decisionDetailInput, decisionListInput, fullTime, type DecisionFilters } from '../ui-logic.ts';
 import { PanelLink } from './PanelUi.tsx';
 
 const actions = {
-  launch: 'Запуск', approval: 'Одобрение', egress: 'Исходящее сообщение', pause: 'Стоп-кран',
-  resume: 'Снятие паузы', tripwire: 'Растяжка', config_apply: 'Настройки',
-} satisfies Record<DecisionView['action'], string>;
+  launch: 'launch', approval: 'approval', egress: 'outboundMessage', pause: 'emergencyPause',
+  resume: 'pauseLift', tripwire: 'tripwire', config_apply: 'settings',
+} satisfies Record<DecisionView['action'], MessageKey>;
 const outcomes = {
-  pending: 'Ожидает', allowed: 'Разрешено', deferred: 'Отложено', rejected: 'Отклонено правилом',
-  approved: 'Одобрено', denied: 'Отклонено пользователем', stopped: 'Остановлено', expired: 'Истекло',
-} satisfies Record<DecisionView['outcome'], string>;
+  pending: 'pending', allowed: 'allowed', deferred: 'deferred', rejected: 'rejectedByPolicy',
+  approved: 'approved', denied: 'deniedByUser', stopped: 'stopped', expired: 'expired',
+} satisfies Record<DecisionView['outcome'], MessageKey>;
 const outcomeTones: Partial<Record<DecisionView['outcome'], string>> = {
   allowed: 'jade', approved: 'jade', pending: 'amber', deferred: 'amber', rejected: 'coral', stopped: 'coral',
 };
 
 function DecisionDetails({ decisionId, onItem }: { decisionId: string; onItem(id: string): void }) {
+  const { locale, t } = useLocale();
   const navigate = useBbNavigate();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'decisionGet', input: decisionDetailInput(decisionId) });
   if (query.error || query.data?.ok === false) return <div className="assistants-console-line" role="alert">
-    <p>{query.data?.ok === false ? query.data.message : 'Не удалось загрузить детали.'}</p>
-    <button type="button" className="assistants-button" onClick={() => void query.refetch()}>Повторить</button>
+    <p>{query.data?.ok === false ? query.data.message : t('decisionDetailFailed')}</p>
+    <button type="button" className="assistants-button" onClick={() => void query.refetch()}>{t('retry')}</button>
   </div>;
-  if (!query.data?.ok) return <p role="status">Загрузка деталей…</p>;
+  if (!query.data?.ok) return <p role="status">{t('loadingDecisionDetails')}</p>;
   const { epoch, threadId, sourceItemId, updatedAt, expiresAt, deferredUntil, metadata } = query.data.data;
   return <div className="assistants-decision-details">
     <dl>
-      <dt>Эпоха автономности</dt><dd>{epoch}</dd>
-      <dt>Обновлено</dt><dd>{fullTime(updatedAt)}</dd>
-      {expiresAt !== null && <><dt>Срок действия</dt><dd>{fullTime(expiresAt)}</dd></>}
-      {deferredUntil !== null && <><dt>Отложено до</dt><dd>{fullTime(deferredUntil)}</dd></>}
+      <dt>{t('autonomyEpoch')}</dt><dd>{epoch}</dd>
+      <dt>{t('updated')}</dt><dd>{fullTime(updatedAt, locale)}</dd>
+      {expiresAt !== null && <><dt>{t('expiration')}</dt><dd>{fullTime(expiresAt, locale)}</dd></>}
+      {deferredUntil !== null && <><dt>{t('deferredUntil')}</dt><dd>{fullTime(deferredUntil, locale)}</dd></>}
     </dl>
     <div className="assistants-console-actions">
       {threadId && <button type="button" className="assistants-button assistants-quiet" onClick={() => navigate.toThread(threadId)}>
-        Открыть тред
+        {t('openThread')}
       </button>}
       {sourceItemId && <PanelLink className="assistants-console-link" subPath={'inbox/item/' + sourceItemId}
-        onNavigate={() => onItem(sourceItemId)}>Открыть карточку</PanelLink>}
+        onNavigate={() => onItem(sourceItemId)}>{t('openItem')}</PanelLink>}
     </div>
     {metadata !== null && JSON.stringify(metadata) !== '{}' && <>
-      <strong>Метаданные решения</strong>
+      <strong>{t('decisionMetadata')}</strong>
       <pre>{JSON.stringify(metadata, null, 2)}</pre>
     </>}
   </div>;
 }
 
 function DecisionRow({ row, name, onItem }: { row: DecisionView; name: string; onItem(id: string): void }) {
+  const { locale, t } = useLocale();
   const [expanded, setExpanded] = useState(false);
   return <li className="assistants-console-card">
     <details onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary>
         <span className="assistants-console-line">
-          <strong>{actions[row.action]} · {name}{row.level ? ` · ${row.level}` : ''}</strong>
-          <time className="assistants-hint" dateTime={new Date(row.createdAt).toISOString()}>{fullTime(row.createdAt)}</time>
+          <strong>{t(actions[row.action])} · {name}{row.level ? ` · ${row.level}` : ''}</strong>
+          <time className="assistants-hint" dateTime={new Date(row.createdAt).toISOString()}>{fullTime(row.createdAt, locale)}</time>
         </span>
         <span className="assistants-console-actions">
           <code>{row.policy}</code>
-          <span className="assistants-console-chip" data-tone={outcomeTones[row.outcome]}>{outcomes[row.outcome]}</span>
+          <span className="assistants-console-chip" data-tone={outcomeTones[row.outcome]}>{t(outcomes[row.outcome])}</span>
         </span>
         <span className="assistants-decision-reason">{row.reason}</span>
       </summary>
@@ -76,9 +80,10 @@ function dateBound(date: string, inclusiveEnd = false) {
 export function DecisionsPanel({ profiles, assistantId, onItem }: {
   profiles: readonly AssistantProfile[]; assistantId?: string; onItem(id: string): void;
 }) {
+  const { t } = useLocale();
   const [filters, setFilters] = useState<DecisionFilters>(() => assistantId ? { assistantId } : {});
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
-  const [filterError, setFilterError] = useState('');
+  const [filterError, setFilterError] = useState(false);
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'decisionList',
     input: decisionListInput(filters, cursors.at(-1)) });
   const data = query.data?.ok ? query.data.data : undefined;
@@ -96,59 +101,59 @@ export function DecisionsPanel({ profiles, assistantId, onItem }: {
       since: dateBound(String(data.get('since') ?? '')), until: dateBound(String(data.get('until') ?? ''), true),
     });
     const parsed = assistantsRpc.decisionList.input.safeParse(input);
-    if (!parsed.success) return setFilterError('Проверьте даты и правило. Начальная дата должна быть раньше конечной или совпадать с ней.');
-    setFilterError('');
+    if (!parsed.success) return setFilterError(true);
+    setFilterError(false);
     setFilters(parsed.data);
     setCursors([undefined]);
   }
 
   const names = new Map(profiles.map(profile => [profile.id, profile.name]));
   return <div className="assistants-main-scroll assistants-console">
-    <form className="assistants-console-card assistants-console-fields" aria-label="Фильтры журнала"
+    <form className="assistants-console-card assistants-console-fields" aria-label={t('decisionFilters')}
       onSubmit={apply} onReset={() => {
         setFilters(assistantId ? { assistantId } : {});
         setCursors([undefined]);
-        setFilterError('');
+        setFilterError(false);
       }}>
-      <label>Помощник<select className="assistants-control" name="assistant" defaultValue={assistantId ?? ''}>
-        <option value="">Все</option>
+      <label>{t('pal')}<select className="assistants-control" name="assistant" defaultValue={assistantId ?? ''}>
+        <option value="">{t('all')}</option>
         {assistantId && !names.has(assistantId) && <option value={assistantId}>{assistantId}</option>}
         {profiles.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
       </select></label>
-      <label>Действие<select className="assistants-control" name="action">
-        <option value="">Все</option>
-        {Object.entries(actions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      <label>{t('action')}<select className="assistants-control" name="action">
+        <option value="">{t('all')}</option>
+        {Object.entries(actions).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
       </select></label>
-      <label>Исход<select className="assistants-control" name="outcome">
-        <option value="">Все</option>
-        {Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      <label>{t('outcome')}<select className="assistants-control" name="outcome">
+        <option value="">{t('all')}</option>
+        {Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
       </select></label>
-      <label>Правило<input className="assistants-control" name="policy" maxLength={128} placeholder="Например, daily_budget" /></label>
-      <label>Дата с<input className="assistants-control" name="since" type="date" /></label>
-      <label>Дата по<input className="assistants-control" name="until" type="date" /></label>
+      <label>{t('policy')}<input className="assistants-control" name="policy" maxLength={128} placeholder={t('policyExample')} /></label>
+      <label>{t('fromDate')}<input className="assistants-control" name="since" type="date" /></label>
+      <label>{t('toDate')}<input className="assistants-control" name="until" type="date" /></label>
       <div className="assistants-console-actions">
-        <button type="submit" className="assistants-button">Применить</button>
-        <button type="reset" className="assistants-button assistants-quiet">Сбросить</button>
+        <button type="submit" className="assistants-button">{t('apply')}</button>
+        <button type="reset" className="assistants-button assistants-quiet">{t('reset')}</button>
       </div>
-      {filterError && <p role="alert" className="assistants-console-error">{filterError}</p>}
+      {filterError && <p role="alert" className="assistants-console-error">{t('decisionFilterInvalid')}</p>}
     </form>
     {error && <div className="assistants-console-line" role="alert">
-      <p>{query.data?.ok === false ? query.data.message : 'Не удалось загрузить журнал.'}</p>
-      <button type="button" className="assistants-button" onClick={() => void query.refetch()}>Повторить</button>
+      <p>{query.data?.ok === false ? query.data.message : t('journalLoadFailed')}</p>
+      <button type="button" className="assistants-button" onClick={() => void query.refetch()}>{t('retry')}</button>
     </div>}
-    {!error && !data && <p role="status">Загрузка журнала…</p>}
+    {!error && !data && <p role="status">{t('loadingJournal')}</p>}
     {!error && data && (data.items.length ? <ol className="assistants-console-list assistants-decisions-list" aria-busy={query.isFetching}>
       {data.items.map(row => <DecisionRow key={row.id} row={row}
-        name={row.assistantId === null ? 'Все помощники' : names.get(row.assistantId) ?? row.assistantId} onItem={onItem} />)}
-    </ol> : <p className="assistants-hint">Решений с такими фильтрами нет.</p>)}
-    {(cursors.length > 1 || nextCursor) && <nav className="assistants-console-actions" aria-label="Страницы журнала">
+        name={row.assistantId === null ? t('allPals') : names.get(row.assistantId) ?? row.assistantId} onItem={onItem} />)}
+    </ol> : <p className="assistants-hint">{t('noMatchingDecisions')}</p>)}
+    {(cursors.length > 1 || nextCursor) && <nav className="assistants-console-actions" aria-label={t('journalPages')}>
       <button type="button" className="assistants-button" disabled={cursors.length <= 1 || query.isFetching}
-        onClick={() => setCursors(current => current.slice(0, -1))}>Предыдущая</button>
-      <span>Страница {cursors.length}</span>
+        onClick={() => setCursors(current => current.slice(0, -1))}>{t('previous')}</button>
+      <span>{t('page', { number: cursors.length })}</span>
       <button type="button" className="assistants-button" disabled={!nextCursor || query.isFetching}
         onClick={() => {
           if (nextCursor) setCursors(current => current.at(-1) === nextCursor ? current : [...current, nextCursor]);
-        }}>Следующая</button>
+        }}>{t('next')}</button>
     </nav>}
   </div>;
 }

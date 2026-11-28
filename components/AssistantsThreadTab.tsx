@@ -1,3 +1,4 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   experimental_useFixedTabTarget, experimental_useRpcQuery, experimental_useSidebarThreads, experimental_useTabVisible, ThreadChat, useBbNavigate,
@@ -31,12 +32,13 @@ function TabProfileGroup({ title, profiles, threads, attention, onOpen }: {
   attention?: AttentionSummary;
   onOpen(assistantId: string): void;
 }) {
+  const { locale } = useLocale();
   if (!profiles.length) return null;
   return <section aria-label={title}>
     <h2 className="assistants-group">{title}</h2>
     {profiles.map(profile => {
-      const status = profileStatus(profile, profile.threadId ? threads.get(profile.threadId) : undefined);
-      const indicator = rootAttention(attention?.byAssistant[profile.id]);
+      const status = profileStatus(profile, profile.threadId ? threads.get(profile.threadId) : undefined, locale);
+      const indicator = rootAttention(attention?.byAssistant[profile.id], locale);
       const label = indicator ? `${profile.name} · ${status.accessible} · ${indicator.label}` : `${profile.name} · ${status.accessible}`;
       return <div className="assistants-row" key={profile.id}>
         <button type="button" className="assistants-row-button" aria-label={label} title={profile.name}
@@ -54,6 +56,7 @@ function TabProfileGroup({ title, profiles, threads, attention, onOpen }: {
 }
 
 export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
+  const { locale, t } = useLocale();
   const tabVisible = experimental_useTabVisible();
   const navigate = useBbNavigate();
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {}, enabled: tabVisible });
@@ -120,17 +123,17 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
     setScreens(current => setAssistantsTabScreen(current, threadId, next));
   }
 
-  const counts = inboxBadge(inbox.data ?? attention.data);
+  const counts = inboxBadge(inbox.data ?? attention.data, false, locale);
   const failed = !!list.error || inbox.error || attention.stale;
   const stale = (list.error && list.data) || (inbox.error && inbox.data) || (attention.stale && attention.data);
   const fetching = list.isFetching || inbox.isFetching || attention.isFetching;
   const firstChatKey = profile && assistantTabFirstChatKey(threadId, profile.id);
-  return <section key={threadId} className="assistants-panel assistants-thread-tab bg-background text-foreground" aria-label="Помощники">
+  return <section key={threadId} lang={locale} className="assistants-panel assistants-thread-tab bg-background text-foreground" aria-label={t('pals')}>
     <header className="assistants-thread-head">
-      {active ? <h2 className="assistants-page-title">Передать помощнику</h2> : showList ? (
+      {active ? <h2 className="assistants-page-title">{t('handoffToPal')}</h2> : showList ? (
         <button type="button" ref={focusTarget} className="assistants-button assistants-side-inbox"
-          onClick={() => navigate.toPluginPanel('assistants', { subPath: 'inbox' })}>
-          <PanelIcon name="inbox" /><span className="assistants-inbox-label">Входящие</span>
+          onClick={() => navigate.toPluginPanel('pals', { subPath: 'inbox' })}>
+          <PanelIcon name="inbox" /><span className="assistants-inbox-label">{t('inbox')}</span>
           {counts && <span className="assistants-inbox-count" data-urgent={counts.tone === 'warning'} aria-label={counts.label}>
             {Math.min(counts.count ?? 0, 99)}{(counts.count ?? 0) > 99 && '+'}
           </span>}
@@ -138,7 +141,7 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
       ) : <div className="assistants-thread-heading">
         <button type="button" ref={focusTarget} className="assistants-button assistants-quiet"
           onClick={() => open(listScreen)}>
-          <PanelIcon name="back" />К списку
+          <PanelIcon name="back" />{t('backToList')}
         </button>
         {profile && <>
           <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={24} />
@@ -147,19 +150,19 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
       </div>}
       {!active && <div className="assistants-thread-actions">
         {profile && <button type="button" className="assistants-button assistants-quiet"
-          onClick={() => navigate.toPluginPanel('assistants', { subPath: profile.id })}>
-          <PanelIcon name="external" />Открыть полностью
+          onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id })}>
+          <PanelIcon name="external" />{t('openFullView')}
         </button>}
         <button ref={handoffButton} type="button" className="assistants-button" onClick={event => {
           channel.open(newHandoffDraft({ kind: 'thread', threadId }, {
             initiator: event.currentTarget, ...(profile && { assistantId: profile.id }),
           }));
-        }}>Передать контекст этого треда</button>
+        }}>{t('handoffThreadContext')}</button>
       </div>}
     </header>
     {failed && <div className="assistants-thread-feedback assistants-query-error" role="status">
-      <p className="assistants-hint">{stale ? 'Данные могут быть устаревшими.' : 'Не удалось обновить данные вкладки.'}</p>
-      <button type="button" className="assistants-button" disabled={fetching} onClick={() => void refresh()}>Повторить</button>
+      <p className="assistants-hint">{stale ? t('staleDataWarning') : t('tabRefreshFailed')}</p>
+      <button type="button" className="assistants-button" disabled={fetching} onClick={() => void refresh()}>{t('retry')}</button>
     </div>}
     {active ? (
       <div className="assistants-thread-content assistants-main-scroll">
@@ -169,18 +172,18 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
       </div>
     ) : showList ? (
       <div className="assistants-thread-content assistants-main-scroll">
-        <TabProfileGroup title="Активные" profiles={groups.active} threads={byThread} attention={attention.data}
+        <TabProfileGroup title={t('active')} profiles={groups.active} threads={byThread} attention={attention.data}
           onOpen={assistantId => open({ kind: 'profile', assistantId })} />
-        <TabProfileGroup title="Начать первый чат" profiles={groups.draft} threads={byThread}
+        <TabProfileGroup title={t('startFirstChat')} profiles={groups.draft} threads={byThread}
           onOpen={assistantId => open({ kind: 'profile', assistantId })} />
-        {!list.data && !list.error && <p className="assistants-hint" role="status">Загрузка помощников…</p>}
-        {list.data && !groups.active.length && !groups.draft.length && <p className="assistants-hint">Нет доступных помощников.</p>}
+        {!list.data && !list.error && <p className="assistants-hint" role="status">{t('loadingPals')}</p>}
+        {list.data && !groups.active.length && !groups.draft.length && <p className="assistants-hint">{t('noAvailablePals')}</p>}
       </div>
     ) : rootId ? (
       <ThreadChat key={rootId} threadId={rootId} variant="compact" layout="contained" permissionPolicy="inherit" className="min-h-0 flex-1" />
     ) : tabVisible && profile && !profile.threadId ? (
       <FirstChat key={firstChatKey} draftKey={firstChatKey}
-        profile={profile} onAdapt={() => navigate.toPluginPanel('assistants', { subPath: profile.id + '/adapt' })}
+        profile={profile} onAdapt={() => navigate.toPluginPanel('pals', { subPath: profile.id + '/adapt' })}
         onStarted={() => list.refetch()} />
     ) : null}
   </section>;

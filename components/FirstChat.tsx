@@ -1,3 +1,4 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   experimental_NewThreadComposer as NewThreadComposer, experimental_useRpcQuery, useRpc, type NewThreadRequest,
@@ -41,14 +42,15 @@ export function ComposerCatalogState({ catalog, loadingLabel }: {
   catalog: ReturnType<typeof useAssistantComposerDefaults>['catalog'];
   loadingLabel: string;
 }) {
+  const { t } = useLocale();
   if (!catalog.error && !catalog.data) return <p role="status" aria-busy="true">{loadingLabel}</p>;
   return (
     <div className="assistants-query-error">
       <p role="alert" className="assistants-error">
-        {catalog.error ? 'Не удалось загрузить проекты.' : 'Личный проект для выбранной машины недоступен.'}
+        {catalog.error ? t('projectsLoadFailed') : t('personalProjectUnavailable')}
       </p>
       <button type="button" className="assistants-button" disabled={catalog.isFetching}
-        onClick={() => void catalog.refetch()}>Повторить</button>
+        onClick={() => void catalog.refetch()}>{t('retry')}</button>
     </div>
   );
 }
@@ -59,6 +61,7 @@ export function FirstChat({ profile, onStarted, onAdapt, draftKey = 'assistant-f
   onStarted(threadId: string): Promise<void>;
   onAdapt(): void;
 }) {
+  const { t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const { props, waitingForCatalog, catalog } = useAssistantComposerDefaults(profile.preferences);
   const [error, setError] = useState('');
@@ -85,7 +88,7 @@ export function FirstChat({ profile, onStarted, onAdapt, draftKey = 'assistant-f
       if (!response.ok) { setError(response.message); return; }
       focusAfterDismiss.current = true;
       setClosed(true);
-    } catch { setError('Не удалось закрыть предложение. Повторите запрос.'); }
+    } catch { setError(t('dismissOfferFailed')); }
     finally { setDismissing(false); }
   }
 
@@ -96,7 +99,7 @@ export function FirstChat({ profile, onStarted, onAdapt, draftKey = 'assistant-f
     submission.current = rpc.call('start', rootStartInput(profile.id, request))
       .then(({ threadId }) => onStarted(threadId))
       .catch(() => {
-        const message = 'Не удалось открыть чат. Повторите запрос.';
+        const message = t('openChatFailed');
         setError(message);
         submission.current = null;
         setStarting(false);
@@ -107,33 +110,33 @@ export function FirstChat({ profile, onStarted, onAdapt, draftKey = 'assistant-f
 
   return (
     <div className="assistants-main-scroll">
-      <section className="assistants-landing" aria-label="Первый чат помощника">
+      <section className="assistants-landing" aria-label={t('palFirstChat')}>
         <div className="assistants-intro">
           <div className="assistants-well assistants-optical">
             <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={56} />
           </div>
           <div>
             <h2 className="assistants-page-title">{profile.name}</h2>
-            <p>Профиль сохранён. Отправьте первое сообщение, чтобы открыть чат.</p>
+            <p>{t('profileSavedStartChat')}</p>
           </div>
         </div>
-        {offered && <section className="assistants-onboarding" aria-label="Первый запуск по шаблону">
-          <p>Можно открыть чат с готовой инструкцией или адаптировать профиль под свою задачу.</p>
+        {offered && <section className="assistants-onboarding" aria-label={t('firstTemplateLaunch')}>
+          <p>{t('firstChatInstructions')}</p>
           <div className="assistants-actions">
             <button type="button" className="assistants-button assistants-primary" disabled={dismissing}
-              onClick={() => void dismiss()}>Работать по готовой инструкции</button>
+              onClick={() => void dismiss()}>{t('useTemplateInstructions')}</button>
             <button type="button" className="assistants-button" disabled={dismissing}
-              onClick={onAdapt}>Оптимизировать через интервью</button>
+              onClick={onAdapt}>{t('optimizeWithInterview')}</button>
           </div>
         </section>}
         <div ref={composer}>{waitingForCatalog ? (
-          <ComposerCatalogState catalog={catalog} loadingLabel="Загрузка настроек первого чата…" />
+          <ComposerCatalogState catalog={catalog} loadingLabel={t('loadingFirstChatSettings')} />
         ) : (
           <NewThreadComposer
             className="assistants-first-composer"
             layout="document"
             draftKey={draftKey}
-            placeholder="Первое сообщение помощнику…"
+            placeholder={t('firstChatPlaceholder')}
             {...props}
             onSubmit={start}
           />

@@ -1,6 +1,7 @@
 import { defineRpcContract } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { fitsCodePoints, handoffLimits } from './handoff-text.ts';
+import { localePreferences, locales } from './i18n.ts';
 
 export const profileId = z.string().regex(/^(?:asst_[a-f0-9-]{36}|thr_[a-zA-Z0-9_-]+)$/);
 const model = z.object({
@@ -818,7 +819,14 @@ const todaySnapshot = z.strictObject({
 export type TodaySnapshot = z.infer<typeof todaySnapshot>;
 export type GuardState = z.infer<typeof guardState>;
 
+export const localeState = z.strictObject({
+  preference: z.enum(localePreferences),
+  resolved: z.enum(locales),
+}).refine(({ preference, resolved }) => preference === 'auto' || preference === resolved);
+
 export const assistantsRpc = defineRpcContract({
+  localeGet: { input: jsonInput(z.strictObject({})), output: localeState },
+  localeSet: { input: jsonInput(localeState), output: localeState },
   templateList: { tags: templateTags, input: jsonInput(z.strictObject({ source: templateSource.optional(),
     cursor: z.string().max(80).regex(/^[a-f0-9]{64}\.[1-9][0-9]*$/).optional() })),
     output: resultSchema(z.strictObject({ items: z.array(templateCard).max(25), nextCursor: cursor.nullable() })) },

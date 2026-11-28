@@ -17,7 +17,8 @@ import { mentionProvider } from './mention-provider.ts';
 import { spawnInputRejected, workLaunchService } from './work-launch-service.ts';
 import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
-import { assistantAvatar, assistantsRpc, handoffSourceTag, preferences, sessionTag, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
+import { assistantAvatar, assistantsRpc, handoffSourceTag, localeState, preferences, sessionTag, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
+import { defaultLocaleState, localeStorageKey } from './i18n.ts';
 import { automaticAvatar, resolveAvatarDisplay } from './avatars.ts';
 import { automationsAdapter, failure, recipient, WatchFault, type Automation } from './automations-adapter.ts';
 import { acceptWatchBatch, inboxUpgradeReason, watchService } from './watch-service.ts';
@@ -751,6 +752,14 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   });
 
   bb.rpc.register(assistantsRpc, {
+    async localeGet() {
+      const stored = localeState.safeParse(await bb.storage.kv.get(localeStorageKey));
+      return stored.success ? stored.data : defaultLocaleState;
+    },
+    async localeSet(input) {
+      await bb.storage.kv.set(localeStorageKey, input);
+      return input;
+    },
     templateList: input => result(() => templates.list(input)),
     templateGet: input => result(() => templates.get(input)),
     templatePreview: input => result(() => templates.preview(input)),

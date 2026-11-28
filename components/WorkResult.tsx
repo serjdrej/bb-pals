@@ -1,6 +1,8 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData, type RpcInput } from '../rpc.ts';
+import { ru } from '../i18n.ts';
 import { hostOf, prChip, workOutcomeLabel, workOutcomeTone } from '../ui-logic.ts';
 import { PanelIcon, PanelLink } from './PanelUi.tsx';
 
@@ -8,23 +10,26 @@ type ResultView = RpcData<'workResultGet'>;
 type Report = NonNullable<ResultView['report']>;
 
 export function WorkOutcome({ outcome }: { outcome: NonNullable<ResultView['item']['workOutcome']> }) {
+  const { locale } = useLocale();
   return <span className="assistants-work-outcome">
     <span className="assistants-outcome-lens" data-tone={workOutcomeTone(outcome)} aria-hidden="true" />
-    {workOutcomeLabel(outcome)}
+    {workOutcomeLabel(outcome, locale)}
   </span>;
 }
 
 export function WorkPrChip({ pr }: { pr: ResultView['pr'] }) {
-  const chip = prChip(pr);
+  const { locale, t } = useLocale();
+  const chip = prChip(pr, locale);
   if (!chip) return null;
-  const description = ['PR ветки окружения', chip.attention].filter(Boolean).join(' · ');
+  const description = [t('environmentBranchPr'), chip.attention].filter(Boolean).join(' · ');
   return <a className="assistants-watch-link assistants-pr-chip" href={chip.url} target="_blank" rel="noreferrer noopener"
     title={description} aria-description={description}>
-    <span>{chip.label}</span><PanelIcon name="external" size={12} /><small>из BB</small>
+    <span>{chip.label}</span><PanelIcon name="external" size={12} /><small>{t('fromBb')}</small>
   </a>;
 }
 
 function Artifact({ artifact }: { artifact: Report['artifacts'][number] }) {
+  const { t } = useLocale();
   if (artifact.kind === 'file' || artifact.kind === 'commit') {
     return <>{artifact.label && <span>{artifact.label} </span>}
       <code>{artifact.kind === 'file' ? artifact.path : artifact.sha}</code></>;
@@ -36,12 +41,12 @@ function Artifact({ artifact }: { artifact: Report['artifacts'][number] }) {
       <a className="assistants-watch-link" href={artifact.url} target="_blank" rel="noreferrer noopener">{label}</a>
       {' '}<small className="assistants-hint">{host}</small>
     </> : <span>{label}</span>}
-    {artifact.kind === 'pull_request' && <>{' '}<small className="assistants-hint">по словам исполнителя</small></>}
+    {artifact.kind === 'pull_request' && <>{' '}<small className="assistants-hint">{t('workerReported')}</small></>}
   </>;
 }
 
 // This is the existing server message for the key conflict. Other CONFLICT responses require a fresh report.
-const duplicateKey = 'Заметка с таким ключом уже есть в памяти.';
+const duplicateKey = ru.duplicateMemoryKey;
 
 function MemoryCandidate({ candidate, input, name, assistantId, stale, onConflict, onRetry }: {
   candidate: Report['memoryCandidates'][number];
@@ -52,6 +57,7 @@ function MemoryCandidate({ candidate, input, name, assistantId, stale, onConflic
   onConflict(): Promise<void>;
   onRetry(): void;
 }) {
+  const { t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'accepted' | 'duplicate' } | { kind: 'error'; message: string }>();
@@ -87,7 +93,7 @@ function MemoryCandidate({ candidate, input, name, assistantId, stale, onConflic
       else if (result.code === 'CONFLICT') await onConflict();
       else setFeedback({ kind: 'error', message: result.message });
     } catch {
-      setFeedback({ kind: 'error', message: 'Не удалось сохранить заметку в памяти. Повторите запрос.' });
+      setFeedback({ kind: 'error', message: t('saveMemoryNoteFailed') });
     } finally {
       pending.current = false;
       setBusy(false);
@@ -99,11 +105,11 @@ function MemoryCandidate({ candidate, input, name, assistantId, stale, onConflic
     <p className="assistants-note-body">{candidate.body}</p>
     {!(accepted || duplicate) && <button ref={action} type="button" className="assistants-button"
       aria-disabled={busy || stale || undefined} aria-busy={busy || undefined} onClick={() => void accept()}>
-      В память «{name}»
+      {t('saveToMemory', { name })}
     </button>}
     <span role="status" className="assistants-candidate-status">
       {(accepted || duplicate) && <PanelLink ref={link} subPath={`${assistantId}/memory`} className="assistants-watch-link">
-        {accepted ? '✓ В памяти' : 'Такой ключ уже есть — открыть память'}
+        {accepted ? t('inMemory') : t('openMemoryForDuplicateKey')}
       </PanelLink>}
     </span>
     {!accepted && feedback?.kind === 'error' && <p role="alert" className="assistants-error">{feedback.message}</p>}
@@ -111,6 +117,7 @@ function MemoryCandidate({ candidate, input, name, assistantId, stale, onConflic
 }
 
 export function WorkResultDetails({ view, name, refetch }: { view: ResultView; name: string; refetch(): Promise<void> }) {
+  const { t } = useLocale();
   const { item, report, launch, lastOutput, guardState, guardSummary } = view;
   const [conflict, setConflict] = useState<{ revision: number; reportId: string }>();
   const conflictAlert = useRef<HTMLParagraphElement>(null);
@@ -122,29 +129,29 @@ export function WorkResultDetails({ view, name, refetch }: { view: ResultView; n
 
   return <div className="assistants-work-details">
     {guardState && <section className="assistants-item-inset">
-      <h4>Проверка worktree</h4>
+      <h4>{t('worktreeCheck')}</h4>
       <p role={guardState === 'tripped' ? 'alert' : 'status'}
         className={guardState === 'tripped' || guardState === 'changed' ? 'assistants-error' : undefined}>
-        {guardSummary ?? 'Результат проверки пока недоступен.'}
+        {guardSummary ?? t('worktreeCheckUnavailable')}
       </p>
     </section>}
     {report && <section className="assistants-item-inset assistants-work-report">
-      <h4>Отчёт исполнителя <small className="assistants-hint">· не проверен</small></h4>
+      <h4>{t('workerReport')} <small className="assistants-hint">{t('unverifiedReport')}</small></h4>
       <p className="assistants-note-body">{report.summary}</p>
       {report.artifacts.length > 0 && <section>
-        <h5>Артефакты</h5>
+        <h5>{t('artifacts')}</h5>
         <ul className="assistants-artifacts">
           {report.artifacts.map((artifact, index) => <li key={index}><Artifact artifact={artifact} /></li>)}
         </ul>
       </section>}
       {report.followups.length > 0 && <section>
-        <h5>Следующие шаги</h5>
+        <h5>{t('nextSteps')}</h5>
         <ol className="assistants-work-followups">
           {report.followups.map((step, index) => <li className="assistants-note-body" key={index}>{step}</li>)}
         </ol>
       </section>}
       {report.memoryCandidates.length > 0 && <section>
-        <h5>В память помощника</h5>
+        <h5>{t('saveToPalMemory')}</h5>
         <ul className="assistants-candidates">
           {report.memoryCandidates.map(candidate => <MemoryCandidate key={report.id + ':' + candidate.index}
             name={name} assistantId={item.assistantId} stale={stale} candidate={candidate}
@@ -156,9 +163,9 @@ export function WorkResultDetails({ view, name, refetch }: { view: ResultView; n
         </ul>
       </section>}
     </section>}
-    {conflict && <p ref={conflictAlert} tabIndex={-1} role="alert" className="assistants-error">Отчёт обновился, проверьте ещё раз</p>}
+    {conflict && <p ref={conflictAlert} tabIndex={-1} role="alert" className="assistants-error">{t('reportUpdated')}</p>}
     {item.workOutcome === 'settled' && lastOutput !== null && <section className="assistants-item-inset assistants-work-report">
-      <h4>Последнее сообщение треда <small className="assistants-hint">· не проверено</small></h4>
+      <h4>{t('lastThreadMessage')} <small className="assistants-hint">{t('unverifiedMessage')}</small></h4>
       <p className="assistants-note-body">{lastOutput}</p>
     </section>}
     {item.workOutcome === 'failed' && launch.failureText && <p className="assistants-note-body">{launch.failureText}</p>}

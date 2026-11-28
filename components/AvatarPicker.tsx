@@ -1,12 +1,13 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useId, useRef, useState, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
 import {
-  automaticAvatar, avatarColorHex, hexColorPattern, lenses, palette, quickEmojis, resolveAvatarDisplay, validateEmoji,
+  automaticAvatar, avatarColorHex, avatarEmojiChoices, avatarPalette, hexColorPattern, lensName, lenses, resolveAvatarDisplay, validateEmoji,
 } from '../avatars.ts';
 import type { AssistantAvatar as Avatar } from '../rpc.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { PanelIcon } from './PanelUi.tsx';
 
-const tabs = [['preset', 'Линзы'], ['emoji', 'Emoji']] as const;
+const tabs = [['preset', 'lenses'], ['emoji', 'emoji']] as const;
 type Tab = (typeof tabs)[number][0];
 
 export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
@@ -16,6 +17,7 @@ export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
   onChange: Dispatch<SetStateAction<Avatar | null>>;
   disabled: boolean;
 }) {
+  const { locale, t } = useLocale();
   const pickerId = useId();
   const tabRefs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   const customInput = useRef<HTMLInputElement>(null);
@@ -29,7 +31,7 @@ export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
   const colorValue = hex ?? avatarColorHex(color);
   const hexError = !hexColorPattern.test(colorValue);
   const current = display.kind === 'emoji' ? display.emoji : display.lens.id;
-  const choices = tab === 'preset' ? lenses.map(lens => [lens.id, lens.name] as const) : quickEmojis;
+  const choices = tab === 'preset' ? lenses.map(lens => [lens.id, lensName(lens, locale)] as const) : avatarEmojiChoices(locale);
 
   function switchTab(event: KeyboardEvent<HTMLButtonElement>) {
     const next = {
@@ -79,14 +81,14 @@ export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
 
   return (
     <fieldset disabled={disabled} className="assistants-picker bg-card border-border">
-      <legend className="sr-only">Аватар помощника</legend>
+      <legend className="sr-only">{t('palAvatar')}</legend>
       <div className="assistants-proof assistants-optical">
         <div className="assistants-scope">
           <AssistantAvatar profileId={id} avatar={avatar} size={56} />
         </div>
         <div className="assistants-proof-name">
-          <strong className="truncate">{name.trim() || 'Новый помощник'}</strong>
-          <small>{display.kind === 'emoji' ? 'Emoji' : display.lens.name}{avatar === null && ' · Авто'}</small>
+          <strong className="truncate">{name.trim() || t('newPal')}</strong>
+          <small>{display.kind === 'emoji' ? t('emoji') : lensName(display.lens, locale)}{avatar === null && t('avatarAuto')}</small>
         </div>
         <div className="assistants-mini-proof">
           <AssistantAvatar profileId={id} avatar={avatar} size={28} />
@@ -95,16 +97,16 @@ export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
       </div>
       <div className="assistants-pick-body">
         <div className="assistants-pick-top">
-          <div className="assistants-tabs" role="tablist" aria-label="Тип аватара">
+          <div className="assistants-tabs" role="tablist" aria-label={t('avatarType')}>
             {tabs.map(([value, label]) => (
               <button key={value} type="button" role="tab" id={`${pickerId}-${value}`}
                 ref={element => { tabRefs.current[value] = element; }}
                 aria-controls={`${pickerId}-choices`} aria-selected={tab === value} tabIndex={tab === value ? 0 : -1}
-                onClick={() => setTab(value)} onKeyDown={switchTab}>{label}</button>
+                onClick={() => setTab(value)} onKeyDown={switchTab}>{t(label)}</button>
             ))}
           </div>
           <button type="button" className="assistants-button assistants-quiet assistants-random" onClick={randomize}>
-            <PanelIcon name="shuffle" />Случайный
+            <PanelIcon name="shuffle" />{t('randomize')}
           </button>
         </div>
         <div role="tabpanel" id={`${pickerId}-choices`} aria-labelledby={`${pickerId}-${tab}`}>
@@ -120,7 +122,7 @@ export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
           {tab === 'emoji' && (
             <div className="assistants-custom-emoji">
               <label className="assistants-field">
-                Свой Emoji
+                {t('customEmoji')}
                 <input ref={customInput} className="assistants-control" value={custom} autoComplete="off"
                   aria-invalid={emojiError} aria-describedby={emojiError ? `${pickerId}-emoji-error` : undefined}
                   onChange={event => { setCustom(event.target.value); setEmojiError(false); }}
@@ -131,16 +133,16 @@ export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
                     }
                   }} />
               </label>
-              <button type="button" className="assistants-button" onClick={applyCustom}>Применить</button>
-              {emojiError && <span className="assistants-error w-full" role="alert" id={`${pickerId}-emoji-error`}>Введите один emoji.</span>}
+              <button type="button" className="assistants-button" onClick={applyCustom}>{t('apply')}</button>
+              {emojiError && <span className="assistants-error w-full" role="alert" id={`${pickerId}-emoji-error`}>{t('singleEmojiRequired')}</span>}
             </div>
           )}
         </div>
         <div className="assistants-palette">
           <div className="assistants-field">
-            <span id={`${pickerId}-palette`}>Цвет корпуса</span>
+            <span id={`${pickerId}-palette`}>{t('shellColor')}</span>
             <div className="assistants-swatches" role="group" aria-labelledby={`${pickerId}-palette`}>
-              {palette.map(([key, label, source]) => (
+              {avatarPalette(locale).map(([key, label, source]) => (
                 <button type="button" key={key} className="assistants-swatch" aria-pressed={color === key}
                   aria-label={label} data-assistants-tip={`${label} · ${source}`} onClick={() => {
                     setHex(undefined);
@@ -163,14 +165,14 @@ export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
               }} />
           </label>
         </div>
-        {hexError && <span id={`${pickerId}-hex-error`} className="assistants-error" role="alert">Введите цвет в формате #RRGGBB.</span>}
+        {hexError && <span id={`${pickerId}-hex-error`} className="assistants-error" role="alert">{t('hexColorRequired')}</span>}
         <button type="button" className="assistants-button assistants-quiet assistants-reset" onClick={() => {
           setTab('preset');
           setHex(undefined);
           setCustom('');
           setEmojiError(false);
           onChange(null);
-        }}><PanelIcon name="reset" />Сбросить к авто</button>
+        }}><PanelIcon name="reset" />{t('resetAvatar')}</button>
       </div>
     </fieldset>
   );
