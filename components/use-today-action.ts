@@ -3,7 +3,7 @@ import { useRef, useState } from 'react';
 import type { Result } from '../rpc.ts';
 
 export function useTodayAction(reconcile?: () => Promise<void>) {
-  const { t } = useLocale();
+  const { t, rpcMessage } = useLocale();
   const pending = useRef(false);
   const retry = useRef<{ key: string; id: string } | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -20,7 +20,7 @@ export function useTodayAction(reconcile?: () => Promise<void>) {
       const response = await action(id);
       retry.current = undefined;
       if (!response.ok) {
-        setError({ message: response.message });
+        setError({ message: rpcMessage(response) });
         return;
       }
       return response.data;

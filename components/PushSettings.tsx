@@ -1,29 +1,27 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
-import { assistantsRpc, type RpcData, type RpcInput } from '../rpc.ts';
-import { fullTime, minutesToTime, pushReachText, quietHoursSummary, timeToMinutes } from '../ui-logic.ts';
+import { assistantsRpc, type RpcData } from '../rpc.ts';
+import type { Translate } from '../i18n.ts';
+import { fullTime, minutesToTime, pushModeKeys, pushReachText, quietHoursSummary, timeToMinutes } from '../ui-logic.ts';
 
 type Settings = RpcData<'pushSettingsGet'>;
-type SaveInput = RpcInput<'pushSettingsSave'>;
 type Delivery = Settings['recent'][number];
 
-const modes = {
-  off: 'Выключены', urgent_only: 'Только срочные', blocked_and_urgent: 'Срочные, блокеры и решения',
-} satisfies Record<SaveInput['mode'], string>;
-const channelNames = { mobile: 'телефон', web: 'веб', desktop: 'десктоп' };
-const reasons = { urgent: 'Срочно', blocked: 'Блокер', needs_decision: 'Нужно решение', failed: 'Сбой' };
+const channelNames = { mobile: 'pushChannelPhone', web: 'pushChannelWeb', desktop: 'pushChannelDesktop' } as const;
+const reasons = { urgent: 'urgent', blocked: 'blocker', needs_decision: 'decisionNeeded', failed: 'workFailed' } as const;
 const deliveryDetails = new Map(Object.entries({
-  quiet_hours: 'тихие часы', daily_limit: 'лимит', platform_notified: 'BB уже уведомил',
-  archived: 'профиль в архиве', changed: 'карточка или настройки изменились',
-  plugin_disabled: 'плагин выключен', plugin_missing: 'плагин не установлен',
-  interrupted: 'отправка прервана', error: 'сбой отправки',
-}));
+  quiet_hours: 'pushDetailQuietHours', daily_limit: 'pushDetailDailyLimit', platform_notified: 'pushDetailPlatformNotified',
+  archived: 'pushDetailArchived', changed: 'pushDetailChanged',
+  plugin_disabled: 'pushDetailPluginDisabled', plugin_missing: 'pushDetailPluginMissing',
+  interrupted: 'pushDetailInterrupted', error: 'pushDetailError',
+} as const));
 
-function deliveryText({ state, detail, channels }: Delivery) {
-  const labels = { sending: 'Отправляется', sent: 'Отправлено', not_delivered: 'Не доставлено', suppressed: 'Подавлено', failed: 'Ошибка' };
+function deliveryText({ state, detail, channels }: Delivery, t: Translate) {
+  const labels = { sending: 'pushSending', sent: 'sent', not_delivered: 'pushNotDelivered', suppressed: 'pushSuppressed', failed: 'error' } as const;
   const explanation = detail && deliveryDetails.get(detail);
-  if (state === 'sent' && channels.length) return `${labels.sent} (${channels.map(channel => channelNames[channel]).join(', ')})`;
-  return explanation ? `${labels[state]}: ${explanation}` : labels[state];
+  if (state === 'sent' && channels.length) return `${t(labels.sent)} (${channels.map(channel => t(channelNames[channel])).join(', ')})`;
+  return explanation ? `${t(labels[state])}: ${t(explanation)}` : t(labels[state]);
 }
 
 const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -42,6 +40,7 @@ type Draft = ReturnType<typeof asDraft>;
 function DeliverySettings({ assistantId, settings, now, refetch, headingId }: {
   assistantId: string; settings: Settings; now: number; refetch(): Promise<void>; headingId: string;
 }) {
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const modeName = useId();
   const [edits, setEdits] = useState<Draft>();
@@ -70,11 +69,11 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId }: {
     setError('');
     const dailyLimit = Number(draft.limit);
     if (draft.quiet && (!quietHours || quietHours.start === quietHours.end)) {
-      setError('Укажите разное время начала и окончания тихих часов.');
+      setError(t('quietHoursDistinct'));
       return;
     }
     if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 50) {
-      setError('Укажите целый дневной лимит от 1 до 50.');
+      setError(t('pushDailyLimitRange'));
       return;
     }
     pending.current = true;
@@ -86,16 +85,16 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId }: {
       if (result.ok) {
         setSaved({ ...draft, revision: result.data.revision });
         setEdits(undefined);
-        setNotice('Настройки уведомлений сохранены.');
+        setNotice(t('pushSettingsSaved'));
         void refetch();
       } else if (result.code === 'CONFLICT') {
         setEdits(draft);
         setConflict(true);
-        setError('Настройки уведомлений изменились. Загрузите текущие настройки перед новым сохранением.');
+        setError(t('pushSettingsConflict'));
         void refetch();
-      } else setError(result.message);
+      } else setError(rpcMessage(result));
     } catch {
-      setError('Не удалось сохранить настройки уведомлений. Повторите запрос.');
+      setError(t('pushSettingsSaveFailed'));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -105,102 +104,103 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId }: {
   return <form className="assistants-push-form" aria-labelledby={headingId} aria-busy={busy || undefined}
     onSubmit={event => void save(event)} noValidate>
     <fieldset className="assistants-push-group" disabled={busy}>
-      <legend>Режим</legend>
-      {(Object.keys(modes) as SaveInput['mode'][]).map(mode => <label key={mode} className="assistants-snooze-option">
+      <legend>{t('mode')}</legend>
+      {(Object.keys(pushModeKeys) as (keyof typeof pushModeKeys)[]).map(mode => <label key={mode} className="assistants-snooze-option">
         <input type="radio" name={modeName} checked={draft.mode === mode} onChange={() => edit({ mode })} />
-        {modes[mode]}
+        {t(pushModeKeys[mode])}
       </label>)}
     </fieldset>
     <fieldset className="assistants-push-group" disabled={busy}>
-      <legend>Тихие часы</legend>
+      <legend>{t('quietHours')}</legend>
       <label className="assistants-snooze-option">
         <input type="checkbox" checked={draft.quiet} onChange={event => edit({ quiet: event.target.checked })} />
-        Включить тихие часы
+        {t('enableQuietHours')}
       </label>
       <div className="assistants-push-times">
-        <label className="assistants-field">Начало
+        <label className="assistants-field">{t('startTime')}
           <input className="assistants-control" type="time" step={300} value={draft.start} disabled={!draft.quiet}
             onChange={event => edit({ start: event.target.value })} />
         </label>
-        <label className="assistants-field">Конец
+        <label className="assistants-field">{t('endTime')}
           <input className="assistants-control" type="time" step={300} value={draft.end} disabled={!draft.quiet}
             onChange={event => edit({ end: event.target.value })} />
         </label>
       </div>
-      <label className="assistants-field">Часовой пояс
+      <label className="assistants-field">{t('timezone')}
         <select className="assistants-control" value={draft.timezone} onChange={event => edit({ timezone: event.target.value })}>
           {!timezones.includes(draft.timezone) && <option value={draft.timezone}>{draft.timezone}</option>}
           {timezones.map(zone => <option key={zone} value={zone}>{zone}</option>)}
         </select>
       </label>
-      <p className="assistants-hint">{quietHoursSummary(quietHours, draft.timezone, now)}</p>
+      <p className="assistants-hint">{quietHoursSummary(quietHours, draft.timezone, now, locale)}</p>
     </fieldset>
-    <label className="assistants-field">Лимит в день
+    <label className="assistants-field">{t('dailyLimitPerDay')}
       <input className="assistants-control assistants-push-limit" type="number" min={1} max={50} step={1} required
         value={draft.limit} disabled={busy} onChange={event => edit({ limit: event.target.value })} />
     </label>
-    <p className="assistants-hint">отправлено сегодня: {settings.sentToday}</p>
+    <p className="assistants-hint">{t('pushSentToday', { count: settings.sentToday })}</p>
     <div className="assistants-actions">
-      <button type="submit" className="assistants-button assistants-primary" disabled={busy || conflict}>Сохранить</button>
+      <button type="submit" className="assistants-button assistants-primary" disabled={busy || conflict}>{t('save')}</button>
       {conflict && <button type="button" className="assistants-button" onClick={() => {
         if (latest.revision <= draft.revision) { void refetch(); return; }
         setEdits(undefined);
         setConflict(false);
         setError('');
-      }}>{latest.revision > draft.revision ? 'Загрузить текущие настройки' : 'Обновить данные'}</button>}
+      }}>{latest.revision > draft.revision ? t('loadCurrentSettings') : t('refreshData')}</button>}
     </div>
     <p role="status" className="assistants-push-status">{notice}</p>
     {error && <p role="alert" className="assistants-error">{error}</p>}
   </form>;
 }
 
-const registrationCommand = 'bb push-notifications add --token <expo-push-token> --platform ios|android --label <имя>';
-
 function PushChannels({ status }: { status: RpcData<'pushStatus'> }) {
+  const { locale, t } = useLocale();
   const [copy, setCopy] = useState('');
   const { mobile, web, desktop } = status.channels;
   const register = status.hints.includes('register_mobile');
-  const channelState = (enabled: boolean) => enabled ? 'включён' : 'выключен';
-  const reach = pushReachText(status);
+  const channelState = (enabled: boolean) => enabled ? t('channelEnabled') : t('channelDisabled');
+  const reach = pushReachText(status, locale);
+  const registrationCommand = t('pushRegistrationCommand');
 
   async function copyCommand() {
     try {
       await navigator.clipboard.writeText(registrationCommand);
-      setCopy('Команда скопирована.');
+      setCopy(t('commandCopied'));
     } catch {
-      setCopy('Скопируйте команду из текста выше.');
+      setCopy(t('copyCommandManually'));
     }
   }
 
   return <>
     <dl className="assistants-push-channels">
-      <dt>Телефон</dt><dd>устройств: {mobile.devices ?? 'неизвестно'} · {channelState(mobile.enabled)}</dd>
-      <dt>Веб</dt><dd>{channelState(web.enabled)}</dd>
-      <dt>Десктоп</dt><dd>{channelState(desktop.enabled)}</dd>
+      <dt>{t('phone')}</dt><dd>{t('pushDeviceCount', { count: mobile.devices ?? t('unknownCount'), state: channelState(mobile.enabled) })}</dd>
+      <dt>{t('web')}</dt><dd>{channelState(web.enabled)}</dd>
+      <dt>{t('desktop')}</dt><dd>{channelState(desktop.enabled)}</dd>
     </dl>
     <p className="assistants-hint">{reach}</p>
     {register && <>
       {(status.plugin === 'disabled' || status.plugin === 'missing') && <p className="assistants-hint">
-        На телефон уведомления не придут: устройство не зарегистрировано
+        {t('mobileDeviceUnregistered')}
       </p>}
       <code className="assistants-push-command">{registrationCommand}</code>
-      <button type="button" className="assistants-button" onClick={() => void copyCommand()}>Копировать команду</button>
+      <button type="button" className="assistants-button" onClick={() => void copyCommand()}>{t('copyCommand')}</button>
       <p role="status" className="assistants-push-status">{copy}</p>
     </>}
     {(register || web.enabled || desktop.enabled) && <p className="assistants-hint">
-      Веб и десктоп показывают уведомления, только пока bb открыт
+      {t('pushOpenBb')}
     </p>}
   </>;
 }
 
 export function PushSettings({ assistantId, now }: { assistantId: string; now: number }) {
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const headingId = useId();
   const settings = experimental_useRpcQuery({ contract: assistantsRpc, method: 'pushSettingsGet', input: { assistantId } });
   const status = experimental_useRpcQuery({ contract: assistantsRpc, method: 'pushStatus', input: {} });
   const data = settings.data?.ok ? settings.data.data : undefined;
-  const settingsError = settings.data?.ok === false ? settings.data.message : settings.error ? 'Не удалось загрузить настройки уведомлений.' : '';
-  const statusError = status.data?.ok === false ? status.data.message : status.error ? 'Не удалось загрузить состояние каналов.' : '';
+  const settingsError = settings.data?.ok === false ? rpcMessage(settings.data) : settings.error ? t('pushSettingsLoadFailed') : '';
+  const statusError = status.data?.ok === false ? rpcMessage(status.data) : status.error ? t('pushStatusLoadFailed') : '';
   const [testBusy, setTestBusy] = useState(false);
   const [testNotice, setTestNotice] = useState('');
   const [testError, setTestError] = useState('');
@@ -215,14 +215,14 @@ export function PushSettings({ assistantId, now }: { assistantId: string; now: n
     try {
       const result = await rpc.call('pushTest', { assistantId });
       if (!result.ok) {
-        setTestError(result.code === 'LIMIT_REACHED' ? 'Проверку можно отправлять раз в минуту.' : result.message);
+        setTestError(result.code === 'LIMIT_REACHED' ? t('pushTestRateLimit') : rpcMessage(result));
       } else {
-        const names = result.data.channels.map(channel => channelNames[channel]);
-        setTestNotice(names.length ? `Дошло: ${names.join(', ')}` : 'Не доставлено ни в один канал');
+        const names = result.data.channels.map(channel => t(channelNames[channel]));
+        setTestNotice(names.length ? t('pushTestDelivered', { channels: names.join(', ') }) : t('pushNoDelivery'));
         void settings.refetch();
       }
     } catch {
-      setTestError('Не удалось отправить проверочное уведомление.');
+      setTestError(t('pushTestFailed'));
     } finally {
       testing.current = false;
       setTestBusy(false);
@@ -230,34 +230,34 @@ export function PushSettings({ assistantId, now }: { assistantId: string; now: n
   }
 
   return <section className="assistants-push-settings" aria-labelledby={headingId}>
-    <h2 id={headingId} className="assistants-page-title">Уведомления на телефон</h2>
+    <h2 id={headingId} className="assistants-page-title">{t('phoneNotifications')}</h2>
     {data && <DeliverySettings assistantId={assistantId} settings={data} now={now} refetch={settings.refetch} headingId={headingId} />}
     {settingsError && <div className="assistants-query-error">
       <p role="alert" className="assistants-error">{settingsError}</p>
-      <button className="assistants-button" type="button" disabled={settings.isFetching} onClick={() => void settings.refetch()}>Повторить</button>
+      <button className="assistants-button" type="button" disabled={settings.isFetching} onClick={() => void settings.refetch()}>{t('retry')}</button>
     </div>}
-    {!data && !settingsError && <p role="status" className="assistants-hint">Загрузка настроек уведомлений…</p>}
+    {!data && !settingsError && <p role="status" className="assistants-hint">{t('loadingPushSettings')}</p>}
     <div className="assistants-item-inset assistants-push-group">
-      <h3>Каналы</h3>
+      <h3>{t('channels')}</h3>
       {status.data?.ok && <PushChannels status={status.data.data} />}
       {statusError && <div className="assistants-query-error">
         <p role="alert" className="assistants-error">{statusError}</p>
-        <button className="assistants-button" type="button" disabled={status.isFetching} onClick={() => void status.refetch()}>Повторить</button>
+        <button className="assistants-button" type="button" disabled={status.isFetching} onClick={() => void status.refetch()}>{t('retry')}</button>
       </div>}
-      {!status.data && !statusError && <p role="status" className="assistants-hint">Загрузка каналов…</p>}
+      {!status.data && !statusError && <p role="status" className="assistants-hint">{t('loadingPushChannels')}</p>}
       <button className="assistants-button" type="button" aria-disabled={testBusy || undefined} aria-busy={testBusy || undefined}
-        onClick={() => void sendTest()}>Отправить проверку</button>
+        onClick={() => void sendTest()}>{t('sendTestNotification')}</button>
       <p role="status" className="assistants-push-status">{testNotice}</p>
       {testError && <p role="alert" className="assistants-error">{testError}</p>}
     </div>
     {data && <div className="assistants-item-inset assistants-push-group">
-      <h3>Последние уведомления</h3>
+      <h3>{t('recentNotifications')}</h3>
       {data.recent.length ? <ul className="assistants-push-recent">
         {data.recent.slice(0, 5).map(delivery => <li key={`${delivery.itemId}:${delivery.itemRevision}`}>
-          <span>{reasons[delivery.reason]} · {deliveryText(delivery)}</span>
-          <time className="assistants-hint" dateTime={new Date(delivery.at).toISOString()}>{fullTime(delivery.at)}</time>
+          <span>{t(reasons[delivery.reason])} · {deliveryText(delivery, t)}</span>
+          <time className="assistants-hint" dateTime={new Date(delivery.at).toISOString()}>{fullTime(delivery.at, locale)}</time>
         </li>)}
-      </ul> : <p className="assistants-hint">Уведомлений пока нет</p>}
+      </ul> : <p className="assistants-hint">{t('noNotificationsYet')}</p>}
     </div>}
   </section>;
 }

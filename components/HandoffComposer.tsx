@@ -57,12 +57,12 @@ function PreviewCard({ preview }: { preview: Prepared['preview'] }) {
 }
 
 function SourcePreview({ source, onWholeMessage }: { source: HandoffSource; onWholeMessage(): void }) {
-  const { t } = useLocale();
+  const { t, rpcMessage } = useLocale();
   const { data, error, isFetching, refetch } = experimental_useRpcQuery({
     contract: assistantsRpc, method: 'handoffPreview', input: { source },
   });
   if (error || data?.ok === false) return <div>
-    <p role="alert" className="assistants-error">{data?.ok === false ? data.message : t('previewLoadFailed')}</p>
+    <p role="alert" className="assistants-error">{data?.ok === false ? rpcMessage(data) : t('previewLoadFailed')}</p>
     {data?.ok === false && data.code === 'SELECTION_MISMATCH'
       ? <button type="button" className="assistants-button" onClick={onWholeMessage}>{t('previewWholeMessage')}</button>
       : <button type="button" className="assistants-button" disabled={isFetching}
@@ -82,7 +82,7 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
   visible: boolean;
   onClose(): void;
 }) {
-  const { t } = useLocale();
+  const { t, rpcMessage } = useLocale();
   const { draft, comment, sending, outcome, execution } = active;
   const { source, assistantId = '' } = draft;
   const selectionTooLong = !!(draft.source && draft.selectionTooLong);
@@ -159,10 +159,10 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
       const result = await rpc.call('handoffSend', input);
       if (result.ok) channel.update(draft.id, { comment: '', outcome: result.data });
       else if (result.code === 'LAUNCH_UNCERTAIN') channel.update(draft.id, {
-        outcome: { delivery: 'uncertain', message: result.message },
+        outcome: { delivery: 'uncertain', message: rpcMessage(result) },
       });
       else {
-        setSendError(result.message);
+        setSendError(rpcMessage(result));
         setNeedsFresh(result.code !== 'INVALID_COMMENT');
       }
     }).catch((error: unknown) => {
@@ -222,7 +222,7 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
         !selectionTooLong && !prepareError && <SourcePreview source={source} onWholeMessage={prepareWholeMessage} />}
       {profile && reply?.key !== key && !selectionTooLong && <p role="status">{t('checkingRecipient')}</p>}
       {selectionTooLong && <p role="alert" className="assistants-error">{t('selectionTooLong')}</p>}
-      {prepareError && <p role="alert" className="assistants-error">{prepareError.message}</p>}
+      {prepareError && <p role="alert" className="assistants-error">{rpcMessage(prepareError)}</p>}
       {(selectionTooLong || prepareError?.code === 'SELECTION_MISMATCH') &&
         <button type="button" className="assistants-button" onClick={prepareWholeMessage}>{t('previewWholeMessage')}</button>}
       {prepareError && prepareError.code !== 'SELECTION_MISMATCH' && <button type="button" className="assistants-button"

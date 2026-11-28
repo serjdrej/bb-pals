@@ -1,3 +1,5 @@
+import type { Translate } from '../i18n.ts';
+import { useLocale } from './LocaleContext.tsx';
 import { useRef, useState } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { sessionValue } from '../panel-session.ts';
@@ -12,27 +14,27 @@ type Interview = RpcData<'interviewGet'>;
 type Action = 'save' | 'overwrite' | 'apply' | 'rebase';
 type ApplyInput = ReturnType<typeof builderInputs.blueprintApply>;
 
-function validationMessage(blueprint: Blueprint, issues?: readonly { path: PropertyKey[]; message: string }[]) {
+function validationMessage(t: Translate, blueprint: Blueprint, issues?: readonly { path: PropertyKey[]; message: string }[]) {
   if (issues?.length) {
     switch (issues[0].path[0]) {
-      case 'profile': return 'Проверьте имя, аватар и настройки первого чата.';
-      case 'memory': return 'Заполните ключ, заголовок и содержимое каждого блока. Ключи должны быть уникальны.';
-      case 'memoryOps': return 'Проверьте ключи и содержимое предложенных изменений памяти.';
+      case 'profile': return t('validateBlueprintProfile');
+      case 'memory': return t('validateBlueprintMemory');
+      case 'memoryOps': return t('validateBlueprintMemoryOps');
       case 'seedOps':
-      case 'routineSeeds': return 'Проверьте названия, расписания и содержимое заготовок.';
-      case 'push': return 'Проверьте часовой пояс, дневной лимит и границы тихих часов.';
+      case 'routineSeeds': return t('validateBlueprintSeeds');
+      case 'push': return t('validateBlueprintPush');
       case 'routine':
-      case 'routines': return 'Проверьте названия, проекты, расписания, цели GitHub и промпты рутин.';
-      case 'assistantId': return 'Выберите помощника.';
-      case 'initialPrompt': return 'Введите промпт для разового действия.';
-      case 'rationale': return 'Укажите обоснование.';
-      default: return 'Проверьте настройки запуска.';
+      case 'routines': return t('validateBlueprintRoutines');
+      case 'assistantId': return t('choosePalValidation');
+      case 'initialPrompt': return t('oneOffPromptRequired');
+      case 'rationale': return t('rationaleRequired');
+      default: return t('checkLaunchSettings');
     }
   }
   const routines = blueprint.outcome === 'new_assistant' ? blueprint.routines
     : blueprint.outcome === 'add_routine' ? [blueprint.routine] : [];
   return routines.some(({ trigger }) => trigger.triggerType === 'once' && trigger.runAt <= Date.now())
-    ? 'Укажите будущую дату для разового расписания рутины.' : '';
+    ? t('blueprintFutureDate') : '';
 }
 
 function useApplyRequest(interviewId: string) {
@@ -62,6 +64,7 @@ export function BlueprintEditor({ interview, draft, onDraft, allowManual, manual
   onOpen(path: string): void;
   profiles: AssistantProfile[];
 }) {
+  const { t, rpcMessage } = useLocale();
   const { interviewId } = interview;
   const rpc = useRpc<typeof assistantsRpc>();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'blueprintGet', input: builderInputs.blueprintGet(interviewId) });
@@ -84,10 +87,10 @@ export function BlueprintEditor({ interview, draft, onDraft, allowManual, manual
   const conflict = blueprintConflict(draft, revision, rejectedRevision);
   const frozen = !!result || !!latest?.applied || interview.state !== 'open';
   const parsed = blueprint ? blueprintSchema.safeParse(omitUndefined(blueprint)) : undefined;
-  const invalid = blueprint && validationMessage(blueprint, parsed?.success === false ? parsed.error.issues : undefined);
+  const invalid = blueprint && validationMessage(t, blueprint, parsed?.success === false ? parsed.error.issues : undefined);
   const imported = manualBlueprint(blueprint ? { revision: draft?.revision ?? revision, blueprint } : undefined);
   const editingImported = manual && !!imported && !scratch;
-  const readError = query.data?.ok === false ? query.data.message : query.error ? 'Не удалось загрузить черновик.' : '';
+  const readError = query.data?.ok === false ? rpcMessage(query.data) : query.error ? t('blueprintLoadFailed') : '';
   const targeted = interview.mode === 'target';
   const diff = latest?.diff;
   const needsRebase = !!(latest?.stale || diff?.operationConflict);
@@ -102,7 +105,7 @@ export function BlueprintEditor({ interview, draft, onDraft, allowManual, manual
   }
 
   async function submit(action: Action) {
-    if (pending.current || frozen || !parsed?.success || validationMessage(parsed.data)) return;
+    if (pending.current || frozen || !parsed?.success || validationMessage(t, parsed.data)) return;
     if (action === 'overwrite' ? conflict === undefined || conflict !== revision : conflict !== undefined) return;
     if (action === 'apply' && !targetReady) return;
     if (action === 'rebase' && (draft || !rebase || !needsRebase)) return;
@@ -117,7 +120,7 @@ export function BlueprintEditor({ interview, draft, onDraft, allowManual, manual
           setEditReply(response.data);
           setRejectedRevision(undefined);
           setConfirmedRoot('');
-        } else setError(response.message);
+        } else setError(rpcMessage(response));
         return;
       }
       let expectedRevision = draft?.revision ?? revision;
@@ -125,7 +128,7 @@ export function BlueprintEditor({ interview, draft, onDraft, allowManual, manual
         const response = await rpc.call('blueprintEdit', builderInputs.blueprintEdit(interviewId,
           action === 'overwrite' ? revision : expectedRevision, parsed.data));
         if (!response.ok) {
-          setError(response.message);
+          setError(rpcMessage(response));
           if (response.code === 'CONFLICT') setRejectedRevision(response.currentRevision);
           return;
         }
@@ -148,12 +151,12 @@ export function BlueprintEditor({ interview, draft, onDraft, allowManual, manual
         }
         if (targeted && (response.code === 'TARGET_CHANGED' || response.code === 'CONFLICT')) setConfirmedRoot('');
         setApplyUncertain(response.code === 'BUSY' || response.code === 'UNAVAILABLE');
-        setError(response.message);
+        setError(rpcMessage(response));
       }
     } catch {
       if (sendingApply) setApplyUncertain(true);
-      setError(sendingApply ? 'Не удалось подтвердить применение. Сверьте результат или повторите тот же запрос.'
-        : 'Не удалось подтвердить сохранение. Ваши правки остались в форме.');
+      setError(sendingApply ? t('blueprintApplyUnconfirmed')
+        : t('blueprintSaveUnconfirmed'));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -162,79 +165,78 @@ export function BlueprintEditor({ interview, draft, onDraft, allowManual, manual
   }
 
   const owner = blueprint?.outcome === 'add_routine' && profiles.find(profile => profile.id === blueprint.assistantId);
-  const targetName = diff?.profile.before.name ?? profiles.find(profile => profile.id === interview.targetAssistantId)?.name ?? 'помощнику';
-  const applyLabel = blueprint?.outcome === 'new_assistant' ? 'Создать помощника'
-    : blueprint?.outcome === 'add_routine' ? 'Добавить рутину к ' + (owner ? owner.name : blueprint.assistantId || 'помощнику')
-      : blueprint?.outcome === 'update_assistant' ? 'Применить изменения к «' + targetName + '»' : 'Подготовить запуск';
+  const targetName = diff?.profile.before.name ?? profiles.find(profile => profile.id === interview.targetAssistantId)?.name ?? t('blueprintPalFallback');
+  const applyLabel = blueprint?.outcome === 'new_assistant' ? t('createPal')
+    : blueprint?.outcome === 'add_routine' ? t('addRoutineToPal', { name: owner ? owner.name : blueprint.assistantId || t('blueprintPalFallback') })
+      : blueprint?.outcome === 'update_assistant' ? t('applyBlueprintToPal', { name: targetName }) : t('prepareLaunch');
   return <>
     {manual && scratch && imported && <div className="assistants-actions assistants-blueprint-return">
-      <button type="button" className="assistants-button" onClick={onManual}>Открыть проект из интервью</button>
+      <button type="button" className="assistants-button" onClick={onManual}>{t('openInterviewBlueprint')}</button>
     </div>}
     <section className="assistants-blueprint" hidden={manual && scratch} aria-busy={busy || undefined}>
       {readError && <div className="assistants-query-error">
         <p role="alert" className="assistants-error">{readError}</p>
         <button type="button" className="assistants-button" disabled={query.isFetching}
-          onClick={() => void query.refetch()}>Обновить черновик</button>
+          onClick={() => void query.refetch()}>{t('refreshBlueprint')}</button>
       </div>}
       {result && <BlueprintResult result={result} interviewId={interviewId} profiles={profiles} onOpen={onOpen} />}
-      {!blueprint && !readError && <p role="status" className="assistants-hint">{!latest ? 'Загрузка черновика…'
-        : interview.state === 'archived' ? 'У этого интервью нет черновика.'
-          : 'Интервьюер соберёт черновик помощника здесь, как только прояснит задачу.'}</p>}
+      {!blueprint && !readError && <p role="status" className="assistants-hint">{!latest ? t('loadingBlueprint')
+        : interview.state === 'archived' ? t('interviewWithoutBlueprint')
+          : t('interviewWillDraftBlueprint')}</p>}
       {blueprint && (!result || draft) && <>
-        {result && draft && <p role="alert" className="assistants-error">Проект уже применён. Ниже остались ваши несохранённые правки.</p>}
+        {result && draft && <p role="alert" className="assistants-error">{t('blueprintAlreadyApplied')}</p>}
         <div className="assistants-field-line">
-          <h3>{editingImported ? 'Проект из интервью' : 'Черновик'}</h3>
-          <span className="assistants-hint">Ревизия {revision}</span>
+          <h3>{editingImported ? t('interviewBlueprint') : t('draft')}</h3>
+          <span className="assistants-hint">{t('blueprintRevision', { revision })}</span>
         </div>
-        {editingImported && <p className="assistants-hint">Профиль, стартовая память, push и рутины сохранятся вместе.</p>}
+        {editingImported && <p className="assistants-hint">{t('blueprintSavesTogether')}</p>}
         {allowManual && (manual || (imported && !frozen)) && <div className="assistants-actions">
           {manual ? <button type="button" className="assistants-button assistants-quiet" disabled={busy}
-            onClick={() => onScratch(true)}>Открыть пустую форму / пресеты</button>
-            : <button type="button" className="assistants-button" disabled={busy} onClick={onManual}>Открыть в ручной форме</button>}
+            onClick={() => onScratch(true)}>{t('openBlankFormOrPresets')}</button>
+            : <button type="button" className="assistants-button" disabled={busy} onClick={onManual}>{t('openManualForm')}</button>}
         </div>}
         {conflict !== undefined && !frozen && <div className="assistants-item-inset">
-          <p role="alert">Черновик изменился. Текущая ревизия {conflict}. Ваши правки сохранены в форме.</p>
+          <p role="alert">{t('blueprintConflictMessage', { revision: conflict })}</p>
           <div className="assistants-actions">
             <button type="button" className="assistants-button" disabled={busy || revision < conflict} onClick={() => {
               onDraft(undefined);
               setRejectedRevision(undefined);
               setError('');
-            }}>Принять версию интервьюера</button>
+            }}>{t('acceptInterviewerVersion')}</button>
             <button type="button" className="assistants-button" disabled={busy || !!invalid || revision < conflict}
-              onClick={() => void submit('overwrite')}>Сохранить мои правки поверх</button>
+              onClick={() => void submit('overwrite')}>{t('overwriteWithMyEdits')}</button>
             {revision < conflict && <button type="button" className="assistants-button" disabled={query.isFetching}
-              onClick={() => void query.refetch()}>Загрузить ревизию {conflict}</button>}
+              onClick={() => void query.refetch()}>{t('loadBlueprintRevision', { revision: conflict })}</button>}
           </div>
         </div>}
         <BlueprintFields key={draft?.revision ?? revision} blueprint={blueprint} interviewId={interviewId} profiles={profiles}
           projects={catalog.data?.projects ?? []} personalProjectId={catalog.data?.personalProjectId ?? null} template={interview.mode === 'template'}
           savedBudget={draft ? null : latest?.memoryBudget ?? null} disabled={busy || frozen} onChange={change} />
-        {targeted && !frozen && draft && <p className="assistants-hint">Сохраните черновик, чтобы увидеть обновлённый предпросмотр.</p>}
+        {targeted && !frozen && draft && <p className="assistants-hint">{t('blueprintSaveForPreview')}</p>}
         {diff && !draft && interview.targetAssistantId &&
           <BlueprintDiff diff={diff} budget={latest?.memoryBudget ?? null} assistantId={interview.targetAssistantId} />}
         {!frozen && <div className="assistants-blueprint-actions">
           {needsRebase && <div className="assistants-item-inset">
-            <p role="status">Сверьте предложение с текущим профилем и подтвердите показанные изменения.</p>
-            {diff?.operationConflict && <p>Если показанного блока или заготовки больше нет, предложение создаст новую запись.
-              Если достигнут лимит записей, уберите лишние операции из черновика.</p>}
+            <p role="status">{t('reviewBlueprintChanges')}</p>
+            {diff?.operationConflict && <p>{t('blueprintOperationConflict')}</p>}
             <button type="button" className="assistants-button" disabled={busy || !!draft || !!invalid || !rebase}
-              onClick={() => void submit('rebase')}>Подтвердить сверку</button>
+              onClick={() => void submit('rebase')}>{t('confirmBlueprintReview')}</button>
           </div>}
           {rootConfirmation && <div className="assistants-item-inset">
-            <p>У помощника открыт корневой чат. SOP и память обновятся при следующей инициализации контекста, модель — для новых запусков.</p>
+            <p>{t('blueprintRootContextWarning')}</p>
             <label className="assistants-routine-check"><input type="checkbox" checked={confirmedRoot === rootConfirmation}
               disabled={busy || !!draft || needsRebase} onChange={event => setConfirmedRoot(event.target.checked ? rootConfirmation : '')} />
-              Подтверждаю применение к профилю с этим корневым чатом</label>
+              {t('confirmBlueprintRoot')}</label>
           </div>}
           {invalid && <p className="assistants-hint">{invalid}</p>}
           {error && <p role="alert" className="assistants-error">{error}</p>}
           <div className="assistants-actions">
             <button type="button" className="assistants-button assistants-primary" disabled={busy || !!invalid || conflict !== undefined || !targetReady}
-              onClick={() => void submit('apply')}>{applyUncertain ? 'Повторить применение' : applyLabel}</button>
+              onClick={() => void submit('apply')}>{applyUncertain ? t('retryBlueprintApply') : applyLabel}</button>
             {draft && <button type="button" className="assistants-button" disabled={busy || !!invalid || conflict !== undefined}
-              onClick={() => void submit('save')}>Сохранить черновик</button>}
+              onClick={() => void submit('save')}>{t('saveBlueprint')}</button>}
             {applyUncertain && <button type="button" className="assistants-button" disabled={query.isFetching || busy}
-              onClick={() => void query.refetch()}>Сверить результат</button>}
+              onClick={() => void query.refetch()}>{t('verifyBlueprintResult')}</button>}
           </div>
         </div>}
       </>}

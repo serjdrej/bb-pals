@@ -1,4 +1,4 @@
-import { currentLocale, LocaleProvider, LocaleSwitcher, useCurrentLocale, useLocale } from './components/LocaleContext.tsx';
+import { LocaleProvider, LocaleSwitcher, useCurrentLocale, useLocale } from './components/LocaleContext.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   definePluginApp, experimental_THREAD_ACTION_GROUPS, experimental_useRpcQuery, experimental_useSidebarThreads, ThreadChat, useBbNavigate, useRpc,
@@ -123,13 +123,13 @@ function useAssistantsBadge() {
 }
 
 function ItemWork({ itemId }: { itemId: string }) {
-  const { t } = useLocale();
+  const { t, rpcMessage } = useLocale();
   const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxGet', input: { itemId } });
   const owner = result.data?.ok ? result.data.data.assistantId : undefined;
   const [lastOwner, setLastOwner] = useState(owner);
   if (owner && owner !== lastOwner) setLastOwner(owner);
   if (lastOwner) return <WorkLaunchPanel assistantId={lastOwner} itemId={itemId} />;
-  const error = result.data?.ok === false ? result.data.message : result.error ? t('itemLoadFailed') : undefined;
+  const error = result.data?.ok === false ? rpcMessage(result.data) : result.error ? t('itemLoadFailed') : undefined;
   return <div className="assistants-main-scroll">
     <section className="assistants-records">
       {error ? <div className="assistants-query-error">
@@ -179,7 +179,7 @@ function ReadScreen({ state, fetching, onAction }: {
 const sessionBlockKeys = ['sessionWaitingForMessage', 'sessionWaitingForIdle', 'sessionWaitingForQueue', 'sessionWaitingForForms'] as const;
 
 function SessionFreshnessBanner({ assistantId }: { assistantId: string }) {
-  const { t } = useLocale();
+  const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'sessionStatus', input: { assistantId } });
   const [confirmDigest, setConfirmDigest] = useState<string>();
@@ -199,7 +199,7 @@ function SessionFreshnessBanner({ assistantId }: { assistantId: string }) {
     try {
       const input = sessionApplyInput(assistantId, session.desiredDigest, crypto.randomUUID());
       const response = await rpc.call('sessionApply', input);
-      if (!response.ok) setError({ message: response.message });
+      if (!response.ok) setError({ message: rpcMessage(response) });
       setConfirmDigest(undefined);
       await query.refetch();
     } catch { setError({ key: 'sessionApplyFailed' }); }
@@ -622,14 +622,14 @@ export default definePluginApp(app => {
     component: props => <LocaleProvider><AssistantsThreadTab {...props} /></LocaleProvider>, useVisible: useAssistantsTabVisible });
   app.slots.experimental_appOverlay({ id: 'handoff', component: HandoffOverlay });
   app.slots.messageAction({
-    id: 'handoff-message', title: t(currentLocale(), 'handoffToPal'), icon: 'Bot',
+    id: 'handoff-message', title: t('en', 'handoffToPal'), icon: 'Bot',
     run(ctx) {
       const draft = handoffMessageSource(ctx);
       if (draft) openHandoff(draft.source, ctx.experimental_panel, draft.selectionTooLong);
     },
   });
   app.slots.experimental_threadAction({
-    id: 'handoff-thread', title: t(currentLocale(), 'handoffToPal'), icon: 'Bot',
+    id: 'handoff-thread', title: t('en', 'handoffToPal'), icon: 'Bot',
     group: experimental_THREAD_ACTION_GROUPS.open, placement: 'menu', useData: useThreadHandoffData,
     item({ thread, data, experimental_panel }) {
       if (!data?.allowed(thread.id)) return null;

@@ -1,3 +1,4 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { autonomyRanks, effectiveLevel } from '../autonomy-policy.ts';
@@ -8,22 +9,22 @@ type Settings = RpcData<'autonomyGet'>;
 type Saved = RpcData<'autonomySave'>;
 
 const levels = {
-  L0: 'Наблюдает и сохраняет находки.',
-  L1: 'Предлагает задачи. Рабочий тред запускаете вы.',
-  L2: 'Сам запускает диагностику и ревью в отдельном рабочем дереве.',
-  L3: 'Запускает диагностику и запрашивает одобрение на действия.',
-} satisfies Record<AutonomyPolicy['level'], string>;
-const levelEntries = Object.entries(levels) as [keyof typeof levels, string][];
+  L0: 'autonomyL0',
+  L1: 'autonomyL1',
+  L2: 'autonomyL2',
+  L3: 'autonomyL3',
+} as const satisfies Record<AutonomyPolicy['level'], string>;
+const levelEntries = Object.entries(levels) as [keyof typeof levels, (typeof levels)[keyof typeof levels]][];
 const environmentWarnings = {
-  available: '',
-  no_git_workspace: 'Для L2 и L3 нужен Git-проект с доступным checkout.',
-  no_host: 'Для L2 и L3 нужна подключённая машина с checkout этого проекта.',
-  unavailable: 'Не удалось проверить проект и машину для L2 и L3.',
-};
+  available: null,
+  no_git_workspace: 'autonomyGitRequired',
+  no_host: 'autonomyHostRequired',
+  unavailable: 'autonomyAvailabilityFailed',
+} as const;
 const numericFields = [
-  ['dailyBudget', 'Запусков в день', 1, 20],
-  ['loopWindowHours', 'Окно защиты от повторов, ч', 1, 72],
-  ['quotaFloorPct', 'Минимум квоты, % (0 выключает проверку)', 0, 95],
+  ['dailyBudget', 'dailyRuns', 1, 20],
+  ['loopWindowHours', 'loopProtectionHours', 1, 72],
+  ['quotaFloorPct', 'quotaFloor', 0, 95],
 ] as const;
 
 function asDraft(settings: Saved) {
@@ -37,6 +38,7 @@ type Draft = ReturnType<typeof asDraft>;
 function AutonomyForm({ assistantId, settings, refetch, headingId }: {
   assistantId: string; settings: Settings; refetch(): Promise<void>; headingId: string;
 }) {
+  const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const levelName = useId();
   const pending = useRef(false);
@@ -51,7 +53,8 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
   const draft = edits ?? asDraft(latest);
   const elevated = autonomyRanks[draft.level] >= autonomyRanks.L2;
   const promotion = elevated && autonomyRanks[draft.level] > autonomyRanks[latest.level];
-  const warning = environmentWarnings[settings.availability.status];
+  const warningKey = environmentWarnings[settings.availability.status];
+  const warning = warningKey && t(warningKey);
 
   function edit(change: Partial<Draft>) {
     setEdits({ ...draft, ...change });
@@ -80,15 +83,15 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
           setConflict(result.currentRevision ?? expectedRevision);
           void refetch();
         }
-        setError(result.message);
+        setError(rpcMessage(result));
         return;
       }
       setSaved(result.data);
       setEdits(!policy && edits ? { ...edits, autonomyRevision: result.data.autonomyRevision } : undefined);
-      setNotice(policy ? 'Настройки автономности сохранены.' : 'Ограничение снято.');
+      setNotice(policy ? t('autonomySettingsSaved') : t('autonomyTripReset'));
       void refetch();
     } catch {
-      setError('Не удалось подтвердить результат. Повторите запрос.');
+      setError(t('resultUnconfirmedRetry'));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -101,7 +104,7 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
     for (const [field, label, min, max] of numericFields) {
       const value = Number(draft[field]);
       if (draft[field].trim() === '' || !Number.isInteger(value) || value < min || value > max) {
-        setError(`«${label}» — укажите целое число от ${min} до ${max}.`);
+        setError(t('wholeNumberRange', { label: t(label), min, max }));
         return;
       }
     }
@@ -110,56 +113,56 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
   }
 
   return <form className="assistants-autonomy-form" aria-labelledby={headingId} aria-busy={busy} onSubmit={submit} noValidate>
-    <p className="assistants-hint">Действующий уровень {effectiveLevel(latest.level, latest.trippedAt)} · Запуски сегодня {settings.usedToday} / {latest.dailyBudget}</p>
+    <p className="assistants-hint">{t('autonomyUsage', { level: effectiveLevel(latest.level, latest.trippedAt), used: settings.usedToday, budget: latest.dailyBudget })}</p>
     {latest.trippedAt !== null && <div className="assistants-item-inset assistants-autonomy-trip">
-      <p><strong>Автономность ограничена.</strong> {latest.trippedReason}</p>
+      <p><strong>{t('autonomyRestricted')}</strong> {latest.trippedReason}</p>
       <button type="button" className="assistants-button" disabled={busy || conflict !== null} onClick={() => void apply()}>
-        Снять ограничение
+        {t('liftAutonomyRestriction')}
       </button>
     </div>}
     <fieldset className="assistants-autonomy-group" disabled={busy}>
-      <legend>Уровень</legend>
+      <legend>{t('level')}</legend>
       {levelEntries.map(([level, description]) => <label className="assistants-snooze-option" key={level}>
         <input type="radio" name={levelName} checked={draft.level === level} onChange={() => edit({ level, confirm: false })} />
-        <span><strong>{level}</strong> · {description}</span>
+        <span><strong>{level}</strong> · {t(description)}</span>
       </label>)}
       {elevated && warning && <div className="assistants-query-error">
         <p className="assistants-hint" role="status">{warning}</p>
-        <button type="button" className="assistants-button" onClick={() => void refetch()}>Проверить доступность</button>
+        <button type="button" className="assistants-button" onClick={() => void refetch()}>{t('checkAvailability')}</button>
       </div>}
       {promotion && <label className="assistants-snooze-option">
         <input type="checkbox" checked={draft.confirm} onChange={event => edit({ confirm: event.target.checked })} />
-        Подтверждаю, что помощник сможет сам запускать рабочие треды в этом проекте.
+        {t('confirmAutoLaunch')}
       </label>}
     </fieldset>
     <fieldset className="assistants-autonomy-group" disabled={busy}>
-      <legend>Лимиты запуска</legend>
+      <legend>{t('launchLimits')}</legend>
       <div className="assistants-autonomy-limits">
-        {numericFields.map(([field, label, min, max]) => <label key={field} className="assistants-field">{label}
+        {numericFields.map(([field, label, min, max]) => <label key={field} className="assistants-field">{t(label)}
           <input className="assistants-control" type="number" min={min} max={max} step={1} required value={draft[field]}
             onChange={event => edit({ [field]: event.target.value })} />
         </label>)}
-        <label className="assistants-field">При низкой квоте
+        <label className="assistants-field">{t('lowQuotaAction')}
           <select className="assistants-control" value={draft.quotaAction} disabled={draft.quotaFloorPct === '0'}
             onChange={event => edit({ quotaAction: event.target.value === 'reject' ? 'reject' : 'wait' })}>
-            <option value="wait">Отложить запуск</option><option value="reject">Отклонить запуск</option>
+            <option value="wait">{t('deferLaunch')}</option><option value="reject">{t('rejectLaunch')}</option>
           </select>
         </label>
       </div>
       <label className="assistants-snooze-option">
         <input type="checkbox" checked={draft.respectQuiet} onChange={event => edit({ respectQuiet: event.target.checked })} />
-        Учитывать тихие часы из настроек уведомлений
+        {t('respectQuietHours')}
       </label>
     </fieldset>
     <div className="assistants-actions">
       <button type="submit" className="assistants-button assistants-primary"
-        disabled={busy || conflict !== null || (promotion && (!draft.confirm || Boolean(warning)))}>Сохранить</button>
+        disabled={busy || conflict !== null || (promotion && (!draft.confirm || Boolean(warning)))}>{t('save')}</button>
       {conflict !== null && <button type="button" className="assistants-button" onClick={() => {
         if (latest.autonomyRevision < conflict) { void refetch(); return; }
         setEdits(undefined);
         setConflict(null);
         setError('');
-      }}>{latest.autonomyRevision < conflict ? 'Обновить данные' : 'Загрузить текущие настройки'}</button>}
+      }}>{latest.autonomyRevision < conflict ? t('refreshData') : t('loadCurrentSettings')}</button>}
     </div>
     {notice && <p role="status" className="assistants-hint">{notice}</p>}
     {error && <p role="alert" className="assistants-error">{error}</p>}
@@ -167,6 +170,7 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
 }
 
 export function AutonomySettings({ assistantId, now }: { assistantId: string; now: number }) {
+  const { t, rpcMessage } = useLocale();
   const headingId = useId();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'autonomyGet', input: { assistantId } });
   const settings = query.data?.ok ? query.data.data : null;
@@ -181,14 +185,14 @@ export function AutonomySettings({ assistantId, now }: { assistantId: string; no
       void refetch();
     }
   }, [now, settings, refetch]);
-  const error = query.data?.ok === false ? query.data.message : query.error ? 'Не удалось загрузить настройки автономности.' : '';
+  const error = query.data?.ok === false ? rpcMessage(query.data) : query.error ? t('autonomyLoadFailed') : '';
   return <section className="assistants-autonomy-settings" aria-labelledby={headingId}>
-    <h2 id={headingId} className="assistants-page-title">Автономность</h2>
+    <h2 id={headingId} className="assistants-page-title">{t('autonomy')}</h2>
     {settings && <AutonomyForm assistantId={assistantId} settings={settings} refetch={refetch} headingId={headingId} />}
     {error && <div className="assistants-query-error">
       <p role="alert" className="assistants-error">{error}</p>
-      <button type="button" className="assistants-button" disabled={query.isFetching} onClick={() => void refetch()}>Повторить</button>
+      <button type="button" className="assistants-button" disabled={query.isFetching} onClick={() => void refetch()}>{t('retry')}</button>
     </div>}
-    {!settings && !error && <p role="status" className="assistants-hint">Загрузка настроек автономности…</p>}
+    {!settings && !error && <p role="status" className="assistants-hint">{t('loadingAutonomy')}</p>}
   </section>;
 }

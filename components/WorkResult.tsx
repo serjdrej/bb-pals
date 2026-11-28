@@ -57,7 +57,7 @@ function MemoryCandidate({ candidate, input, name, assistantId, stale, onConflic
   onConflict(): Promise<void>;
   onRetry(): void;
 }) {
-  const { t } = useLocale();
+  const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'accepted' | 'duplicate' } | { kind: 'error'; message: string }>();
@@ -91,7 +91,7 @@ function MemoryCandidate({ candidate, input, name, assistantId, stale, onConflic
       if (result.ok) setFeedback({ kind: 'accepted' });
       else if (result.code === 'CONFLICT' && result.message === duplicateKey) setFeedback({ kind: 'duplicate' });
       else if (result.code === 'CONFLICT') await onConflict();
-      else setFeedback({ kind: 'error', message: result.message });
+      else setFeedback({ kind: 'error', message: rpcMessage(result) });
     } catch {
       setFeedback({ kind: 'error', message: t('saveMemoryNoteFailed') });
     } finally {

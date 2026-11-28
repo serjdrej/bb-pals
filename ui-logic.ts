@@ -547,11 +547,9 @@ export function routineStatusLabel(status: RoutineView['state'], locale: Locale 
   return t(locale, routineStatusKeys[status]);
 }
 
-export const routineStatusLabels = {
-  draft: routineStatusLabel('draft'), pending: routineStatusLabel('pending'), waiting_root: routineStatusLabel('waiting_root'),
-  ready: routineStatusLabel('ready'), uncertain: routineStatusLabel('uncertain'), failed: routineStatusLabel('failed'),
-  detached: routineStatusLabel('detached'), deleted: routineStatusLabel('deleted'),
-};
+export const pushModeKeys = {
+  off: 'pushOff', urgent_only: 'pushUrgentOnly', blocked_and_urgent: 'pushBlockedAndUrgent',
+} as const satisfies Record<RpcInput<'pushSettingsSave'>['mode'], MessageKey>;
 
 export function localDateTime(at?: number) {
   if (!at || !Number.isFinite(new Date(at).getTime())) return '';

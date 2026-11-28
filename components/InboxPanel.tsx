@@ -82,7 +82,7 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
   onWork(id: string): void;
   onChanged(changed: boolean): Promise<void>;
 }) {
-  const { locale, t } = useLocale();
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const navigate = useBbNavigate();
   const pluginId = experimental_usePluginId();
@@ -119,7 +119,7 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
         if (result.code === 'CONFLICT') {
           await onChanged(false);
           setError(t('itemChanged'));
-        } else setError(result.message);
+        } else setError(rpcMessage(result));
         return;
       }
       setSnoozingAt(undefined);
@@ -233,7 +233,7 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
   initialCursors?: readonly (string | undefined)[];
   onPage(cursors: readonly (string | undefined)[]): void;
 }) {
-  const { locale, t } = useLocale();
+  const { locale, t, rpcMessage } = useLocale();
   const [cursors, setCursors] = useState<readonly (string | undefined)[]>(initialCursors ?? [undefined]);
   const activeTab = useRef<HTMLButtonElement>(null);
   const cursor = cursors.at(-1);
@@ -244,7 +244,7 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
     ...(cursor === undefined ? {} : { cursor }),
   } });
   const page = result.data?.ok ? result.data.data : undefined;
-  const error = result.data?.ok === false ? result.data.message : result.error ? t('inboxLoadFailed') : undefined;
+  const error = result.data?.ok === false ? rpcMessage(result.data) : result.error ? t('inboxLoadFailed') : undefined;
   useInboxWakeup(result.refetch, page);
 
   function goToPage(next: readonly (string | undefined)[]) {
@@ -290,16 +290,16 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
 }
 
 export function InboxItemScreen({ itemId, profiles, threads, now, onItem, onWork }: CardListProps & { itemId: string }) {
-  const { t } = useLocale();
+  const { t, rpcMessage } = useLocale();
   const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxGet', input: { itemId } });
   const inboxItem = result.data?.ok ? result.data.data : undefined;
-  const error = result.data?.ok === false ? (result.data.code === 'NOT_FOUND' ? t('itemNotFound') : result.data.message) :
+  const error = result.data?.ok === false ? (result.data.code === 'NOT_FOUND' ? t('itemNotFound') : rpcMessage(result.data)) :
     result.error ? t('itemLoadFailed') : undefined;
   const isResult = inboxItem?.kind === 'work_result';
   const work = experimental_useRpcQuery({ contract: assistantsRpc, method: 'workResultGet', input: { itemId }, enabled: isResult });
   useVisiblePolling({ enabled: isResult, interval: 15_000, refreshKey: itemId, read: work.refetch, immediate: false });
   const view = isResult && work.data?.ok ? work.data.data : undefined;
-  const workError = work.data?.ok === false ? work.data.message : work.error ? t('resultLoadFailed') : undefined;
+  const workError = work.data?.ok === false ? rpcMessage(work.data) : work.error ? t('resultLoadFailed') : undefined;
   const item = view && inboxItem && view.item.revision >= inboxItem.revision ? view.item : inboxItem;
   const profile = item && profiles.find(profile => profile.id === item.assistantId);
   const outcome = item?.workOutcome;

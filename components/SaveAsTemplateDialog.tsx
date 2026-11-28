@@ -1,3 +1,4 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, templateContent, type AssistantProfile, type RpcData, type RpcInput } from '../rpc.ts';
@@ -9,6 +10,7 @@ type Selection = RpcInput<'templateSavePreview'>;
 type Preview = RpcData<'templateSavePreview'>;
 
 export function SaveAsTemplateDialog({ profile, onClose }: { profile: AssistantProfile; onClose(): void }) {
+  const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -36,8 +38,8 @@ export function SaveAsTemplateDialog({ profile, onClose }: { profile: AssistantP
     try {
       const result = await rpc.call('templateSavePreview', selection);
       if (result.ok) setPreview({ key: selectionKey, data: result.data });
-      else { setPreview(previous => previous ? { ...previous, key: '' } : undefined); setReadError(result.message); }
-    } catch { setReadError('Не удалось загрузить предпросмотр.'); }
+      else { setPreview(previous => previous ? { ...previous, key: '' } : undefined); setReadError(rpcMessage(result)); }
+    } catch { setReadError(t('previewLoadFailed')); }
     finally { setReading(false); }
   }
 
@@ -53,41 +55,41 @@ export function SaveAsTemplateDialog({ profile, onClose }: { profile: AssistantP
     void action.run(input, requestId => rpc.call('templateCreate', { ...input, requestId }), () => setSaved(true));
   }
 
-  return <dialog ref={dialog} className="assistants-template-dialog" aria-label="Сохранить как шаблон"
+  return <dialog ref={dialog} className="assistants-template-dialog" aria-label={t('saveAsTemplate')}
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <form className="assistants-template-form" onSubmit={submit}>
-      <h2 className="assistants-page-title">Сохранить как шаблон</h2>
+      <h2 className="assistants-page-title">{t('saveAsTemplate')}</h2>
       {saved ? <>
-        <p role="status">Шаблон сохранён в разделе «Мои шаблоны».</p>
-        <button type="button" className="assistants-button assistants-primary" onClick={onClose}>Готово</button>
+        <p role="status">{t('templateSaved')}</p>
+        <button type="button" className="assistants-button assistants-primary" onClick={onClose}>{t('done')}</button>
       </> : <>
-        <p className="assistants-hint">В шаблон попадут выбранные данные сохранённого профиля.</p>
+        <p className="assistants-hint">{t('templateUsesSelectedData')}</p>
         <fieldset disabled={busy}>
-          {([['name', 'Название', 80], ['description', 'Описание', 400], ['category', 'Категория', 40]] as const)
+          {([['name', t('name'), 80], ['description', t('description'), 400], ['category', t('category'), 40]] as const)
             .map(([key, label, maxLength]) => <label className="assistants-field" key={key}>{label}
               <input className="assistants-control" required={key === 'name'} maxLength={maxLength} value={metadata[key]}
                 onChange={event => setMetadata({ ...metadata, [key]: event.target.value })} />
             </label>)}
           <div className="assistants-template-options">
-            {([['instructions', 'Инструкция'], ['avatar', 'Аватар'], ['push', 'Push-политика']] as const)
+            {([['instructions', t('instruction')], ['avatar', t('avatar')], ['push', t('pushPolicy')]] as const)
               .map(([key, label]) => <label className="assistants-routine-check" key={key}>
                 <input type="checkbox" checked={selection.selection[key]} onChange={event => setSelection({
                   ...selection, selection: { ...selection.selection, [key]: event.target.checked },
                 })} /> {label}
               </label>)}
             <label className="assistants-routine-check"><input type="checkbox" checked={selection.includeTargets}
-              onChange={event => setSelection({ ...selection, includeTargets: event.target.checked })} /> Цели GitHub</label>
+              onChange={event => setSelection({ ...selection, includeTargets: event.target.checked })} /> {t('githubTargets')}</label>
             <label className="assistants-routine-check"><input type="checkbox" checked={selection.modelMode === 'exact'}
               disabled={!profile.preferences.model} onChange={event => setSelection({
                 ...selection, modelMode: event.target.checked ? 'exact' : 'tier',
-              })} /> Точная модель и параметры запуска</label>
+              })} /> {t('exactModelAndLaunchSettings')}</label>
             <label className="assistants-routine-check"><input type="checkbox" checked={selection.includePlacement}
-              onChange={event => setSelection({ ...selection, includePlacement: event.target.checked })} /> Проект и машина</label>
+              onChange={event => setSelection({ ...selection, includePlacement: event.target.checked })} /> {t('projectAndHost')}</label>
           </div>
           {options && ([
-            ['memoryIds', 'Блоки памяти', options.memory],
-            ['routineIds', 'Рутины', options.routines],
-            ['seedIds', 'Заготовки', options.seeds],
+            ['memoryIds', t('memoryBlocks'), options.memory],
+            ['routineIds', t('routines'), options.routines],
+            ['seedIds', t('seeds'), options.seeds],
           ] as const).map(([field, label, items]) => !!items.length && <fieldset key={field} className="assistants-template-options">
             <legend>{label}</legend>
             {items.map(item => {
@@ -103,16 +105,16 @@ export function SaveAsTemplateDialog({ profile, onClose }: { profile: AssistantP
           </fieldset>)}
         </fieldset>
         {current?.secretFields.length ? <p role="alert" className="assistants-error">
-          В выбранных данных обнаружен секрет. Исключите поле или исправьте исходные данные. Поля: {current.secretFields.join(', ')}.
+          {t('templateSecretFields', { fields: current.secretFields.join(', ') })}
         </p> : content?.success && <TemplateTextPreview template={content.data} />}
         {(readError || action.error) && <p role="alert" className="assistants-error">{readError || action.error}</p>}
         <div className="assistants-actions">
           <button type="button" className="assistants-button" disabled={busy} onClick={() => void read()}>
-            {preview ? 'Обновить предпросмотр' : 'Предпросмотр'}
+            {preview ? t('refreshPreview') : t('preview')}
           </button>
           <button className="assistants-button assistants-primary" type="submit"
-            disabled={busy || !content?.success || !!current?.secretFields.length}>Сохранить шаблон</button>
-          <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={onClose}>Отмена</button>
+            disabled={busy || !content?.success || !!current?.secretFields.length}>{t('saveTemplate')}</button>
+          <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={onClose}>{t('cancel')}</button>
         </div>
       </>}
     </form>

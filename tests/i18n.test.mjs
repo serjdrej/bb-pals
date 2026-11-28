@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
+import ts from 'typescript';
 import { avatarPalette, lensName, lenses } from '../avatars.ts';
-import { en, formatDay, localeStorageKey, plural, resolveLocale, ru, t } from '../i18n.ts';
+import { en, formatDay, localeStorageKey, modelRationaleText, modelReasonText, plural, resolveLocale, rpcFailureText, ru, t } from '../i18n.ts';
 import { assistantsRpc } from '../rpc.ts';
 import {
   attentionBadge, fullTime, localizedProfilePresets, profileGroupLabels, profileStatus,
@@ -26,6 +28,51 @@ test('dictionaries share keys and placeholders, and English copy has no Cyrillic
   }
   assert.equal(t('en', 'slots', { active: 0, max: 4 }), 'Slots 0 / 4');
   assert.equal(t('ru', 'palInbox', { name: 'Pal {count}' }), 'Входящие помощника «Pal {count}»');
+});
+
+test('UI source has no raw Cyrillic outside comments', () => {
+  const root = new URL('../', import.meta.url);
+  const files = ['app.tsx', 'ui-logic.ts', 'avatars.ts', ...readdirSync(new URL('components/', root))
+    .filter(name => /\.tsx?$/.test(name) && !name.startsWith('i18n'))
+    .map(name => 'components/' + name)];
+  const violations = [];
+  for (const file of files) {
+    const source = ts.createSourceFile(file, readFileSync(new URL(file, root), 'utf8'), ts.ScriptTarget.Latest, true);
+    function scan(node) {
+      if (ts.isJSDoc(node)) return;
+      const children = node.getChildren(source);
+      if (children.length) {
+        children.forEach(scan);
+        return;
+      }
+      // Cooked text catches JavaScript escapes. JSX can also encode characters as numeric entities.
+      const token = ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) ? node.text : node.getText(source);
+      const isJsx = ts.isJsxText(node) || ts.isJsxAttribute(node.parent);
+      const text = isJsx ? token.replace(/&#(x[\da-f]+|\d+);/gi, (_, digits) => {
+        const code = Number(digits[0].toLowerCase() === 'x' ? '0' + digits : digits);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      }) : token;
+      if (/\p{Script=Cyrillic}/u.test(text)) {
+        const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        violations.push(`${file}:${line + 1}:${character + 1}: ${text.trim()}`);
+      }
+    }
+    scan(source);
+  }
+  assert.deepEqual(violations, [], violations.join('\n'));
+});
+
+test('RPC failures and model advice use localized copy without replacing custom text', () => {
+  const failure = { code: 'CONFLICT', message: 'Данные изменились.' };
+  assert.equal(rpcFailureText('en', failure), en.rpcConflict);
+  assert.equal(rpcFailureText('ru', failure), failure.message);
+  assert.equal(rpcFailureText('en', { ...failure, message: 'The expected revision was 9.' }), 'The expected revision was 9.');
+
+  const reason = { code: 'manual_unavailable', message: ru.modelReasonManualUnavailable };
+  assert.equal(modelReasonText('en', reason), en.modelReasonManualUnavailable);
+  assert.equal(modelReasonText('ru', reason), reason.message);
+  assert.equal(modelRationaleText('en', reason.message), en.modelReasonManualUnavailable);
+  assert.equal(modelRationaleText('en', 'A saved rationale'), 'A saved rationale');
 });
 
 test('plural categories follow English and Russian rules', () => {

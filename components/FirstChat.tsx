@@ -61,7 +61,7 @@ export function FirstChat({ profile, onStarted, onAdapt, draftKey = 'assistant-f
   onStarted(threadId: string): Promise<void>;
   onAdapt(): void;
 }) {
-  const { t } = useLocale();
+  const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const { props, waitingForCatalog, catalog } = useAssistantComposerDefaults(profile.preferences);
   const [error, setError] = useState('');
@@ -85,7 +85,7 @@ export function FirstChat({ profile, onStarted, onAdapt, draftKey = 'assistant-f
     setError('');
     try {
       const response = await rpc.call('onboardingDismiss', { assistantId: profile.id });
-      if (!response.ok) { setError(response.message); return; }
+      if (!response.ok) { setError(rpcMessage(response)); return; }
       focusAfterDismiss.current = true;
       setClosed(true);
     } catch { setError(t('dismissOfferFailed')); }

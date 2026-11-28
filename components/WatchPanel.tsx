@@ -1,3 +1,4 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import {
@@ -9,20 +10,21 @@ import { PanelIcon } from './PanelUi.tsx';
 import { WatchTargets } from './WatchTargets.tsx';
 
 const matchLabels = {
-  'target-thread': 'Чат указан получателем',
-  'watch-env': 'Сценарий отправляет в этот чат',
-  manual: 'Выбор вручную',
-};
+  'target-thread': 'automationDirectMatch',
+  'watch-env': 'automationScriptMatch',
+  manual: 'manualSelection',
+} as const;
 
 const problemLabels = {
-  missing: 'Automation не найдена',
-  invalid: 'Привязка или запись повреждена',
-  unavailable: 'Automations недоступен',
-  incompatible: 'Несовместимая версия Automations',
-};
+  missing: 'automationNotFound',
+  invalid: 'automationBindingInvalid',
+  unavailable: 'automationsUnavailable',
+  incompatible: 'automationsIncompatible',
+} as const;
 
 export function AutomationLink({ target }: { target: WatchTarget }) {
-  return <a className="assistants-watch-link" href={automationUrl(target)}>Открыть в Automations</a>;
+  const { t } = useLocale();
+  return <a className="assistants-watch-link" href={automationUrl(target)}>{t('openInAutomations')}</a>;
 }
 
 type ReadyWatch = Extract<WatchView, { state: 'ready' }>;
@@ -33,20 +35,22 @@ type DryDisplay =
 type DryState = { revision: number } & DryDisplay & ({ state: 'running'; jobId: string } | { state: 'done' | 'failed' });
 
 function RunStatus({ run }: { run: RunView }) {
+  const { locale } = useLocale();
   return <span className="assistants-watch-outcome" data-tone={run.outcome}>
     <span className="assistants-watch-mark" aria-hidden="true">
       {run.outcome === 'error' ? '!' : <PanelIcon name="aperture" size={12} />}
     </span>
-    {runOutcome(run)}
+    {runOutcome(run, locale)}
   </span>;
 }
 
 function RunHistory({ view, timezone }: { view: ReadyWatch; timezone: string }) {
+  const { t } = useLocale();
   return (
     <section className="assistants-watch-section">
-      <h3>Последние прогоны</h3>
-      {view.historyState === 'unavailable' && <p className="assistants-hint" role="status">История прогонов недоступна.</p>}
-      {view.runs.length === 0 ? (view.historyState === 'ready' && <p className="assistants-hint">История пока пуста.</p>) : (
+      <h3>{t('recentRuns')}</h3>
+      {view.historyState === 'unavailable' && <p className="assistants-hint" role="status">{t('runHistoryUnavailable')}</p>}
+      {view.runs.length === 0 ? (view.historyState === 'ready' && <p className="assistants-hint">{t('runHistoryEmpty')}</p>) : (
         <RunTable runs={view.runs.slice(0, 10)} timezone={timezone} />
       )}
     </section>
@@ -54,17 +58,18 @@ function RunHistory({ view, timezone }: { view: ReadyWatch; timezone: string }) 
 }
 
 export function RunTable({ runs, timezone }: { runs: RunView[]; timezone: string }) {
+  const { locale, t } = useLocale();
   return <div className="assistants-watch-table">
-    <table aria-label="Последние прогоны">
-      <thead><tr><th scope="col">Время</th><th scope="col">Запуск</th><th scope="col">Исход</th><th scope="col">Длительность</th></tr></thead>
+    <table aria-label={t('recentRuns')}>
+      <thead><tr><th scope="col">{t('time')}</th><th scope="col">{t('launch')}</th><th scope="col">{t('outcome')}</th><th scope="col">{t('duration')}</th></tr></thead>
       <tbody>{runs.map(run => (
         <tr key={run.id}>
-          <td>{watchTime(run.finishedAt ?? run.startedAt, timezone)}</td>
-          <td>{run.trigger === 'manual' ? 'Вручную' : 'По расписанию'}</td>
+          <td>{watchTime(run.finishedAt ?? run.startedAt, timezone, locale)}</td>
+          <td>{run.trigger === 'manual' ? t('manually') : t('onSchedule')}</td>
           <td>{(run.outcome === 'error' || run.outcome === 'skipped') && run.summary ? (
-            <details><summary aria-label={`${runOutcome(run)} · показать причину`}><RunStatus run={run} /></summary><p>{run.summary}</p></details>
+            <details><summary aria-label={t('runOutcomeShowReason', { outcome: runOutcome(run, locale) })}><RunStatus run={run} /></summary><p>{run.summary}</p></details>
           ) : <RunStatus run={run} />}</td>
-          <td>{runDuration(run)}</td>
+          <td>{runDuration(run, locale)}</td>
         </tr>
       ))}</tbody>
     </table>
@@ -72,23 +77,24 @@ export function RunTable({ runs, timezone }: { runs: RunView[]; timezone: string
 }
 
 export function DryRunReport({ dry, timezone, id }: { dry?: DryDisplay; timezone: string; id: string }) {
+  const { locale, t } = useLocale();
   if (!dry) return null;
   return (
-    <section id={id} className="assistants-watch-section assistants-dry-report" aria-label="Отчёт тестового прогона" tabIndex={-1}>
-      <h3>Отчёт тестового прогона</h3>
+    <section id={id} className="assistants-watch-section assistants-dry-report" aria-label={t('dryRunReport')} tabIndex={-1}>
+      <h3>{t('dryRunReport')}</h3>
       {dry.state === 'running' && <p role="status" aria-busy="true">
-        {dry.pollError ? 'Ожидаем отчёт. Связь прервалась, повторяем запрос.' : 'Тестовый прогон выполняется…'}
+        {dry.pollError ? t('dryRunReconnecting') : t('dryRunInProgress')}
       </p>}
       {dry.state === 'failed' && <p className="assistants-error" role="alert">{dry.message}</p>}
       {dry.state === 'done' && (
         <>
-          <p role="status">{dry.report.baseline === 'missing' ? 'Рабочий запуск создаст первый снимок' :
-            dry.report.wouldNotify ? `Было бы отправлено: ${dry.report.alerts.length}` : 'Уведомлений не будет'}</p>
-          <p className="assistants-hint">{watchTime(Date.parse(dry.report.checkedAt), timezone)}</p>
+          <p role="status">{dry.report.baseline === 'missing' ? t('liveRunCreatesSnapshot') :
+            dry.report.wouldNotify ? t('dryRunWouldSend', { count: dry.report.alerts.length }) : t('dryRunWouldNotSend')}</p>
+          <p className="assistants-hint">{watchTime(Date.parse(dry.report.checkedAt), timezone, locale)}</p>
           {dry.report.alerts.length > 0 && <ul>{dry.report.alerts.map((alert, index) => (
             <li key={`${alert.kind}:${alert.url}:${index}`}>
               <a className="assistants-watch-link" href={alert.url} target="_blank" rel="noreferrer">{alert.text}</a>
-              {alert.importance === 'urgent' && ' · Срочно'}
+              {alert.importance === 'urgent' && ' ' + t('urgentSuffix')}
             </li>
           ))}</ul>}
         </>
@@ -98,6 +104,7 @@ export function DryRunReport({ dry, timezone, id }: { dry?: DryDisplay; timezone
 }
 
 export function WatchPanel({ id, onBadgeChange, embedded = false }: { id: string; onBadgeChange(): void; embedded?: boolean }) {
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const dryReportId = useId();
   const [view, setView] = useState<WatchView>();
@@ -119,7 +126,7 @@ export function WatchPanel({ id, onBadgeChange, embedded = false }: { id: string
   });
   const projectName = (id: string) => catalog.data?.projects.find(project => project.id === id)?.name ?? id;
   const found = candidates.data?.ok ? candidates.data.data : undefined;
-  const candidateError = candidates.error ? 'Не удалось загрузить подходящие Automation.' : (candidates.data?.ok === false ? candidates.data.message : '');
+  const candidateError = candidates.error ? t('matchingAutomationsLoadFailed') : (candidates.data?.ok === false ? rpcMessage(candidates.data) : '');
   const { lastCompleted, running } = ready ? watchRuns(ready) : { lastCompleted: null, running: undefined };
   const activeRun = running ?? (ready && runAck?.revision === ready.revision ? runAck.run : undefined);
   const currentDry = ready && dry?.revision === ready.revision ? dry : undefined;
@@ -144,7 +151,7 @@ export function WatchPanel({ id, onBadgeChange, embedded = false }: { id: string
         const result = await rpc.call('watchGet', { id });
         if (signal.aborted) return;
         if (!result.ok) {
-          setReadError(result.message);
+          setReadError(rpcMessage(result));
           return;
         }
         const next = result.data;
@@ -152,7 +159,7 @@ export function WatchPanel({ id, onBadgeChange, embedded = false }: { id: string
         setReadError('');
         setRunAck(ack => ack && awaitingRunHistory(next, ack) ? ack : undefined);
       } catch {
-        if (!signal.aborted) setReadError('Не удалось загрузить наблюдение.');
+        if (!signal.aborted) setReadError(t('watchLoadFailed'));
       }
     },
   });
@@ -168,7 +175,7 @@ export function WatchPanel({ id, onBadgeChange, embedded = false }: { id: string
         if (signal.aborted) return;
         if (!result.ok) {
           if (result.code === 'CONFLICT' || result.code === 'TARGET_CHANGED') refresh();
-          setDry({ revision, state: 'failed', message: result.message });
+          setDry({ revision, state: 'failed', message: rpcMessage(result) });
         } else if (result.data.state === 'running') {
           setDry({ revision, state: 'running', jobId: dryJobId });
         } else {
@@ -187,10 +194,10 @@ export function WatchPanel({ id, onBadgeChange, embedded = false }: { id: string
     if (!dryOnly) setActionError('');
     try {
       const issue = await operation();
-      if (issue && !dryOnly) setActionError(issue.message);
+      if (issue && !dryOnly) setActionError(rpcMessage(issue));
     } catch {
-      if (dryOnly && revision !== undefined) setDry({ revision, state: 'failed', message: 'Не удалось запустить тест. Повторите запрос.' });
-      else setActionError('Не удалось подтвердить действие. Повторите запрос.');
+      if (dryOnly && revision !== undefined) setDry({ revision, state: 'failed', message: t('dryRunStartFailed') });
+      else setActionError(t('watchActionUnconfirmed'));
     } finally {
       working.current = false;
       setMutating(false);
@@ -246,71 +253,71 @@ export function WatchPanel({ id, onBadgeChange, embedded = false }: { id: string
       });
       if (result.ok || !result.retryable) dryRequest.current = undefined;
       setDry(result.ok ? { revision: view.revision, state: 'running', jobId: result.data.jobId } :
-        { revision: view.revision, state: 'failed', message: result.message });
+        { revision: view.revision, state: 'failed', message: rpcMessage(result) });
     }, true);
   }
 
   const timezone = ready?.trigger.triggerType === 'schedule' ? ready.trigger.timezone : 'UTC';
-  const unbind = <button type="button" className="assistants-button" disabled={mutating} onClick={() => bind(null)}>Отвязать</button>;
+  const unbind = <button type="button" className="assistants-button" disabled={mutating} onClick={() => bind(null)}>{t('unlink')}</button>;
 
   return (
     <div className={embedded ? undefined : 'assistants-main-scroll'}>
       <div className="assistants-watch" aria-busy={!view && !readError || undefined}>
         {readError && <div className="assistants-actions">
           <p className="assistants-error" role="alert">{readError}</p>
-          <button type="button" className="assistants-button" onClick={refresh}>Повторить</button>
+          <button type="button" className="assistants-button" onClick={refresh}>{t('retry')}</button>
         </div>}
         {!view && !readError && <>
-          <p role="status">Загрузка наблюдения…</p>
+          <p role="status">{t('loadingWatch')}</p>
           <div className="assistants-skeletons" aria-hidden="true"><span /><span /></div>
         </>}
         {actionError && <p className="assistants-error" role="alert">{actionError}</p>}
         {view?.state === 'unbound' && !view.hasThread && (
           <section className="assistants-watch-section">
-            <h3>У помощника пока нет чата</h3>
-            <p>Отправьте первое сообщение, чтобы привязать наблюдение.</p>
+            <h3>{t('noPalChat')}</h3>
+            <p>{t('sendFirstMessageToLinkWatch')}</p>
           </section>
         )}
         {searching && (
           <section className="assistants-watch-section">
-            <h3>Наблюдение не привязано</h3>
-            <label className="assistants-field">Проект Automation
+            <h3>{t('watchNotLinked')}</h3>
+            <label className="assistants-field">{t('automationProject')}
               <select className="assistants-control" value={projectId} disabled={mutating}
                 onChange={event => { setProjectId(event.target.value); setActionError(''); }}>
-                <option value="">Подходящие для этого чата</option>
+                <option value="">{t('automationsMatchingChat')}</option>
                 {catalog.data?.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
               </select>
             </label>
             {catalog.error && <div className="assistants-actions">
-              <p className="assistants-error" role="alert">Не удалось загрузить проекты.</p>
-              <button type="button" className="assistants-button" onClick={() => void catalog.refetch()}>Повторить загрузку проектов</button>
+              <p className="assistants-error" role="alert">{t('projectsLoadFailed')}</p>
+              <button type="button" className="assistants-button" onClick={() => void catalog.refetch()}>{t('retryLoadProjects')}</button>
             </div>}
-            {!found && !candidateError && <p role="status">Поиск Automation…</p>}
+            {!found && !candidateError && <p role="status">{t('searchingAutomations')}</p>}
             {candidateError && <div className="assistants-actions">
               <p className="assistants-error" role="alert">{candidateError}</p>
-              <button type="button" className="assistants-button" onClick={() => void candidates.refetch()}>Повторить поиск</button>
+              <button type="button" className="assistants-button" onClick={() => void candidates.refetch()}>{t('retrySearch')}</button>
             </div>}
-            {found?.partial && <p className="assistants-hint">Часть результатов поиска недоступна.</p>}
-            {found?.items.length === 0 && <p>{projectId ? 'В проекте нет подходящих Automation.' : 'Совпадений нет. Выберите проект для ручного поиска.'}</p>}
+            {found?.partial && <p className="assistants-hint">{t('searchResultsUnavailable')}</p>}
+            {found?.items.length === 0 && <p>{projectId ? t('noProjectAutomationMatches') : t('chooseProjectToSearch')}</p>}
             {found && <ul className="assistants-watch-candidates">{found.items.map(({ target, name, enabled, match, updatedAt }) => (
               <li key={automationUrl(target)}>
                 <div><strong>{name}</strong>
-                  <p className="assistants-hint">{projectName(target.projectId)} · {matchLabels[match]} · {enabled ? 'Активно' : 'На паузе'}</p>
-                  <p className="assistants-hint">{updatedAt === undefined ? 'Время недоступно' : `Обновлено ${watchTime(updatedAt)}`}</p>
+                  <p className="assistants-hint">{projectName(target.projectId)} · {t(matchLabels[match])} · {enabled ? t('activeState') : t('paused')}</p>
+                  <p className="assistants-hint">{updatedAt === undefined ? t('timeUnavailable') : t('automationUpdatedAt', { time: watchTime(updatedAt, 'UTC', locale) })}</p>
                 </div>
-                <button type="button" className="assistants-button" aria-label={`Привязать ${name}`} disabled={mutating || candidates.isFetching}
-                  onClick={() => bind(target)}>Привязать</button>
+                <button type="button" className="assistants-button" aria-label={t('linkAutomationNamed', { name })} disabled={mutating || candidates.isFetching}
+                  onClick={() => bind(target)}>{t('link')}</button>
               </li>
             ))}</ul>}
           </section>
         )}
         {view && view.state !== 'ready' && view.state !== 'unbound' && (
           <section className="assistants-watch-section">
-            <h3>{problemLabels[view.state]}</h3>
+            <h3>{t(problemLabels[view.state])}</h3>
             <p>{view.message}</p>
             {view.target && <p className="assistants-hint">{projectName(view.target.projectId)} · {view.target.automationId}</p>}
             <div className="assistants-actions">
-              <button type="button" className="assistants-button" disabled={mutating} onClick={refresh}>Повторить</button>
+              <button type="button" className="assistants-button" disabled={mutating} onClick={refresh}>{t('retry')}</button>
               {unbind}
               {view.target && <AutomationLink target={view.target} />}
             </div>
@@ -324,40 +331,40 @@ export function WatchPanel({ id, onBadgeChange, embedded = false }: { id: string
                 <h3 className="assistants-page-title">{ready.name}</h3>
                 <p className="assistants-hint">{ready.target && projectName(ready.target.projectId)}</p>
                 <p className="assistants-watch-state" data-tone={ready.enabled ? undefined : 'paused'}>
-                  {!ready.enabled && <span aria-hidden="true">Ⅱ </span>}{ready.enabled ? 'Расписание активно' : 'Расписание на паузе'}
+                  {!ready.enabled && <span aria-hidden="true">Ⅱ </span>}{ready.enabled ? t('scheduleActiveLabel') : t('schedulePausedLabel')}
                 </p>
               </div>
               {ready.target && <AutomationLink target={ready.target} />}
             </section>
             <dl className="assistants-watch-meta">
-              <div><dt>Расписание</dt><dd>{watchSchedule(ready.trigger)}</dd></div>
-              <div><dt>Машина исполнения</dt><dd>{ready.host.label}</dd></div>
-              <div><dt>Следующий запуск</dt><dd>{ready.nextRunAt === null ? 'Не назначен' : watchTime(ready.nextRunAt, timezone)}</dd></div>
+              <div><dt>{t('schedule')}</dt><dd>{watchSchedule(ready.trigger, locale)}</dd></div>
+              <div><dt>{t('executionHost')}</dt><dd>{ready.host.label}</dd></div>
+              <div><dt>{t('nextRun')}</dt><dd>{ready.nextRunAt === null ? t('unassigned') : watchTime(ready.nextRunAt, timezone, locale)}</dd></div>
             </dl>
             <section className="assistants-watch-section">
-              <h3>Последняя проверка</h3>
+              <h3>{t('lastCheck')}</h3>
               <div className="assistants-watch-result" aria-live="polite">
                 {lastCompleted ? <>
                   <RunStatus run={lastCompleted} />
-                  <p className="assistants-hint">{watchTime(lastCompleted.finishedAt ?? lastCompleted.startedAt, timezone)}</p>
+                  <p className="assistants-hint">{watchTime(lastCompleted.finishedAt ?? lastCompleted.startedAt, timezone, locale)}</p>
                   {lastCompleted.outcome === 'error' && lastCompleted.summary && <p>{lastCompleted.summary}</p>}
-                </> : <p>{ready.historyState === 'unavailable' ? 'Последний исход недоступен' : 'Проверок ещё не было'}</p>}
+                </> : <p>{ready.historyState === 'unavailable' ? t('latestOutcomeUnavailable') : t('noChecksYet')}</p>}
                 {activeRun && <div className="assistants-actions"><RunStatus run={activeRun} />
-                  <span className="assistants-hint">{watchTime(activeRun.startedAt, timezone)}</span></div>}
+                  <span className="assistants-hint">{watchTime(activeRun.startedAt, timezone, locale)}</span></div>}
               </div>
               <div className="assistants-actions">
                 <button type="button" className="assistants-button" disabled={mutating || !ready.capabilities.control}
-                  onClick={() => toggle(ready)}>{ready.enabled ? 'Пауза' : 'Возобновить'}</button>
+                  onClick={() => toggle(ready)}>{ready.enabled ? t('pauseSchedule') : t('resumeAction')}</button>
                 <button type="button" className="assistants-button assistants-primary" disabled={mutating || !!activeRun || !ready.capabilities.control}
-                  onClick={() => startRun(ready)}>Запустить сейчас</button>
+                  onClick={() => startRun(ready)}>{t('runNow')}</button>
                 <button type="button" className="assistants-button" disabled={mutating || !!dryJobId || !ready.capabilities.dryRun}
-                  aria-controls={currentDry ? dryReportId : undefined} onClick={() => startDryRun(ready)}>Тестовый прогон</button>
+                  aria-controls={currentDry ? dryReportId : undefined} onClick={() => startDryRun(ready)}>{t('dryRun')}</button>
                 {currentDry && <button type="button" className="assistants-button assistants-quiet" onClick={() => {
                   const report = document.getElementById(dryReportId);
                   report?.focus();
-                }}>К отчёту</button>}
+                }}>{t('goToReport')}</button>}
               </div>
-              {!ready.enabled && <p className="assistants-hint">Это разовая проверка. Расписание останется на паузе.</p>}
+              {!ready.enabled && <p className="assistants-hint">{t('oneOffCheckKeepsPaused')}</p>}
               {!ready.capabilities.configRead && ready.capabilityReason && <p className="assistants-hint">{ready.capabilityReason}</p>}
               {!ready.capabilities.inboxDelivery && ready.inboxDeliveryReason && <p className="assistants-hint">{ready.inboxDeliveryReason}</p>}
             </section>

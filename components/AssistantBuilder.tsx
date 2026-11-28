@@ -1,3 +1,4 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   experimental_useRpcQuery, ThreadChat, useRpc, type NewThreadRequest,
@@ -12,7 +13,7 @@ import { defaultPreferences } from './ProfileEditor.tsx';
 type Interview = RpcData<'interviewGet'>;
 type Tab = 'interview' | 'blueprint';
 
-const tabs = [['interview', 'Интервью'], ['blueprint', 'Черновик']] as const;
+const tabs = [['interview', 'interview'], ['blueprint', 'draft']] as const;
 const pendingKey = 'bb-pals.interview.pending';
 const historyKey = 'bb-pals.interview.history';
 const composerKey = 'bb-pals.interview.composer';
@@ -34,6 +35,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = '
   target?: AssistantProfile;
   template?: { id: string; staged?: TemplateAdaptationInput; prepare: ReactNode };
 }) {
+  const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const scope: RpcInput<'interviewActive'>['scope'] = target ? { targetAssistantId: target.id } : template ? { templateId: template.id } : undefined;
   const suffix = target ? '.target.' + target.id : template ? '.template.' + template.id : '';
@@ -86,9 +88,9 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = '
   const archiveKey = interviewId ? 'bb-pals.archive.' + interviewId : '';
   const [archiveRetry, setArchiveRetry] = useState<string>();
   const readError = (selection === undefined && !interview && !interviewId)
-    ? active.data?.ok === false ? active.data.message : active.error ? 'Не удалось проверить активное интервью.' : ''
-    : !interview && !composing && !reservation && (lookup.data?.ok === false ? lookup.data.message
-      : lookup.error ? 'Не удалось загрузить интервью.' : '');
+    ? active.data?.ok === false ? rpcMessage(active.data) : active.error ? t('interviewActiveLoadFailed') : ''
+    : !interview && !composing && !reservation && (lookup.data?.ok === false ? rpcMessage(lookup.data)
+      : lookup.error ? t('interviewLoadFailed') : '');
 
   useLayoutEffect(() => {
     if (mode === 'manual' && focusManual.current) {
@@ -179,14 +181,14 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = '
   }
 
   function start(request: NewThreadRequest) {
-    if (pending.current) return Promise.reject(new Error('Запуск уже выполняется.'));
+    if (pending.current) return Promise.reject(new Error(t('launchInProgress')));
     if (target && (target.archived || target.rootStartPending || (target.threadId && request.projectId !== target.rootProjectId)))
-      return Promise.reject(new Error('Для интервью нужен активный помощник и проект его корневого чата.'));
-    if (template && !template.staged) return Promise.reject(new Error('Подготовьте черновик шаблона.'));
+      return Promise.reject(new Error(t('interviewNeedsActivePal')));
+    if (template && !template.staged) return Promise.reject(new Error(t('prepareTemplateDraft')));
     const requestId = startId.current ??= crypto.randomUUID();
     const input = builderInputs.interviewStart(requestId, request, target ? { targetAssistantId: target.id } : template?.staged);
     if (!assistantsRpc.interviewStart.input.safeParse(input).success)
-      return Promise.reject(new Error('Введите первое сообщение и проверьте настройки запуска.'));
+      return Promise.reject(new Error(t('interviewFirstMessage')));
     return run(async () => {
       sessionValue(pendingKey + suffix, requestId);
       setReservation(requestId);
@@ -199,7 +201,7 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = '
           setUnknownStart(false);
           startId.current = undefined;
         }
-        throw new BuilderActionError(response.message);
+        throw new BuilderActionError(rpcMessage(response));
       }
       const { projectId, environment } = input.request;
       latestPreferences.current = {
@@ -210,10 +212,10 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = '
       if (response.data.state === 'failed') {
         // A definitive BB rejection allows a new payload on the next send.
         startId.current = undefined;
-        throw new BuilderActionError('BB отклонил запуск. Проверьте настройки и повторите отправку.');
+        throw new BuilderActionError(t('interviewLaunchRejected'));
       }
-      if (response.data.state !== 'open') throw new BuilderActionError('Запуск интервью ещё требует сверки.');
-    }, 'Не удалось подтвердить запуск интервью. Сверьте его состояние.');
+      if (response.data.state !== 'open') throw new BuilderActionError(t('interviewLaunchPending'));
+    }, t('interviewLaunchUnconfirmed'));
   }
 
   function reconcile() {
@@ -231,8 +233,8 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = '
         setUnknownStart(false);
         return;
       }
-      throw new BuilderActionError(response.message);
-    }, 'Не удалось сверить запуск интервью.').catch(() => {});
+      throw new BuilderActionError(rpcMessage(response));
+    }, t('interviewLaunchCheckFailed')).catch(() => {});
   }
 
   function archive() {
@@ -253,12 +255,12 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = '
           setArchiveRetry(undefined);
           void lookup.refetch();
         }
-        throw new BuilderActionError(response.message);
+        throw new BuilderActionError(rpcMessage(response));
       }
       sessionValue(archiveKey, null);
       setArchiveRetry(undefined);
       record(response.data);
-    }, 'Не удалось подтвердить архивацию. Повторите сверку.').catch(() => {});
+    }, t('interviewArchiveUnconfirmed')).catch(() => {});
   }
 
   function onTabKey(event: KeyboardEvent<HTMLButtonElement>, current: Tab) {
@@ -279,66 +281,66 @@ export function AssistantBuilder({ mobile, profiles, manualForm, initialMode = '
   if (composing && template && !template.staged && !verifyingStart) return template.prepare;
 
   return <div className="assistants-builder">
-    {!scope && <nav className="assistants-builder-bar" aria-label="Способ создания помощника">
+    {!scope && <nav className="assistants-builder-bar" aria-label={t('palCreationMethod')}>
       <button type="button" className="assistants-button" aria-pressed={mode === 'interview'} onClick={() => setMode('interview')}>
-        Собрать через интервью
+        {t('buildThroughInterview')}
       </button>
       <button type="button" className="assistants-button" aria-pressed={mode === 'manual'} onClick={() => {
         if (mode !== 'manual') { setMode('manual'); setScratch(true); }
       }}>
-        Вручную / из пресета
+        {t('manualOrPreset')}
       </button>
     </nav>}
     {mode === 'interview' && <div className="assistants-builder-bar assistants-builder-tools">
-      {canStartNew && <button type="button" className="assistants-button" disabled={busy} onClick={() => choose(null)}>Новое интервью</button>}
+      {canStartNew && <button type="button" className="assistants-button" disabled={busy} onClick={() => choose(null)}>{t('newInterview')}</button>}
       {ids.length > 0 && (ids.length > 1 || !interview) && <label className="assistants-builder-select">
-        <span className="sr-only">Выбрать интервью</span>
+        <span className="sr-only">{t('selectInterview')}</span>
         <select className="assistants-control" value={interviewId ?? ''} disabled={busy}
           onChange={event => choose(event.target.value || null)}>
-          <option value="">Выберите интервью</option>
-          {ids.map((id, index) => <option key={id} value={id}>Интервью {index + 1}</option>)}
+          <option value="">{t('chooseInterview')}</option>
+          {ids.map((id, index) => <option key={id} value={id}>{t('interviewNumber', { number: index + 1 })}</option>)}
         </select>
       </label>}
       {interview && (retryArchive || interview.state === 'open' || interview.state === 'failed') &&
         <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={archive}>
-          {retryArchive ? 'Повторить архивацию' : 'Завершить / архивировать интервью'}
+          {retryArchive ? t('retryInterviewArchive') : t('finishInterview')}
         </button>}
       {error && <p role="alert" className="assistants-error">{error}</p>}
     </div>}
-    {showTabs && <div className="assistants-builder-bar" role="tablist" aria-label="Интервью и черновик">
+    {showTabs && <div className="assistants-builder-bar" role="tablist" aria-label={t('interviewAndBlueprint')}>
       {tabs.map(([key, label]) => <button type="button" className="assistants-button" role="tab" key={key}
         id={tabId + '-' + key} aria-controls={tabId + '-pane-' + key} aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
         ref={element => { tabButtons.current[key] = element; }}
-        onKeyDown={event => onTabKey(event, key)} onClick={() => setTab(key)}>{label}</button>)}
+        onKeyDown={event => onTabKey(event, key)} onClick={() => setTab(key)}>{t(label)}</button>)}
     </div>}
     <div className="assistants-builder-split" data-split={mode === 'interview' && !!interview && !mobile}>
       <section ref={chatPane} className="assistants-builder-chat" hidden={!showChat} tabIndex={showTabs ? 0 : -1}
         id={tabId + '-pane-interview'} role={showTabs ? 'tabpanel' : undefined}
-        aria-labelledby={showTabs ? tabId + '-interview' : undefined} aria-label={showTabs ? undefined : 'Интервью'}>
+        aria-labelledby={showTabs ? tabId + '-interview' : undefined} aria-label={showTabs ? undefined : t('interview')}>
         {showChat && interview?.state === 'open' && interview.threadId && !verifyingStart &&
           <ThreadChat key={interview.threadId} threadId={interview.threadId} variant="full" className="min-h-0 flex-1" />}
         <div className="assistants-main-scroll assistants-builder-intro"
           hidden={interview?.state === 'open' && !!interview.threadId && !verifyingStart}>
           {composing && target && <p className="assistants-item-inset">
-            SOP и память помощника «{target.name}» будут переданы выбранному провайдеру при запуске интервью.
+            {t('interviewSharesPalContext', { name: target.name })}
           </p>}
-          {composing && target?.archived && <p role="status">Чтобы начать адаптацию, верните помощника из архива.</p>}
+          {composing && target?.archived && <p role="status">{t('unarchiveBeforeAdapt')}</p>}
           {composing && !target?.archived && <InterviewComposer key={composeKey} draftKey={'assistant-interview-' + composeKey}
             preferences={scopedPreferences ?? preferences} disabled={verifyingStart || busy || !!target?.rootStartPending} onSubmit={start} />}
           {verifyingStart && <div className="assistants-item-inset">
-            <p role="status">Проверяем, создан ли тред интервью.</p>
-            <button type="button" className="assistants-button" disabled={busy} ref={recoveryButton} onClick={reconcile}>Сверить запуск</button>
+            <p role="status">{t('checkingInterviewThread')}</p>
+            <button type="button" className="assistants-button" disabled={busy} ref={recoveryButton} onClick={reconcile}>{t('verifyLaunch')}</button>
           </div>}
-          {requestMissing && <p role="status" className="assistants-hint">Запуск пока не найден. Можно отправить сообщение повторно с тем же запросом.</p>}
+          {requestMissing && <p role="status" className="assistants-hint">{t('interviewLaunchNotFound')}</p>}
           {interview?.state === 'failed' && !error &&
-            <p className="assistants-hint">BB отклонил запуск. Проверьте настройки и повторите отправку.</p>}
-          {interview?.state === 'archived' && <p role="status">Интервью архивировано.</p>}
+            <p className="assistants-hint">{t('interviewLaunchRejected')}</p>}
+          {interview?.state === 'archived' && <p role="status">{t('interviewArchived')}</p>}
           {readError && <div className="assistants-query-error">
             <p role="alert" className="assistants-error">{readError}</p>
             <button type="button" className="assistants-button" disabled={active.isFetching || lookup.isFetching}
-              onClick={() => void (interviewId ? lookup.refetch() : active.refetch())}>Повторить</button>
+              onClick={() => void (interviewId ? lookup.refetch() : active.refetch())}>{t('retry')}</button>
           </div>}
-          {!interview && !composing && !verifyingStart && !readError && <p role="status">Загрузка интервью…</p>}
+          {!interview && !composing && !verifyingStart && !readError && <p role="status">{t('loadingInterview')}</p>}
         </div>
       </section>
       <div ref={draftPane} className="assistants-builder-draft assistants-main-scroll" hidden={!showDraft}

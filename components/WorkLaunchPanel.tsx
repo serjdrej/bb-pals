@@ -17,7 +17,7 @@ type Owner = RpcInput<'workPrepare'>;
 type WorkSeed = Pick<Preparation, 'initialPrompt' | 'preferences'> & { draftKey: string };
 
 function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initial: Preparation; seededDraftKey?: string }) {
-  const { locale, t } = useLocale();
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const navigate = useBbNavigate();
   const [prepared, setPrepared] = useState(initial);
@@ -71,7 +71,7 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
     setError('');
     try {
       const result = await rpc.call('workPrepare', owner);
-      if (!result.ok) { setError(result.message); return; }
+      if (!result.ok) { setError(rpcMessage(result)); return; }
       setPrepared(result.data);
       setConflict(false);
     } catch {
@@ -114,10 +114,10 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
         setConflict(true);
         throw new Error(t('launchInfoChanged'));
       }
-      setError(result.message);
+      setError(rpcMessage(result));
       // A confirmed failed attempt can have a request hash tied to the previous draft.
       if (result.code === 'INVALID_CONFIG') setConflict(true);
-      throw new Error(result.message);
+      throw new Error(rpcMessage(result));
     };
     submission.current = attempt().finally(() => { submission.current = null; });
     return submission.current;
@@ -163,7 +163,7 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
 }
 
 export function WorkLaunchPanel({ assistantId, itemId, seed }: Owner & { seed?: WorkSeed }) {
-  const { t } = useLocale();
+  const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const latestRpc = useRef(rpc);
   useLayoutEffect(() => { latestRpc.current = rpc; }, [rpc]);
@@ -176,7 +176,7 @@ export function WorkLaunchPanel({ assistantId, itemId, seed }: Owner & { seed?: 
     void latestRpc.current.call('workPrepare', workPrepareInput(assistantId, itemId)).then(result => {
       if (cancelled) return;
       if (result.ok) setInitial(result.data);
-      else setError(result.message);
+      else setError(rpcMessage(result));
     }, () => {
       if (!cancelled) setError(t('launchPrepareFailed'));
     });

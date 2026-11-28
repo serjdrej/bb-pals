@@ -19,11 +19,11 @@ const outcomeTones: Partial<Record<DecisionView['outcome'], string>> = {
 };
 
 function DecisionDetails({ decisionId, onItem }: { decisionId: string; onItem(id: string): void }) {
-  const { locale, t } = useLocale();
+  const { locale, t, rpcMessage } = useLocale();
   const navigate = useBbNavigate();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'decisionGet', input: decisionDetailInput(decisionId) });
   if (query.error || query.data?.ok === false) return <div className="assistants-console-line" role="alert">
-    <p>{query.data?.ok === false ? query.data.message : t('decisionDetailFailed')}</p>
+    <p>{query.data?.ok === false ? rpcMessage(query.data) : t('decisionDetailFailed')}</p>
     <button type="button" className="assistants-button" onClick={() => void query.refetch()}>{t('retry')}</button>
   </div>;
   if (!query.data?.ok) return <p role="status">{t('loadingDecisionDetails')}</p>;
@@ -80,7 +80,7 @@ function dateBound(date: string, inclusiveEnd = false) {
 export function DecisionsPanel({ profiles, assistantId, onItem }: {
   profiles: readonly AssistantProfile[]; assistantId?: string; onItem(id: string): void;
 }) {
-  const { t } = useLocale();
+  const { t, rpcMessage } = useLocale();
   const [filters, setFilters] = useState<DecisionFilters>(() => assistantId ? { assistantId } : {});
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
   const [filterError, setFilterError] = useState(false);
@@ -138,7 +138,7 @@ export function DecisionsPanel({ profiles, assistantId, onItem }: {
       {filterError && <p role="alert" className="assistants-console-error">{t('decisionFilterInvalid')}</p>}
     </form>
     {error && <div className="assistants-console-line" role="alert">
-      <p>{query.data?.ok === false ? query.data.message : t('journalLoadFailed')}</p>
+      <p>{query.data?.ok === false ? rpcMessage(query.data) : t('journalLoadFailed')}</p>
       <button type="button" className="assistants-button" onClick={() => void query.refetch()}>{t('retry')}</button>
     </div>}
     {!error && !data && <p role="status">{t('loadingJournal')}</p>}

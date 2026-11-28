@@ -171,7 +171,7 @@ export function ProfileEditor(props: ProfileEditorProps | { imported: Parameters
 
 function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onRoutines,
   onAdapt }: ProfileEditorProps) {
-  const { locale, t } = useLocale();
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [id] = useState(() => profile?.id ?? 'asst_' + crypto.randomUUID());
@@ -336,7 +336,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         if (!await recoverDraft()) throw new ProfileActionError(t('cloneDraftUnconfirmed'));
       } else if (!response.ok) {
         if (!(response.code === 'CONFLICT' && request.uncertain && await recoverDraft())) {
-          throw new ProfileActionError(response.message);
+          throw new ProfileActionError(rpcMessage(response));
         }
       }
       request.uncertain = true;
@@ -353,7 +353,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   function prepareArchive() {
     void apply(async () => {
       const response = await rpc.call('archivePreview', { id });
-      if (!response.ok) throw new ProfileActionError(response.message);
+      if (!response.ok) throw new ProfileActionError(rpcMessage(response));
       if (response.data.threadId !== profile?.threadId) {
         await onRefresh();
         throw new ProfileActionError(t('profileChatChanged'));
@@ -377,7 +377,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           cancelArchive();
           await onRefresh();
         }
-        throw new ProfileActionError(response.message);
+        throw new ProfileActionError(rpcMessage(response));
       }
       let notice: string | undefined;
       if (archived && preview?.mode === 'agent') {

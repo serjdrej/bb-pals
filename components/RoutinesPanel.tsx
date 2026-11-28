@@ -1,24 +1,26 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useCallback, useId, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import {
   assistantsRpc, routineSeed, routineSpec, routineTrigger, type AssistantProfile, type Result, type RoutineSpec,
   type RoutineSeedView, type RoutineView, type RpcData, type WatchConfig, type WatchTrigger,
 } from '../rpc.ts';
-import { localDateTime, routineInputs, routineStatusLabels, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
+import { localDateTime, routineInputs, routineStatusLabel, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
 import { useVisiblePolling } from '../use-visible-polling.ts';
 import { AutomationLink, DryRunReport, RunTable, WatchPanel } from './WatchPanel.tsx';
 import { WatchTargetEditor } from './WatchTargets.tsx';
-import { RoutineSeedFields, seedKindLabel, seedScheduleLabel } from './RoutineSeedFields.tsx';
+import { RoutineSeedFields, seedKindKeys, seedScheduleLabel } from './RoutineSeedFields.tsx';
 
-const kinds = { watcher: 'Наблюдатель', ritual: 'Ритуал', legacy: 'Унаследовано' };
-const runStatuses = { running: 'Выполняется', succeeded: 'Завершён', failed: 'Ошибка', skipped: 'Пропущен' };
+const kinds = { ...seedKindKeys, legacy: 'legacyRoutine' } as const;
+const runStatuses = { running: 'running', succeeded: 'completed', failed: 'error', skipped: 'skipped' } as const;
 const presets = [
-  ['0 9 * * *', 'Ежедневно в 09:00'], ['0 9 * * MON-FRI', 'По будням в 09:00'],
-  ['0 * * * *', 'Каждый час'],
+  ['0 9 * * *', 'dailyAtNine'], ['0 9 * * MON-FRI', 'weekdaysAtNine'],
+  ['0 * * * *', 'hourly'],
 ] as const;
 type Projects = { id: string; name: string }[];
 
 export function useRoutineAction(onChange: () => void) {
+  const { t, rpcMessage } = useLocale();
   const requests = useRef(new Map<string, string>());
   const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -38,11 +40,11 @@ export function useRoutineAction(onChange: () => void) {
         requests.current.delete(key);
         success?.(response.data);
       } else {
-        setError(response.message);
+        setError(rpcMessage(response));
         if (!['ROUTINE_UNCERTAIN', 'BUSY', 'CONFLICT', 'TARGET_CHANGED'].includes(response.code)) requests.current.delete(key);
       }
     } catch {
-      setError('Не удалось подтвердить операцию. Повторите запрос.');
+      setError(t('operationUnconfirmed'));
     } finally {
       onChange();
       inFlight.current = false;
@@ -61,6 +63,7 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
   onClose(): void;
   onChange(): void;
 }) {
+  const { t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useRoutineAction(onChange);
   const definition = row?.spec ?? activation?.seed;
@@ -91,19 +94,19 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
       ? { triggerType: 'once', runAt: unchangedOnce ? original.runAt : new Date(date).getTime() }
       : { triggerType: 'schedule', cron, timezone: timezone.trim() });
     if (!trigger.success) {
-      setValidation('Проверьте дату запуска или cron из пяти полей и часовой пояс IANA.');
+      setValidation(t('routineScheduleInvalid'));
       return;
     }
     const changed = JSON.stringify(trigger.data) !== JSON.stringify(original);
     if (changed && trigger.data.triggerType === 'once' && trigger.data.runAt <= Date.now()) {
-      setValidation('Укажите будущую дату запуска.');
+      setValidation(t('futureRunDate'));
       return;
     }
     const common = { name, trigger: trigger.data };
     if (kind === 'legacy' && row) {
       const input = routineInputs.update(row, '', common, changed);
       if (!assistantsRpc.routineUpdate.input.shape.patch.safeParse(input.patch).success) {
-        setValidation('Проверьте название рутины.');
+        setValidation(t('routineNameInvalid'));
         return;
       }
       void action.run(input, id => rpc.call('routineUpdate', { ...input, requestId: id }), onClose);
@@ -112,8 +115,8 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
     const spec = routineSpec.safeParse({ ...common, kind, projectId: selectedProject, enabled,
       ...(kind === 'watcher' ? { watchConfig: config } : { prompt }) });
     if (!spec.success) {
-      setValidation(spec.error.issues.some(issue => issue.path[0] === 'watchConfig') ? 'Добавьте хотя бы одну корректную цель наблюдения.'
-        : 'Проверьте название, проект и обязательные поля рутины.');
+      setValidation(spec.error.issues.some(issue => issue.path[0] === 'watchConfig') ? t('watchTargetRequired')
+        : t('routineFieldsInvalid'));
       return;
     }
     if (activation) {
@@ -128,33 +131,33 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
     }
   }
 
-  const title = activation ? 'Активировать рутину' : row ? 'Редактирование рутины' : 'Новая рутина';
+  const title = activation ? t('activateRoutine') : row ? t('editRoutineHeading') : t('newRoutine');
   return <form className="assistants-routine-form" onSubmit={submit} aria-label={title}>
     <fieldset disabled={action.busy}>
-      {!row && !activation && <label className="assistants-field">Тип
+      {!row && !activation && <label className="assistants-field">{t('type')}
         <select className="assistants-control" value={kind} onChange={event => setKind(event.target.value === 'ritual' ? 'ritual' : 'watcher')}>
-          <option value="watcher">{kinds.watcher}</option><option value="ritual">{kinds.ritual}</option>
+          <option value="watcher">{t(kinds.watcher)}</option><option value="ritual">{t(kinds.ritual)}</option>
         </select>
       </label>}
-      <label className="assistants-field">Название
+      <label className="assistants-field">{t('name')}
         <input className="assistants-control" required maxLength={200} value={name} onChange={event => setName(event.target.value)} />
       </label>
-      {!row && <label className="assistants-field">Проект
+      {!row && <label className="assistants-field">{t('project')}
         <select className="assistants-control" required value={selectedProject} disabled={kind === 'ritual' && !!profile.rootProjectId}
           onChange={event => setProject(event.target.value)}>
-          <option value="">Выберите проект</option>
+          <option value="">{t('chooseProject')}</option>
           {selectedProject && !projects.some(item => item.id === selectedProject) &&
             <option value={selectedProject}>{selectedProject}</option>}
           {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>}
       {kind === 'ritual' && !profile.threadId &&
-        <p className="assistants-hint">Расписание появится после открытия первого чата и будет использовать его проект.</p>}
-      {kind === 'ritual' && <label className="assistants-field">Промпт ритуала
+        <p className="assistants-hint">{t('ritualScheduleAfterFirstChat')}</p>}
+      {kind === 'ritual' && <label className="assistants-field">{t('ritualPrompt')}
         <textarea className="assistants-control" required rows={5} maxLength={3500} value={prompt}
           onChange={event => setPrompt(event.target.value)} />
       </label>}
-      <label className="assistants-field">Расписание
+      <label className="assistants-field">{t('schedule')}
         <select className="assistants-control" value={once ? 'once' : preset} onChange={event => {
           const value = event.target.value;
           setOnce(value === 'once');
@@ -162,57 +165,58 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
           setPreset(value);
           if (value !== 'custom') setCron(value);
         }}>
-          {presets.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          <option value="custom">Свой cron</option><option value="once">Один раз</option>
+          {presets.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+          <option value="custom">{t('customCron')}</option><option value="once">{t('once')}</option>
         </select>
       </label>
-      {once ? <label className="assistants-field">Дата и время · {zone}
+      {once ? <label className="assistants-field">{t('dateAndTimeInZone', { timezone: zone })}
         <input className="assistants-control" type="datetime-local" required value={date} onChange={event => setDate(event.target.value)} />
       </label> : <div className="assistants-routine-schedule">
         {preset === 'custom' && <label className="assistants-field">Cron
           <input className="assistants-control" required maxLength={100} value={cron} onChange={event => setCron(event.target.value)} />
         </label>}
-        <label className="assistants-field">Часовой пояс
+        <label className="assistants-field">{t('timezone')}
           <input className="assistants-control" required maxLength={100} value={timezone} onChange={event => setTimezone(event.target.value)} />
         </label>
       </div>}
       {!row && <label className="assistants-routine-check">
-        <input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} /> Включить расписание
+        <input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} /> {t('enableSchedule')}
       </label>}
       {kind === 'watcher' && <div className="assistants-watch-section">
-        <h4>Цели GitHub</h4>
+        <h4>{t('githubTargets')}</h4>
         <WatchTargetEditor config={config} disabled={action.busy} onChange={setConfig} />
       </div>}
     </fieldset>
     {(validation || action.error) && <p role="alert" className="assistants-error">{validation || action.error}</p>}
     <div className="assistants-actions">
       <button className="assistants-button assistants-primary" disabled={action.busy} type="submit">
-        {activation ? title : row ? 'Сохранить' : 'Создать рутину'}
+        {activation ? title : row ? t('save') : t('createRoutine')}
       </button>
-      <button className="assistants-button" type="button" disabled={action.busy} onClick={onClose}>Отмена</button>
+      <button className="assistants-button" type="button" disabled={action.busy} onClick={onClose}>{t('cancel')}</button>
     </div>
   </form>;
 }
 
 function RoutineHistory({ row, timezone }: { row: RoutineView; timezone: string }) {
+  const { t, rpcMessage } = useLocale();
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const cursor = cursors[cursors.length - 1];
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'routineHistory', input: routineInputs.history(row, cursor) });
   useVisiblePolling({ enabled: cursor === null, interval: 15_000, refreshKey: row.routineId, immediate: false, read: query.refetch });
   const page = query.data?.ok ? query.data.data : undefined;
-  const error = query.data?.ok === false ? query.data.message : query.error ? 'Не удалось загрузить историю.' : '';
+  const error = query.data?.ok === false ? rpcMessage(query.data) : query.error ? t('runHistoryLoadFailed') : '';
   return <div className="assistants-watch-section">
     {error && <div className="assistants-actions">
       <p role="alert" className="assistants-error">{error}</p>
-      <button type="button" className="assistants-button" disabled={query.isFetching} onClick={() => void query.refetch()}>Повторить</button>
+      <button type="button" className="assistants-button" disabled={query.isFetching} onClick={() => void query.refetch()}>{t('retry')}</button>
     </div>}
-    {!page && !error && <p role="status">Загрузка запусков…</p>}
-    {page && (page.runs.length ? <RunTable runs={page.runs} timezone={timezone} /> : <p>Запусков пока нет.</p>)}
+    {!page && !error && <p role="status">{t('loadingRuns')}</p>}
+    {page && (page.runs.length ? <RunTable runs={page.runs} timezone={timezone} /> : <p>{t('noRunsYetPeriod')}</p>)}
     <div className="assistants-actions">
       {cursors.length > 1 && <button type="button" className="assistants-button"
-        onClick={() => setCursors(items => items.slice(0, -1))}>Назад</button>}
+        onClick={() => setCursors(items => items.slice(0, -1))}>{t('back')}</button>}
       {page?.nextCursor && <button type="button" className="assistants-button"
-        onClick={() => setCursors(items => [...items, page.nextCursor])}>Следующая страница</button>}
+        onClick={() => setCursors(items => [...items, page.nextCursor])}>{t('nextPage')}</button>}
     </div>
   </div>;
 }
@@ -221,6 +225,7 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
   row: RoutineView; profile: AssistantProfile; projects: Projects;
   onOpenRoot(): void; onChange(): void;
 }) {
+  const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useRoutineAction(onChange);
   const [editing, setEditing] = useState<RoutineView>();
@@ -232,14 +237,14 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
   const [dry, setDry] = useState<RpcData<'routineDryGet'>>();
   const [dryPollError, setDryPollError] = useState(false);
   const reportId = useId();
-  const name = row.automation?.name ?? row.spec?.name ?? kinds[row.kind];
+  const name = row.automation?.name ?? row.spec?.name ?? t(kinds[row.kind]);
   const trigger: WatchTrigger | undefined = row.automation?.trigger ?? row.spec?.trigger;
   const timezone = trigger?.triggerType === 'schedule' ? trigger.timezone : 'UTC';
   const target = row.projectId && row.automationId ? { projectId: row.projectId, automationId: row.automationId } : null;
   const enabled = row.automation?.enabled ?? row.spec?.enabled;
   const has = (item: RoutineView['actions'][number]) => row.actions.includes(item);
-  const state = row.health === 'ROUTINE_UNCERTAIN' ? routineStatusLabels.uncertain : row.health ? routineStatusLabels.failed
-    : row.state === 'ready' && !enabled ? 'На паузе' : routineStatusLabels[row.state];
+  const state = row.health === 'ROUTINE_UNCERTAIN' ? routineStatusLabel('uncertain', locale) : row.health ? routineStatusLabel('failed', locale)
+    : row.state === 'ready' && !enabled ? t('paused') : routineStatusLabel(row.state, locale);
 
   useVisiblePolling({
     enabled: !!dryId && dry?.state === 'running', interval: 1000, refreshKey: dryId ?? '',
@@ -258,52 +263,52 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
 
   return <article className="assistants-watch-section assistants-routine-card">
     <div className="assistants-routine-heading">
-      <h3>{name}</h3><span className="assistants-hint">{kinds[row.kind]} · {state}</span>
+      <h3>{name}</h3><span className="assistants-hint">{t(kinds[row.kind])} · {state}</span>
     </div>
     <dl className="assistants-watch-meta">
-      <div><dt>Расписание</dt><dd>{trigger ? watchSchedule(trigger) : 'Не привязано'}</dd></div>
-      {row.projectId && <div><dt>Проект</dt><dd>{projects.find(p => p.id === row.projectId)?.name ?? row.projectId}</dd></div>}
-      {row.automation?.nextRunAt != null && <div><dt>Следующий запуск</dt><dd>{watchTime(row.automation.nextRunAt, timezone)}</dd></div>}
-      <div><dt>Последний исход</dt><dd>{row.automation?.lastRunStatus ? runStatuses[row.automation.lastRunStatus] : 'Пока нет запусков'}</dd></div>
+      <div><dt>{t('schedule')}</dt><dd>{trigger ? watchSchedule(trigger, locale) : t('unlinked')}</dd></div>
+      {row.projectId && <div><dt>{t('project')}</dt><dd>{projects.find(p => p.id === row.projectId)?.name ?? row.projectId}</dd></div>}
+      {row.automation?.nextRunAt != null && <div><dt>{t('nextRun')}</dt><dd>{watchTime(row.automation.nextRunAt, timezone, locale)}</dd></div>}
+      <div><dt>{t('latestOutcome')}</dt><dd>{row.automation?.lastRunStatus ? t(runStatuses[row.automation.lastRunStatus]) : t('noRunsYet')}</dd></div>
     </dl>
     {row.health && <p className="assistants-hint">{row.health === 'INVALID_AUTOMATION' && row.state === 'waiting_root'
-      ? 'Дата разового запуска истекла. Укажите новую дату.' : row.health}</p>}
+      ? t('oneOffRunDateExpired') : row.health}</p>}
     {row.state === 'waiting_root' && <p className="assistants-hint">{profile.threadId
-      ? 'Ритуал ожидает параметры исполнения основного чата.' : 'Откройте первый чат, чтобы создать расписание ритуала.'}</p>}
-    {run && <p role="status">Ручной запуск · {runOutcome(run)}</p>}
+      ? t('ritualWaitingForSettings') : t('openChatForRitualSchedule')}</p>}
+    {run && <p role="status">{t('manualRunOutcome', { outcome: runOutcome(run, locale) })}</p>}
     {action.error && <p className="assistants-error" role="alert">{action.error}</p>}
     <div className="assistants-actions">
       {has('open_root') && <button type="button" className="assistants-button"
-        onClick={onOpenRoot}>{profile.threadId ? 'Открыть чат' : 'Открыть первый чат'}</button>}
+        onClick={onOpenRoot}>{profile.threadId ? t('openChat') : t('openFirstChat')}</button>}
       {!profile.archived && has('update') && <button type="button" className="assistants-button" disabled={action.busy || !!editing}
-        onClick={() => setEditing(row)}>Редактировать</button>}
+        onClick={() => setEditing(row)}>{t('editAction')}</button>}
       {has('set_enabled') && (!profile.archived || enabled) && <button type="button" className="assistants-button" disabled={action.busy}
         onClick={() => void action.run(['enabled', row.revision, !enabled], id =>
-          rpc.call('routineSetEnabled', routineInputs.setEnabled(row, id, !enabled)))}>{enabled ? 'На паузу' : 'Возобновить'}</button>}
+          rpc.call('routineSetEnabled', routineInputs.setEnabled(row, id, !enabled)))}>{enabled ? t('pauseAction') : t('resumeAction')}</button>}
       {!profile.archived && has('run') && <button type="button" className="assistants-button" disabled={action.busy}
         onClick={() => void action.run(['run', row.revision], id => rpc.call('routineRunNow', routineInputs.runNow(row, id)),
-          value => setRun(value.run))}>Запустить сейчас</button>}
+          value => setRun(value.run))}>{t('runNow')}</button>}
       {!profile.archived && has('dry_run') && <button type="button" className="assistants-button"
         disabled={action.busy || dry?.state === 'running'} onClick={() => void action.run(['dry', row.revision],
           id => rpc.call('routineDryStart', routineInputs.dryStart(row, id)), value => {
             setDryId(value.jobId); setDryPollError(false); setDry({ state: 'running' });
-          })}>Тестовый прогон</button>}
+          })}>{t('dryRun')}</button>}
       {!profile.archived && has('retry') && <button type="button" className="assistants-button" disabled={action.busy}
         onClick={() => void action.run(['retry', row.revision, row.pendingRequestId], id =>
-          rpc.call('routineRetry', routineInputs.retry(row, id)))}>{row.pendingRequestId ? 'Сверить операцию' : 'Повторить настройку'}</button>}
+          rpc.call('routineRetry', routineInputs.retry(row, id)))}>{row.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
       {has('detach') && target && <button type="button" className="assistants-button" disabled={action.busy}
-        onClick={() => void action.run(['detach', row.revision], id => rpc.call('routineDetach', routineInputs.detach(row, id)))}>Отвязать</button>}
+        onClick={() => void action.run(['detach', row.revision], id => rpc.call('routineDetach', routineInputs.detach(row, id)))}>{t('unlink')}</button>}
       {has('delete') && <button type="button" className="assistants-button assistants-danger" disabled={action.busy || confirm}
-        onClick={() => setConfirm(true)}>Удалить</button>}
+        onClick={() => setConfirm(true)}>{t('delete')}</button>}
       {target && <AutomationLink target={target} />}
     </div>
-    {confirm && <div className="assistants-confirm" role="group" aria-label="Подтверждение удаления рутины">
-      <p>Удалить «{name}»{target ? ' и её Automation вместе с историей запусков' : ''}?</p>
+    {confirm && <div className="assistants-confirm" role="group" aria-label={t('routineDeletion')}>
+      <p>{target ? t('deleteRoutineWithAutomation', { name }) : t('deleteRoutineNamed', { name })}</p>
       <div className="assistants-actions">
-        <button type="button" className="assistants-button" disabled={action.busy} onClick={() => setConfirm(false)}>Отмена</button>
+        <button type="button" className="assistants-button" disabled={action.busy} onClick={() => setConfirm(false)}>{t('cancel')}</button>
         <button type="button" className="assistants-button assistants-danger" disabled={action.busy}
           onClick={() => void action.run(['delete', row.revision], id => rpc.call('routineDelete', routineInputs.delete(row, id)),
-            () => setConfirm(false))}>Удалить рутину</button>
+            () => setConfirm(false))}>{t('deleteRoutine')}</button>
       </div>
     </div>}
     {editing && !profile.archived && <RoutineForm profile={profile} projects={projects} personalProjectId={null} row={editing}
@@ -311,11 +316,11 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
     <DryRunReport id={reportId} timezone={timezone}
       dry={dry?.state === 'running' ? { ...dry, pollError: dryPollError } : dry} />
     {target && <details open={history} onToggle={event => setHistory(event.currentTarget.open)}>
-      <summary>История запусков</summary>
+      <summary>{t('runHistory')}</summary>
       {history && <RoutineHistory row={row} timezone={timezone} />}
     </details>}
     {row.legacyWatch && <details open={legacy} onToggle={event => setLegacy(event.currentTarget.open)}>
-      <summary>Настройки прежнего bb Watch</summary>
+      <summary>{t('legacyWatchSettings')}</summary>
       {legacy && <WatchPanel embedded id={profile.id} onBadgeChange={onChange} />}
     </details>}
   </article>;
@@ -325,6 +330,7 @@ function AttachRoutine({ profile, projects, routines, onChange, onClose }: {
   profile: AssistantProfile; projects: Projects; routines: RoutineView[];
   onChange(): void; onClose(): void;
 }) {
+  const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const [project, setProject] = useState('');
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'watchCandidates',
@@ -333,38 +339,39 @@ function AttachRoutine({ profile, projects, routines, onChange, onClose }: {
   const found = query.data?.ok ? query.data.data : undefined;
   const candidates = found?.items.filter(({ target }) =>
     !routines.some(row => row.projectId === target.projectId && row.automationId === target.automationId));
-  const error = query.data?.ok === false ? query.data.message : query.error ? 'Не удалось загрузить Automation.' : '';
+  const error = query.data?.ok === false ? rpcMessage(query.data) : query.error ? t('automationsLoadFailed') : '';
   return <section className="assistants-watch-section assistants-routine-card">
-    <h3>Привязать Automation</h3>
-    <label className="assistants-field">Проект Automation
+    <h3>{t('linkAutomation')}</h3>
+    <label className="assistants-field">{t('automationProject')}
       <select className="assistants-control" value={project} disabled={action.busy} onChange={event => setProject(event.target.value)}>
-        <option value="">Подходящие для этого чата</option>
+        <option value="">{t('automationsMatchingChat')}</option>
         {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
     </label>
-    {query.isLoading && <p role="status">Поиск Automation…</p>}
+    {query.isLoading && <p role="status">{t('searchingAutomations')}</p>}
     {error && <div className="assistants-actions">
       <p role="alert" className="assistants-error">{error}</p>
-      <button className="assistants-button" type="button" onClick={() => void query.refetch()}>Повторить поиск</button>
+      <button className="assistants-button" type="button" onClick={() => void query.refetch()}>{t('retrySearch')}</button>
     </div>}
     {action.error && <p role="alert" className="assistants-error">{action.error}</p>}
-    {found?.partial && <p className="assistants-hint">Доступна часть результатов.</p>}
-    {candidates && !candidates.length && <p>Подходящие Automation не найдены.</p>}
+    {found?.partial && <p className="assistants-hint">{t('partialResults')}</p>}
+    {candidates && !candidates.length && <p>{t('noMatchingAutomations')}</p>}
     <ul className="assistants-watch-candidates">{candidates?.map(({ target, name, enabled }) =>
       <li key={target.projectId + '/' + target.automationId}>
-        <span>{name} · {enabled ? 'Включена' : 'На паузе'}</span>
+        <span>{name} · {enabled ? t('automationEnabled') : t('paused')}</span>
         <button type="button" className="assistants-button" disabled={action.busy}
           onClick={() => void action.run(target, id => rpc.call('routineAttach', routineInputs.attach(profile.id, id, target)), onClose)}>
-          Привязать
+          {t('link')}
         </button>
       </li>)}</ul>
-    <button type="button" className="assistants-button" disabled={action.busy} onClick={onClose}>Отмена</button>
+    <button type="button" className="assistants-button" disabled={action.busy} onClick={onClose}>{t('cancel')}</button>
   </section>;
 }
 
 function EditSeed({ row, onClose, onChange }: {
   row: RoutineSeedView; onClose(): void; onChange(): void;
 }) {
+  const { t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useRoutineAction(onChange);
   const [seed, setSeed] = useState(row.seed);
@@ -372,17 +379,17 @@ function EditSeed({ row, onClose, onChange }: {
   function save(event: FormEvent) {
     event.preventDefault();
     const parsed = routineSeed.safeParse(seed);
-    if (!parsed.success) { setError('Проверьте название, расписание и содержимое заготовки.'); return; }
+    if (!parsed.success) { setError(t('routineSeedInvalid')); return; }
     setError('');
     const input = { assistantId: row.assistantId, seedId: row.seedId, expectedRevision: row.revision, seed: parsed.data };
     void action.run(input, () => rpc.call('routineSeedEdit', input), onClose);
   }
-  return <form className="assistants-routine-form" aria-label="Редактирование заготовки" onSubmit={save}>
+  return <form className="assistants-routine-form" aria-label={t('editRoutineSeed')} onSubmit={save}>
     <fieldset disabled={action.busy}><RoutineSeedFields seed={seed} disabled={action.busy} onChange={setSeed} /></fieldset>
     {(error || action.error) && <p role="alert" className="assistants-error">{error || action.error}</p>}
     <div className="assistants-actions">
-      <button type="submit" className="assistants-button assistants-primary" disabled={action.busy}>Сохранить заготовку</button>
-      <button type="button" className="assistants-button" disabled={action.busy} onClick={onClose}>Отмена</button>
+      <button type="submit" className="assistants-button assistants-primary" disabled={action.busy}>{t('saveRoutineSeed')}</button>
+      <button type="button" className="assistants-button" disabled={action.busy} onClick={onClose}>{t('cancel')}</button>
     </div>
   </form>;
 }
@@ -390,26 +397,27 @@ function EditSeed({ row, onClose, onChange }: {
 function SeedCard({ row, disabled, onChange, onOpen }: {
   row: RoutineSeedView; disabled: boolean; onChange(): void; onOpen(mode: 'edit' | 'activate'): void;
 }) {
+  const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useRoutineAction(onChange);
   const [confirming, setConfirming] = useState(false);
   const input = { assistantId: row.assistantId, seedId: row.seedId, expectedRevision: row.revision };
   return <article className="assistants-watch-section assistants-routine-card">
     <h4>{row.seed.name}</h4>
-    <p className="assistants-hint">{seedKindLabel[row.seed.kind]} · {seedScheduleLabel(row.seed)}</p>
+    <p className="assistants-hint">{t(seedKindKeys[row.seed.kind])} · {seedScheduleLabel(row.seed, locale)}</p>
     {!disabled && <div className="assistants-actions">
-      <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen('activate')}>Активировать рутину</button>
-      <button type="button" className="assistants-button" onClick={() => onOpen('edit')}>Редактировать</button>
+      <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen('activate')}>{t('activateRoutine')}</button>
+      <button type="button" className="assistants-button" onClick={() => onOpen('edit')}>{t('editAction')}</button>
       <button type="button" className="assistants-button assistants-quiet assistants-danger"
-        disabled={action.busy} onClick={() => setConfirming(true)}>Удалить</button>
+        disabled={action.busy} onClick={() => setConfirming(true)}>{t('delete')}</button>
     </div>}
     {!disabled && confirming && <div className="assistants-confirm">
-      <p>Удалить заготовку «{row.seed.name}»?</p>
+      <p>{t('confirmDeleteSeed', { name: row.seed.name })}</p>
       <div className="assistants-actions">
         <button type="button" className="assistants-button assistants-danger" disabled={action.busy}
           onClick={() => void action.run(input, () => rpc.call('routineSeedDelete', input),
-            () => setConfirming(false))}>Удалить заготовку</button>
-        <button type="button" className="assistants-button" disabled={action.busy} onClick={() => setConfirming(false)}>Отмена</button>
+            () => setConfirming(false))}>{t('deleteRoutineSeed')}</button>
+        <button type="button" className="assistants-button" disabled={action.busy} onClick={() => setConfirming(false)}>{t('cancel')}</button>
       </div>
     </div>}
     {action.error && <p role="alert" className="assistants-error">{action.error}</p>}
@@ -419,18 +427,19 @@ function SeedCard({ row, disabled, onChange, onOpen }: {
 function RoutineSeedsPanel({ profile, projects, personalProjectId, onChange }: {
   profile: AssistantProfile; projects: Projects; personalProjectId: string | null; onChange(): void;
 }) {
+  const { t, rpcMessage } = useLocale();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'routineSeedList',
     input: { assistantId: profile.id } });
   const [form, setForm] = useState<{ row: RoutineSeedView; mode: 'edit' | 'activate' }>();
   const rows = query.data?.ok ? query.data.data : [];
-  const error = query.data?.ok === false ? query.data.message : query.error ? 'Не удалось загрузить заготовки.' : '';
+  const error = query.data?.ok === false ? rpcMessage(query.data) : query.error ? t('routineSeedsLoadFailed') : '';
   const refresh = () => { void query.refetch(); onChange(); };
   if (!rows.length && !form && !error) return null;
   return <section className="assistants-template-section">
-    <h3>Заготовки из шаблона</h3>
+    <h3>{t('templateRoutineSeeds')}</h3>
     {error && <div className="assistants-actions">
       <p role="alert" className="assistants-error">{error}</p>
-      <button type="button" className="assistants-button" onClick={refresh}>Повторить</button>
+      <button type="button" className="assistants-button" onClick={refresh}>{t('retry')}</button>
     </div>}
     {rows.filter(row => row.seedId !== form?.row.seedId).map(row => <SeedCard key={row.seedId} row={row}
       disabled={profile.archived || !!form} onChange={refresh} onOpen={mode => setForm({ row, mode })} />)}
@@ -444,6 +453,7 @@ function RoutineSeedsPanel({ profile, projects, personalProjectId, onChange }: {
 export function RoutinesPanel({ profile, onOpenRoot, onBadgeChange }: {
   profile: AssistantProfile; onOpenRoot(): void; onBadgeChange(): void;
 }) {
+  const { t, rpcMessage } = useLocale();
   const [form, setForm] = useState<'create' | 'attach'>();
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'routineList', input: routineInputs.list(profile.id) });
   const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {}, enabled: !profile.archived });
@@ -451,18 +461,18 @@ export function RoutinesPanel({ profile, onOpenRoot, onBadgeChange }: {
   const projects = catalog.data?.projects ?? [];
   const refresh = useCallback(() => { void list.refetch(); onBadgeChange(); }, [list.refetch, onBadgeChange]);
   useVisiblePolling({ enabled: true, interval: 15_000, refreshKey: profile.id, immediate: false, read: list.refetch });
-  const error = list.data?.ok === false ? list.data.message : list.error ? 'Не удалось загрузить рутины.' : '';
+  const error = list.data?.ok === false ? rpcMessage(list.data) : list.error ? t('routinesLoadFailed') : '';
   return <div className="assistants-main-scroll">
     <div className="assistants-watch assistants-routines">
       {!profile.archived && <div className="assistants-actions">
-        <button type="button" className="assistants-button assistants-primary" disabled={!!form} onClick={() => setForm('create')}>Новая рутина</button>
+        <button type="button" className="assistants-button assistants-primary" disabled={!!form} onClick={() => setForm('create')}>{t('newRoutine')}</button>
         <button type="button" className="assistants-button" disabled={!profile.threadId || !!form || !routines}
-          onClick={() => setForm('attach')}>Привязать Automation</button>
+          onClick={() => setForm('attach')}>{t('linkAutomation')}</button>
       </div>}
-      {!profile.archived && !profile.threadId && <p className="assistants-hint">Чтобы привязать существующую Automation, откройте первый чат.</p>}
+      {!profile.archived && !profile.threadId && <p className="assistants-hint">{t('openChatToLinkAutomation')}</p>}
       {catalog.error && <div className="assistants-actions">
-        <p role="alert" className="assistants-error">Не удалось загрузить проекты.</p>
-        <button type="button" className="assistants-button" onClick={() => void catalog.refetch()}>Повторить загрузку</button>
+        <p role="alert" className="assistants-error">{t('projectsLoadFailed')}</p>
+        <button type="button" className="assistants-button" onClick={() => void catalog.refetch()}>{t('retryLoad')}</button>
       </div>}
       {!profile.archived && form === 'create' && <RoutineForm profile={profile} projects={projects}
         personalProjectId={catalog.data?.personalProjectId ?? null} onClose={() => setForm(undefined)} onChange={refresh} />}
@@ -472,10 +482,10 @@ export function RoutinesPanel({ profile, onOpenRoot, onBadgeChange }: {
         onChange={refresh} />
       {error && <div className="assistants-actions">
         <p role="alert" className="assistants-error">{error}</p>
-        <button type="button" className="assistants-button" disabled={list.isFetching} onClick={refresh}>Повторить</button>
+        <button type="button" className="assistants-button" disabled={list.isFetching} onClick={refresh}>{t('retry')}</button>
       </div>}
-      {!routines && !error && <p role="status">Загрузка рутин…</p>}
-      {!form && routines?.length === 0 && <p className="assistants-hint">У помощника пока нет рутин.</p>}
+      {!routines && !error && <p role="status">{t('loadingRoutines')}</p>}
+      {!form && routines?.length === 0 && <p className="assistants-hint">{t('noPalRoutines')}</p>}
       {routines?.map(row => <RoutineCard key={row.routineId} row={row} profile={profile} projects={projects}
         onOpenRoot={onOpenRoot} onChange={refresh} />)}
     </div>

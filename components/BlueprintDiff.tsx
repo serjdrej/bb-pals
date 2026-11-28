@@ -1,6 +1,8 @@
+import { useLocale } from './LocaleContext.tsx';
 import type { ReactNode } from 'react';
 import type { AssistantUpdate, RoutineSeed, RpcData } from '../rpc.ts';
-import { watchSchedule } from '../ui-logic.ts';
+import type { Translate } from '../i18n.ts';
+import { minutesToTime, pushModeKeys, watchSchedule } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 
 type Snapshot = RpcData<'blueprintGet'>;
@@ -9,68 +11,72 @@ type Memory = AssistantUpdate['memoryOps'][number]['block'];
 type Model = AssistantUpdate['profile']['preferences']['model'];
 
 function Comparison({ label, before, after }: { label: string; before: ReactNode; after: ReactNode }) {
+  const { t } = useLocale();
   return <div className="assistants-diff-row">
     <h5>{label}</h5>
     <div className="assistants-diff-pair">
-      <div><span className="assistants-hint">Было</span><div>{before}</div></div>
-      <div><span className="assistants-hint">Станет</span><div>{after}</div></div>
+      <div><span className="assistants-hint">{t('before')}</span><div>{before}</div></div>
+      <div><span className="assistants-hint">{t('after')}</span><div>{after}</div></div>
     </div>
   </div>;
 }
 
-function modelText(model: Model) {
-  return model ? [model.providerId, model.model, model.reasoningLevel, model.serviceTier].filter(Boolean).join(' · ') : 'По умолчанию в BB';
+function modelText(model: Model, t: Translate) {
+  return model ? [model.providerId, model.model, model.reasoningLevel, model.serviceTier].filter(Boolean).join(' · ') : t('bbDefault');
 }
 
 function MemoryValue({ value }: { value: Memory | null }) {
+  const { t } = useLocale();
   return value ? <>
     <strong>{value.title}</strong>
     <p>{value.body}</p>
-    <small>{value.active ? 'Активен' : 'Неактивен'}{value.pinned ? ' · Закреплён' : ''}</small>
-  </> : 'Новый блок';
+    <small>{value.active ? t('blockActive') : t('inactive')}{value.pinned ? ' ' + t('pinnedSuffix') : ''}</small>
+  </> : t('newMemoryBlock');
 }
 
 function SeedValue({ value }: { value: RoutineSeed | null }) {
-  if (!value) return 'Новая заготовка';
+  const { locale, t } = useLocale();
+  if (!value) return t('newRoutineSeed');
   const { trigger } = value;
   return <>
     <strong>{value.name}</strong>
-    <p>{trigger ? watchSchedule(trigger) : 'Расписание при активации'}</p>
+    <p>{trigger ? watchSchedule(trigger, locale) : t('scheduleOnActivation')}</p>
     {value.kind === 'ritual' ? <p>{value.prompt}</p> : value.watchConfig && <ul>
-      {value.watchConfig.releases.map(repo => <li key={'release:' + repo}>Релизы {repo}</li>)}
+      {value.watchConfig.releases.map(repo => <li key={'release:' + repo}>{t('releasesForRepo', { repo })}</li>)}
       {value.watchConfig.pulls.map(({ repo, number }) => <li key={repo + ':' + number}>{repo} #{number}</li>)}
     </ul>}
   </>;
 }
 
-function pushText(push: Diff['push']['before']) {
-  const mode = { off: 'Выключены', urgent_only: 'Только срочные', blocked_and_urgent: 'Срочные, блокеры и решения' }[push.mode];
-  const time = (minutes: number) => [Math.floor(minutes / 60), minutes % 60].map(value => String(value).padStart(2, '0')).join(':');
-  const quiet = push.quietHours ? time(push.quietHours.start) + '–' + time(push.quietHours.end) : 'Без тихих часов';
-  return [mode, push.timezone ?? 'Часовой пояс не задан', quiet, 'Лимит ' + push.dailyLimit + ' в день'].join(' · ');
+function pushText(push: Diff['push']['before'], t: Translate) {
+  const quiet = push.quietHours
+    ? minutesToTime(push.quietHours.start) + '–' + minutesToTime(push.quietHours.end) : t('noQuietHours');
+  return [t(pushModeKeys[push.mode]), push.timezone ?? t('timezoneUnset'), quiet,
+    t('pushDailyLimitSummary', { limit: push.dailyLimit })].join(' · ');
 }
 
 export function BlueprintDiff({ diff, budget, assistantId }: { diff: Diff; budget: Snapshot['memoryBudget']; assistantId: string }) {
+  const { t } = useLocale();
   const { before, after } = diff.profile;
-  return <section className="assistants-blueprint-card assistants-diff" aria-label="Предпросмотр изменений профиля">
-    <h4>Предпросмотр изменений</h4>
-    <Comparison label="Имя и аватар" before={<><AssistantAvatar profileId={assistantId} avatar={before.avatar} /> {before.name}</>}
+  return <section className="assistants-blueprint-card assistants-diff" aria-label={t('profileChangePreview')}>
+    <h4>{t('changePreview')}</h4>
+    <Comparison label={t('nameAndAvatar')} before={<><AssistantAvatar profileId={assistantId} avatar={before.avatar} /> {before.name}</>}
       after={<><AssistantAvatar profileId={assistantId} avatar={after.avatar} /> {after.name}</>} />
-    <Comparison label="Инструкции / SOP" before={before.instructions || 'Пусто'} after={after.instructions || 'Пусто'} />
-    <Comparison label="Модель" before={modelText(before.preferences.model)} after={modelText(after.preferences.model)} />
-    <Comparison label="Размещение"
-      before={[before.preferences.projectId, before.preferences.hostId].filter(Boolean).join(' · ') || 'По умолчанию в BB'}
-      after={[after.preferences.projectId, after.preferences.hostId].filter(Boolean).join(' · ') || 'По умолчанию в BB'} />
-    <Comparison label="Push-уведомления" before={pushText(diff.push.before)} after={pushText(diff.push.after)} />
-    {diff.memory.map(({ before, after }) => <Comparison label={'Память · ' + after.key} key={after.key}
+    <Comparison label={t('instructions')} before={before.instructions || t('empty')} after={after.instructions || t('empty')} />
+    <Comparison label={t('model')} before={modelText(before.preferences.model, t)} after={modelText(after.preferences.model, t)} />
+    <Comparison label={t('placement')}
+      before={[before.preferences.projectId, before.preferences.hostId].filter(Boolean).join(' · ') || t('bbDefault')}
+      after={[after.preferences.projectId, after.preferences.hostId].filter(Boolean).join(' · ') || t('bbDefault')} />
+    <Comparison label={t('pushNotifications')} before={pushText(diff.push.before, t)} after={pushText(diff.push.after, t)} />
+    {diff.memory.map(({ before, after }) => <Comparison label={t('blueprintMemoryLabel', { key: after.key })} key={after.key}
       before={<MemoryValue value={before} />} after={<MemoryValue value={after} />} />)}
-    {diff.seeds.map(({ before, after }, at) => <Comparison label={'Заготовка · ' + after.name} key={at}
+    {diff.seeds.map(({ before, after }, at) => <Comparison label={t('blueprintSeedLabel', { name: after.name })} key={at}
       before={<SeedValue value={before} />} after={<SeedValue value={after} />} />)}
-    {budget && <p className="assistants-hint">Бюджет памяти · {budget.usedPromptChars} / 3000 символов.
-      Активных блоков за лимитом · {budget.omittedActiveCount}. В контексте · {budget.includedKeys.join(', ') || 'нет'}.</p>}
-    <p>Сохраняемые блоки памяти · {diff.preservedMemory.join(', ') || 'нет'}</p>
-    <p>Сохраняемые заготовки · {diff.preservedSeeds.map(({ seed }) => seed.name).join(', ') || 'нет'}</p>
-    <p>Сохраняемые рутины · {diff.preservedRoutines.map(({ name, kind, routineId }) =>
-      name ?? (kind === 'legacy' ? 'Подключённый наблюдатель' : routineId)).join(', ') || 'нет'}</p>
+    {budget && <p className="assistants-hint">{t('blueprintDiffBudget', { used: budget.usedPromptChars,
+      omitted: budget.omittedActiveCount, keys: budget.includedKeys.join(', ') || t('none') })}</p>}
+    <p>{t('preservedMemory', { names: diff.preservedMemory.join(', ') || t('none') })}</p>
+    <p>{t('preservedSeeds', { names: diff.preservedSeeds.map(({ seed }) => seed.name).join(', ') || t('none') })}</p>
+    <p>{t('preservedRoutines', { names: diff.preservedRoutines.map(({ name, kind, routineId }) =>
+      name ?? (kind === 'legacy' ? t('linkedWatcher') : routineId)).join(', ') || t('none') })}</p>
   </section>;
 }

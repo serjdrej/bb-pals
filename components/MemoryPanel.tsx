@@ -1,6 +1,8 @@
+import { useLocale } from './LocaleContext.tsx';
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type MemoryBlock, type RpcInput } from '../rpc.ts';
+import type { Translate } from '../i18n.ts';
 import { fullTime } from '../ui-logic.ts';
 import { PanelIcon } from './PanelUi.tsx';
 
@@ -16,8 +18,8 @@ function noteFields({ title, body, active, pinned }: Fields): Fields {
   return { title, body, active, pinned };
 }
 
-function author(block: MemoryBlock) {
-  return block.source === 'assistant' ? 'Помощник' : 'Пользователь';
+function author(block: MemoryBlock, t: Translate) {
+  return block.source === 'assistant' ? t('pal') : t('user');
 }
 
 function BlockForm({ editor, busy, onFields, onSubmit, onCancel, onRebase }: {
@@ -28,6 +30,7 @@ function BlockForm({ editor, busy, onFields, onSubmit, onCancel, onRebase }: {
   onCancel(): void;
   onRebase(): void;
 }) {
+  const { locale, t } = useLocale();
   const first = useRef<HTMLInputElement>(null);
   const { fields, block, latest } = editor;
   const id = useId();
@@ -43,38 +46,38 @@ function BlockForm({ editor, busy, onFields, onSubmit, onCancel, onRebase }: {
       onKeyDown={event => {
         if (event.key === 'Escape' && !busy) { event.stopPropagation(); onCancel(); }
       }}>
-      <h3 id={id}>{block ? 'Редактирование заметки' : 'Новая заметка'}</h3>
-      <label className="assistants-field">Заголовок
+      <h3 id={id}>{block ? t('editNoteHeading') : t('newNote')}</h3>
+      <label className="assistants-field">{t('fieldTitle')}
         <input ref={first} className="assistants-control" required maxLength={80} value={fields.title} disabled={busy}
           onChange={event => onFields({ title: event.target.value })} />
       </label>
       <label className="assistants-field">
-        <span className="assistants-field-line">Заметка <span className="assistants-counter">{fields.body.length} / 1 000</span></span>
+        <span className="assistants-field-line">{t('note')} <span className="assistants-counter">{fields.body.length.toLocaleString(locale)} / {(1000).toLocaleString(locale)}</span></span>
         <textarea className="assistants-control" rows={4} required maxLength={1000} value={fields.body} disabled={busy}
           onChange={event => onFields({ body: event.target.value })} />
       </label>
       <div className="assistants-actions">
         <label className="assistants-memory-check"><input type="checkbox" checked={fields.active} disabled={busy}
-          onChange={event => onFields({ active: event.target.checked })} />Активна</label>
+          onChange={event => onFields({ active: event.target.checked })} />{t('noteActive')}</label>
         <label className="assistants-memory-check"><input type="checkbox" checked={fields.pinned} disabled={busy}
-          onChange={event => onFields({ pinned: event.target.checked })} />Закреплена</label>
+          onChange={event => onFields({ pinned: event.target.checked })} />{t('notePinned')}</label>
       </div>
       {latest !== undefined && <div className="assistants-item-inset">
-        <p role="alert">{latest ? 'Заметка изменилась. Ваш ввод сохранён.' : 'Заметка удалена в другой вкладке. Ваш ввод сохранён.'}</p>
+        <p role="alert">{latest ? t('noteChangedDraftKept') : t('noteRemovedDraftKept')}</p>
         {latest && <>
-          <p className="assistants-hint">Текущая версия {latest.revision} · {author(latest)} · {fullTime(latest.updatedAt)}</p>
+          <p className="assistants-hint">{t('currentNoteRevision', { revision: latest.revision, author: author(latest, t), time: fullTime(latest.updatedAt, locale) })}</p>
           <strong>{latest.title}</strong>
           <p className="assistants-note-body">{latest.body}</p>
-          <p className="assistants-hint">{latest.active ? 'Активна' : 'Выключена'} · {latest.pinned ? 'Закреплена' : 'Без закрепления'}</p>
+          <p className="assistants-hint">{latest.active ? t('noteActive') : t('noteInactive')} · {latest.pinned ? t('notePinned') : t('unpinned')}</p>
         </>}
         <button type="button" className="assistants-button" disabled={busy} onClick={onRebase}>
-          {latest ? 'Редактировать поверх текущей версии' : 'Сохранить как новую заметку'}
+          {latest ? t('editLatestNote') : t('saveAsNewNote')}
         </button>
       </div>}
       <div className="assistants-actions">
         <button type="submit" className="assistants-button assistants-primary"
-          disabled={busy || latest !== undefined || !fields.title.trim() || !fields.body.trim()}>Сохранить заметку</button>
-        <button type="button" className="assistants-button" disabled={busy} onClick={onCancel}>Отмена</button>
+          disabled={busy || latest !== undefined || !fields.title.trim() || !fields.body.trim()}>{t('saveNote')}</button>
+        <button type="button" className="assistants-button" disabled={busy} onClick={onCancel}>{t('cancel')}</button>
       </div>
     </form>
   );
@@ -88,6 +91,7 @@ function MemoryRow({ block, suggestion, busy, onEdit, onToggle, onDelete }: {
   onToggle(fields: Partial<Fields>): void;
   onDelete(): void;
 }) {
+  const { locale, t } = useLocale();
   const id = useId();
   const [confirming, setConfirming] = useState(false);
   const remove = useRef<HTMLButtonElement>(null);
@@ -101,30 +105,30 @@ function MemoryRow({ block, suggestion, busy, onEdit, onToggle, onDelete }: {
     <article className="assistants-item assistants-memory-row" aria-labelledby={id}>
       <h3 id={id}>{block.title}</h3>
       <div className="assistants-item-meta">
-        <span>Автор текущей версии · {author(block)}</span>
-        <time dateTime={new Date(block.updatedAt).toISOString()}>{fullTime(block.updatedAt)}</time>
+        <span>{t('currentNoteAuthor', { author: author(block, t) })}</span>
+        <time dateTime={new Date(block.updatedAt).toISOString()}>{fullTime(block.updatedAt, locale)}</time>
       </div>
       <p className="assistants-note-body">{block.body}</p>
       <div className="assistants-actions">
         {suggestion ? <button type="button" className="assistants-button assistants-primary" disabled={busy}
-          onClick={() => onToggle({ active: true })}>Принять</button> : <>
+          onClick={() => onToggle({ active: true })}>{t('acceptNote')}</button> : <>
           <label className="assistants-memory-check"><input type="checkbox" role="switch" checked={block.active} disabled={busy}
-            onChange={event => onToggle({ active: event.target.checked })} />Активна</label>
+            onChange={event => onToggle({ active: event.target.checked })} />{t('noteActive')}</label>
           <button type="button" className="assistants-button" aria-pressed={block.pinned} disabled={busy}
-            onClick={() => onToggle({ pinned: !block.pinned })}>{block.pinned ? 'Открепить' : 'Закрепить'}</button>
+            onClick={() => onToggle({ pinned: !block.pinned })}>{block.pinned ? t('unpin') : t('pin')}</button>
         </>}
         <button type="button" className="assistants-button assistants-quiet" disabled={busy}
-          onClick={event => onEdit(event.currentTarget)}>Изменить</button>
+          onClick={event => onEdit(event.currentTarget)}>{t('edit')}</button>
         <button type="button" ref={remove} className="assistants-button assistants-quiet" aria-expanded={confirming}
-          disabled={busy} onClick={() => confirming ? keep() : setConfirming(true)}>Удалить</button>
+          disabled={busy} onClick={() => confirming ? keep() : setConfirming(true)}>{t('delete')}</button>
       </div>
-      {confirming && <div className="assistants-item-inset" role="group" aria-label="Удаление заметки"
+      {confirming && <div className="assistants-item-inset" role="group" aria-label={t('noteDeletion')}
         onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); keep(); } }}>
-        <p>Удалить заметку «{block.title}»?</p>
+        <p>{t('confirmDeleteNote', { title: block.title })}</p>
         <div className="assistants-actions">
-          <button type="button" ref={cancel} className="assistants-button" disabled={busy} onClick={keep}>Отмена</button>
+          <button type="button" ref={cancel} className="assistants-button" disabled={busy} onClick={keep}>{t('cancel')}</button>
           <button type="button" className="assistants-button assistants-danger" disabled={busy}
-            onClick={() => { setConfirming(false); onDelete(); }}>Удалить заметку</button>
+            onClick={() => { setConfirming(false); onDelete(); }}>{t('deleteNote')}</button>
         </div>
       </div>}
     </article>
@@ -132,10 +136,11 @@ function MemoryRow({ block, suggestion, busy, onEdit, onToggle, onDelete }: {
 }
 
 export function MemoryPanel({ assistantId }: { assistantId: string }) {
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'memoryList', input: { assistantId } });
   const memory = result.data?.ok ? result.data.data : undefined;
-  const readError = result.data?.ok === false ? result.data.message : result.error ? 'Не удалось загрузить память.' : undefined;
+  const readError = result.data?.ok === false ? rpcMessage(result.data) : result.error ? t('memoryLoadFailed') : undefined;
   const [editor, setEditor] = useState<Editor>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -184,14 +189,14 @@ export function MemoryPanel({ assistantId }: { assistantId: string }) {
       if ((response.code === 'CONFLICT' || response.code === 'NOT_FOUND') && 'blockId' in input) {
         if (options.editing) {
           const fresh = await rpc.call('memoryList', { assistantId });
-          if (!fresh.ok) { setError(fresh.message); return; }
+          if (!fresh.ok) { setError(rpcMessage(fresh)); return; }
           const latest = fresh.data.blocks.find(block => block.id === input.blockId) ?? null;
           setEditor(current => current && ({ ...current, latest }));
-        } else setError('Заметка изменилась. Проверьте текущую версию и повторите действие.');
+        } else setError(t('noteChangedRetry'));
         await result.refetch();
-      } else setError(response.message);
+      } else setError(rpcMessage(response));
     } catch {
-      setError('Не удалось сохранить изменения памяти. Повторите запрос.');
+      setError(t('memorySaveFailed'));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -235,26 +240,26 @@ export function MemoryPanel({ assistantId }: { assistantId: string }) {
 
   return (
     <div className="assistants-main-scroll">
-      <section className="assistants-records" aria-label="Память помощника">
+      <section className="assistants-records" aria-label={t('palMemory')}>
         <div className="assistants-memory-summary">
-          <h3 className="assistants-page-title" ref={heading} tabIndex={-1}>Память</h3>
+          <h3 className="assistants-page-title" ref={heading} tabIndex={-1}>{t('memory')}</h3>
           {memory && <div className="assistants-item-meta" role="status">
-            <strong>В контекст вошло {memory.includedIds.length} из {memory.includedIds.length + memory.omittedActiveCount}</strong>
-            <span>{memory.usedPromptChars.toLocaleString('ru')} / 3 000 символов</span>
+            <strong>{t('memoryBlocksInContext', { included: memory.includedIds.length, total: memory.includedIds.length + memory.omittedActiveCount })}</strong>
+            <span>{t('memoryCharacterBudget', { used: memory.usedPromptChars.toLocaleString(locale), max: (3000).toLocaleString(locale) })}</span>
           </div>}
-          <p className="assistants-hint">Правки применятся при следующем запуске сессии провайдера.</p>
+          <p className="assistants-hint">{t('memoryNextSession')}</p>
         </div>
         {readError && <div className="assistants-query-error">
           <p className="assistants-error" role="alert">{readError}</p>
-          <button type="button" className="assistants-button" disabled={result.isFetching} onClick={() => void result.refetch()}>Повторить</button>
+          <button type="button" className="assistants-button" disabled={result.isFetching} onClick={() => void result.refetch()}>{t('retry')}</button>
         </div>}
-        {!memory && !readError && <p role="status">Загрузка памяти…</p>}
+        {!memory && !readError && <p role="status">{t('loadingMemory')}</p>}
         {memory && <div className="assistants-actions">
           <button type="button" ref={add} className="assistants-button assistants-primary"
             disabled={busy || !!editor || blocks.length >= memory.maxBlocks} onClick={event => begin(undefined, event.currentTarget)}>
-            <PanelIcon name="plus" />Добавить заметку
+            <PanelIcon name="plus" />{t('addNote')}
           </button>
-          {blocks.length >= memory.maxBlocks && <p className="assistants-hint">Достигнут лимит заметок ({memory.maxBlocks}).</p>}
+          {blocks.length >= memory.maxBlocks && <p className="assistants-hint">{t('memoryNoteLimit', { max: memory.maxBlocks })}</p>}
         </div>}
         {editor && <div ref={editorArea} tabIndex={-1}>
           <BlockForm editor={editor} busy={busy}
@@ -266,10 +271,10 @@ export function MemoryPanel({ assistantId }: { assistantId: string }) {
             }))} />
         </div>}
         {error && <p className="assistants-error" role="alert">{error}</p>}
-        {memory && blocks.length === 0 && !editor && <p className="assistants-empty">Память пока пуста</p>}
-        {section('Предложения помощника', suggestions, true)}
-        {section('Закреплённые', regular.filter(block => block.pinned))}
-        {section('Заметки', regular.filter(block => !block.pinned))}
+        {memory && blocks.length === 0 && !editor && <p className="assistants-empty">{t('memoryEmpty')}</p>}
+        {section(t('palSuggestions'), suggestions, true)}
+        {section(t('pinnedNotes'), regular.filter(block => block.pinned))}
+        {section(t('notes'), regular.filter(block => !block.pinned))}
       </section>
     </div>
   );

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { useRpc, type PluginRpcClient } from '@get-bb/plugin-sdk/app';
 import {
-  isLocalePreference, localePreferences, localeStorageKey, resolveLocale, t,
+  isLocalePreference, localePreferences, localeStorageKey, resolveLocale, rpcFailureText, t,
   type Locale, type LocalePreference, type Translate,
 } from '../i18n.ts';
 import type { assistantsRpc } from '../rpc.ts';
@@ -85,6 +85,7 @@ const LocaleContext = createContext<{
   preference: LocalePreference;
   setPreference(preference: LocalePreference): void;
   t: Translate;
+  rpcMessage(failure: Parameters<typeof rpcFailureText>[1]): string;
 } | null>(null);
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
@@ -95,6 +96,7 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
 
   return <LocaleContext.Provider value={{
     locale, preference: selected, t: (key, params) => t(locale, key, params),
+    rpcMessage: failure => rpcFailureText(locale, failure),
     setPreference(next) {
       update(next);
       persist(next);
