@@ -3,6 +3,18 @@
 All notable changes to Pals are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.0] - 2026-11-28
+
+### Added
+
+- Full English and Russian localization with an `Auto | EN | RU` switcher in Settings. Auto defaults to English for non-Russian locales.
+- Six built-in templates in both languages, including instructions, memory, and routine seeds.
+- Localized server messages, Decision Journal reasons, Push notifications, and `@Pals` context.
+
+### Changed
+
+- Updated the Studio and Pulse screenshots with English demo data.
+
 ## [0.7.0] - 2026-11-28
 
 First public release of Pals for BB.

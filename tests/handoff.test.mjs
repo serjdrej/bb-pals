@@ -182,7 +182,7 @@ async function transferFixture(t, { first = false } = {}) {
   const rows = [source];
   const metadata = new Map();
   const projects = { get: t.mock.fn(async ({ projectId }) => ({ id: projectId, name: 'Мастерская' })) };
-  const h = harness(t, { legacy: true, rows, metadata, sdk: { projects } });
+  const h = harness(t, { legacy: true, rows, metadata, locale: 'ru', sdk: { projects } });
   await flush();
   if (!first) {
     rows.push(root);

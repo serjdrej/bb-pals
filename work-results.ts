@@ -1,3 +1,5 @@
+import type { Locale } from './i18n.ts';
+import { guardText, serverText } from './server-i18n.ts';
 import type { Database } from './assistant-storage.ts';
 import type { AutonomyLevel } from './autonomy-policy.ts';
 import { WatchFault } from './automations-adapter.ts';
@@ -37,10 +39,10 @@ const labels: Record<Outcome, string> = { done: 'Готово', blocked: 'Бло
   needs_input: 'Ждёт ответа', failed: 'Сбой', settled: 'Ход завершён без отчёта' };
 
 export function writeWorkResult(db: Database, launch: WorkLaunch, outcome: Outcome, evidence: string,
-  threadTitle: string | null, now: number, newReport = false) {
+  threadTitle: string | null, now: number, newReport = false, locale: Locale = 'en') {
   const source = launch.inbox_item_id && readInboxItem(db, launch.inbox_item_id).title;
-  const suffix = '» · ' + labels[outcome];
-  const title = '«' + (source || threadTitle || 'Рабочий тред').slice(0, 119 - suffix.length) + suffix;
+  const suffix = '» · ' + serverText(locale, labels[outcome]);
+  const title = '«' + (source || threadTitle || serverText(locale, 'Рабочий тред')).slice(0, 119 - suffix.length) + suffix;
   const merged = writeInboxItem(db, { key: launch.request_id, assistantId: launch.assistant_id, kind: 'work_result',
     source: 'work', title, evidence, workOutcome: outcome, workThreadId: launch.thread_id }, now);
   // Artifacts, follow-ups or candidates alone can change the detail shown for the same card.
@@ -52,7 +54,7 @@ export function writeWorkResult(db: Database, launch: WorkLaunch, outcome: Outco
   return merged.item;
 }
 
-export function workResultGet(db: Database, { itemId }: RpcInput<'workResultGet'>, refresh: (id: string) => Promise<void>) {
+export function workResultGet(db: Database, { itemId }: RpcInput<'workResultGet'>, refresh: (id: string) => Promise<void>, locale: Locale = 'en') {
   const item = readInboxItem(db, itemId);
   const row = resultLaunch(db, itemId);
   if (!row || item.kind !== 'work_result') throw new WatchFault('NOT_FOUND');
@@ -71,6 +73,6 @@ export function workResultGet(db: Database, { itemId }: RpcInput<'workResultGet'
     lastSignal: row.last_signal, signalAt: row.signal_at, settledAt: row.settled_at, reportCount: row.report_count,
     failureText: row.failure_text }, report, lastOutput: item.workOutcome === 'settled' ? item.evidence : null,
     guardState: row.guard_state ?? (row.autonomy_level ? 'unknown' as const : null),
-    guardSummary: row.guard_json ? (JSON.parse(row.guard_json) as { summary: string }).summary : null,
+    guardSummary: row.guard_json ? guardText(locale, (JSON.parse(row.guard_json) as { summary: string }).summary) : null,
     pr, prCheckedAt: row.pr_checked_at };
 }

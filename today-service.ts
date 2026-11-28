@@ -1,3 +1,4 @@
+import { defaultServerLocale, guardText, serverTranslator } from './server-i18n.ts';
 import { pendingApprovalSignals, type approvalService } from './approval-service.ts';
 import type { Database, Invalidate } from './assistant-storage.ts';
 import type { automationsAdapter } from './automations-adapter.ts';
@@ -35,7 +36,8 @@ export function todayService(db: Database, {
   isSubmitting: (requestId: string) => boolean;
   isArchived: (threadId: string) => boolean;
   now?: () => number;
-}) {
+}, getLocale = defaultServerLocale) {
+  const text = serverTranslator(getLocale);
   const profiles = db.prepare(`SELECT id AS assistantId,name AS assistantName,autonomy_level AS level,
     autonomy_daily_budget AS dailyBudget,push_timezone AS timezone,autonomy_tripped_at AS trippedAt,
     autonomy_tripped_reason AS reason FROM assistant_profiles ORDER BY name,id`);
@@ -47,7 +49,7 @@ export function todayService(db: Database, {
     AND (i.status='open' OR (i.status='snoozed' AND i.snoozed_until<=?)) ORDER BY i.updated_at DESC,i.id`);
   const active = db.prepare(`SELECT l.request_id AS requestId,l.assistant_id AS assistantId,p.name AS assistantName,
     coalesce(l.thread_id,CASE WHEN d.outcome='allowed' THEN d.thread_id END) AS threadId,l.inbox_item_id AS itemId,
-    coalesce(source.title,json_extract(d.metadata_json,'$.title'),'Рабочий тред') AS title,
+    coalesce(source.title,json_extract(d.metadata_json,'$.title'),?) AS title,
     l.autonomy_level AS level,l.state,l.observe_state AS observeState
     FROM assistant_work_launches l JOIN assistant_profiles p ON p.id=l.assistant_id
     LEFT JOIN assistant_decisions d ON d.id=l.decision_id
@@ -64,7 +66,7 @@ export function todayService(db: Database, {
     ORDER BY at DESC,itemId`);
   const routines = db.prepare(`SELECT r.id AS routineId,r.assistant_id AS assistantId,p.name AS assistantName,
     coalesce(json_extract(r.desired_config_json,'$.name'),
-      CASE WHEN r.kind='legacy' THEN 'Наблюдение' ELSE 'Рутина' END) AS name,
+      CASE WHEN r.kind='legacy' THEN ? ELSE ? END) AS name,
     r.project_id AS projectId,r.automation_id AS automationId,r.state,r.revision,
     json_extract(r.desired_config_json,'$.enabled') AS enabled,
     EXISTS(SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state='uncertain') AS uncertain
@@ -75,7 +77,7 @@ export function todayService(db: Database, {
     FROM assistant_profiles p WHERE p.watch_project_id IS NOT NULL AND p.watch_automation_id IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM assistant_routines r WHERE r.project_id=p.watch_project_id AND r.automation_id=p.watch_automation_id)
     ORDER BY assistantName,name,routineId`);
-  const readRoutines = () => routines.all() as Routine[];
+  const readRoutines = () => routines.all(text('Наблюдение'), text('Рутина')) as Routine[];
   let cached: { at: number; entries: Map<string, { key: string; value: External }> } | undefined;
   let refreshing: Promise<RoutineHealth> | undefined;
 
@@ -142,7 +144,7 @@ export function todayService(db: Database, {
       const names = new Map(owners.map(row => [row.assistantId, row.assistantName]));
       const pending = pendingApprovalSignals(db, asOf);
       const approving = new Set(pending.map(row => row.threadId));
-      const activeRows = (active.all() as (Omit<ActiveWork, 'status'> & { state: string; observeState: string | null })[])
+      const activeRows = (active.all(text('Рабочий тред')) as (Omit<ActiveWork, 'status'> & { state: string; observeState: string | null })[])
         .filter(row => row.threadId === null || !isArchived(row.threadId));
       const activeWork = activeRows.map(({ state, observeState, ...row }): ActiveWork => ({
         ...row, status: row.threadId && approving.has(row.threadId) ? 'waiting_approval'
@@ -171,7 +173,7 @@ export function todayService(db: Database, {
         urgent: {
           items: urgentItems.all(asOf) as TodaySnapshot['urgent']['items'],
           trips: owners.flatMap(({ assistantId, assistantName, trippedAt, reason }) =>
-            trippedAt === null ? [] : [{ assistantId, assistantName, trippedAt, reason }]),
+            trippedAt === null ? [] : [{ assistantId, assistantName, trippedAt, reason: reason === null ? null : guardText(getLocale(), reason) }]),
         },
         activeWork,
         recentResults: (recent.all(Math.max(0, asOf - oneDayMs), asOf) as (Omit<Result, 'pr'> & { prJson: string | null })[])

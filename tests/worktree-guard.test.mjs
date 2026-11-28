@@ -40,7 +40,7 @@ function twoStepGit(h, ahead) {
 }
 
 async function claimed(t, options) {
-  const h = await autonomyFixture(t, options);
+  const h = await autonomyFixture(t, { locale: 'ru', ...options });
   const started = await h.invokeTool(tools.launch, h.task);
   const thread = h.rows.find(row => row.id === started.threadId);
   const launch = () => h.launchRow(started.decisionId);

@@ -1,3 +1,4 @@
+import type { Locale } from './i18n.ts';
 import { z } from 'zod';
 import { evaluateAlerts, type DryRunDependencies, type WatchEvent } from './watch-evaluator.ts';
 import { WatchFault } from './automations-adapter.ts';
@@ -150,13 +151,13 @@ export async function collect(config: WatchConfig, runGh: DryRunDependencies['ru
   };
 }
 
-export function compare(previous: Snapshot | null, current: Snapshot) {
+export function compare(previous: Snapshot | null, current: Snapshot, locale: Locale = 'en') {
   if (!previous) return [];
   // Reuse the pilot's comparison and user-facing text. The current runner
   // always stores a releases map so a removed target cannot seed a later run.
   const releases = snapshotReleases(current);
   const alerts = evaluateAlerts({ releases: snapshotReleases(previous), pulls: previous.pulls },
-    { releases, pulls: current.pulls });
+    { releases, pulls: current.pulls }, locale);
   const oldPulls = lowerMap(Object.entries(previous.pulls));
   return alerts.map(alert => {
     const { repo, url, number, kind } = alert;

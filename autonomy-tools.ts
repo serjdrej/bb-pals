@@ -1,3 +1,4 @@
+import { defaultServerLocale } from './server-i18n.ts';
 import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import type { Database } from './assistant-storage.ts';
@@ -32,12 +33,12 @@ const launchParameters = z.strictObject({
 type RoleOf = (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['pluginMetadata'], pluginOrigin: boolean) => ThreadRole;
 
 export function registerAutonomyTools(bb: BbPluginApi, db: Database, gate: ReturnType<typeof autonomyGate>, approvals: ReturnType<typeof approvalService>,
-  roles: ReturnType<typeof workRoles>, roleOf: RoleOf, now = Date.now) {
+  roles: ReturnType<typeof workRoles>, roleOf: RoleOf, now = Date.now, getLocale = defaultServerLocale) {
   async function execute(ctx: PluginAgentToolContext, body: (scope: Awaited<ReturnType<typeof scopeOf>>) => unknown) {
     try { return JSON.stringify(await body(await scopeOf(ctx))); }
     catch (error) {
       const fault = ctx.signal.aborted ? new WatchFault('FORBIDDEN', 'Вызов отменён.') : error;
-      return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(failure(fault)) }] };
+      return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(failure(fault, getLocale())) }] };
     }
   }
   async function scopeOf({ threadId, projectId, signal }: PluginAgentToolContext) {

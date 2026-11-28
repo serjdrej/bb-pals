@@ -656,7 +656,7 @@ test('save keeps the profile and releases the operation lock when thread rename 
 
 test('discardDraft deletes only unlinked drafts and rejects thr_ IDs', async t => {
   const thread = makeThread('thr_linked');
-  const { call } = harness(t, { rows: [thread], metadata: new Map([[thread.id, { assistantId: otherId }]]) });
+  const { call } = harness(t, { rows: [thread], locale: 'ru', metadata: new Map([[thread.id, { assistantId: otherId }]]) });
   await call('save', profileInput);
   await call('save', { ...profileInput, id: otherId });
   await call('save', { ...profileInput, id: 'thr_legacy' });
@@ -668,7 +668,7 @@ test('discardDraft deletes only unlinked drafts and rejects thr_ IDs', async t =
 });
 
 test('start creates a hidden attributed chat, and a repeated call returns that chat', async t => {
-  const { call, threads } = harness(t);
+  const { call, threads } = harness(t, { locale: 'ru' });
   const start = { id: assistantId, request: composerRequest };
   await assert.rejects(call('start', start), /Профиль помощника не найден/);
   await call('save', profileInput);
@@ -683,7 +683,7 @@ test('start creates a hidden attributed chat, and a repeated call returns that c
 });
 
 test('operations blocks parallel save, discard and start for the same assistant', async t => {
-  const { call, threads } = harness(t);
+  const { call, threads } = harness(t, { locale: 'ru' });
   await call('save', profileInput);
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();

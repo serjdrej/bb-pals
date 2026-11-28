@@ -1,3 +1,5 @@
+import type { Locale } from './i18n.ts';
+import { defaultServerLocale, serverTranslator, serverText } from './server-i18n.ts';
 import type { BbPluginApi, JsonValue } from '@get-bb/plugin-sdk';
 import { posix, win32 } from 'node:path';
 import { z } from 'zod';
@@ -47,9 +49,9 @@ export class WatchFault extends Error {
     this.currentRevision = currentRevision;
   }
 }
-export function failure(error: unknown): RpcFailure {
+export function failure(error: unknown, locale: Locale = 'en'): RpcFailure {
   const { code, message, currentRevision } = error instanceof WatchFault ? error : new WatchFault('INTERNAL');
-  return { ok: false, code, message, retryable: ['BUSY', 'UNAVAILABLE', 'TIMEOUT', 'GITHUB', 'ROUTINE_UNCERTAIN'].includes(code),
+  return { ok: false, code, message: serverText(locale, message), retryable: ['BUSY', 'UNAVAILABLE', 'TIMEOUT', 'GITHUB', 'ROUTINE_UNCERTAIN'].includes(code),
     ...(currentRevision === undefined ? {} : { currentRevision }) };
 }
 
@@ -233,14 +235,14 @@ export function recipient(a: Automation) {
   return a.execution.mode === 'script' ? a.execution.env?.BB_WATCH_THREAD_ID : a.execution.targetThreadId;
 }
 
-export function runView(r: Run, recognized: boolean): RunView {
+export function runView(r: Run, recognized: boolean, locale: Locale = 'en'): RunView {
   let outcome: RunView['outcome'] = 'success';
   let count = null;
   let summary = null;
   if (r.status === 'running') outcome = 'running';
   if (r.status === 'failed') {
     outcome = 'error';
-    summary = r.exitCode === null ? 'Ошибка выполнения.' : `Код выхода: ${r.exitCode}.`;
+    summary = r.exitCode === null ? serverText(locale, 'Ошибка выполнения.') : serverText(locale, 'Код выхода: {code}.', { code: r.exitCode });
   }
   if (r.status === 'skipped') {
     const suppressed = r.skipReason === 'wakeAgent false';
@@ -248,14 +250,14 @@ export function runView(r: Run, recognized: boolean): RunView {
       r.runMode === 'script' && r.exitCode === 0 && (suppressed || (recognized && r.skipReason === 'empty output'))
         ? 'quiet'
         : 'skipped';
-    if (suppressed) summary = 'Сценарий подавил уведомление.';
+    if (suppressed) summary = serverText(locale, 'Сценарий подавил уведомление.');
     else if (outcome === 'skipped')
       summary =
         r.skipReason === 'empty output'
-          ? 'Пустой вывод.'
+          ? serverText(locale, 'Пустой вывод.')
           : /interrupt/i.test(r.skipReason ?? '')
-            ? 'Прогон прерван.'
-            : 'Раннер пропустил выполнение. Подробности в Automations.';
+            ? serverText(locale, 'Прогон прерван.')
+            : serverText(locale, 'Раннер пропустил выполнение. Подробности в Automations.');
   }
   if (recognized && r.runMode === 'script' && r.status === 'succeeded' && r.exitCode === 0) {
     const match = /^bb watch: ([1-9]\d*) actionable changes(?: sent)?(?:\r?\n)?(?![\s\S])/.exec(r.output ?? '');
@@ -277,7 +279,8 @@ export function runView(r: Run, recognized: boolean): RunView {
   };
 }
 
-export function automationsAdapter(sdk: BbPluginApi['sdk']) {
+export function automationsAdapter(sdk: BbPluginApi['sdk'], getLocale = defaultServerLocale) {
+  const text = serverTranslator(getLocale);
   async function rpc<T>(method: string, input: JsonValue, outputSchema: z.ZodType<T>, write = false) {
     try {
       return await sdk.plugins.callRpc({
@@ -347,7 +350,7 @@ export function automationsAdapter(sdk: BbPluginApi['sdk']) {
     function normalize(records: Run[]) {
       return records.map(r => {
         if (r.automationId !== k.automationId) throw new WatchFault('TARGET_CHANGED');
-        return runView(r, recognized);
+        return runView(r, recognized, getLocale());
       });
     }
     try {
@@ -373,7 +376,7 @@ export function automationsAdapter(sdk: BbPluginApi['sdk']) {
           : null;
     const name = id && (await sdk.hosts.list().catch(() => [])).find(h => h.id === id)?.name;
     const label =
-      execution.mode === 'script' ? (name ? name + ' · сервер BB' : 'Сервер BB') : name || 'Окружение треда';
+      execution.mode === 'script' ? (name ? name + text(' · сервер BB') : text('Сервер BB')) : name || text('Окружение треда');
     return { id, label };
   }
 
@@ -433,7 +436,7 @@ export function automationsAdapter(sdk: BbPluginApi['sdk']) {
       const records = await rpc('automations_runs', { ...k, limit: 50, ...(cursor ? { cursor } : {}) }, page);
       return { runs: records.runs.map(r => {
         if (r.automationId !== k.automationId) throw new WatchFault('TARGET_CHANGED');
-        return runView(r, recognized);
+        return runView(r, recognized, getLocale());
       }), nextCursor: records.nextCursor };
     },
     async requireActiveScriptRun(k: WatchTarget, runId: string) {
@@ -453,7 +456,7 @@ export function automationsAdapter(sdk: BbPluginApi['sdk']) {
         z.strictObject({ run }),
       );
       if (result.run.automationId !== k.automationId) throw new WatchFault('TARGET_CHANGED');
-      return runView(result.run, recognized);
+      return runView(result.run, recognized, getLocale());
     },
   };
 }

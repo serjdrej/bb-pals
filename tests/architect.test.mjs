@@ -747,7 +747,7 @@ test('apply owns the profile operation during discovery and rechecks mutable rec
   let entered, resume;
   const started = new Promise(resolve => { entered = resolve; });
   const gate = new Promise(resolve => { resume = resolve; });
-  const h = adaptationFixture(t, { beforeModels: () => { entered(); return gate; } });
+  const h = adaptationFixture(t, { locale: 'ru', beforeModels: () => { entered(); return gate; } });
   await h.call('save', profileInput);
   const rootId = await startOwner(h);
   const { interviewId } = await h.launch(targetLaunch());
@@ -823,7 +823,7 @@ test('both profile apply paths store the validated canonical model for a provide
 
 test('template interview applies the edited seed and retains provenance after source deletion', async t => {
   const h = adaptationFixture(t);
-  const { id, source, revision, ...template } = builtinTemplates[0];
+  const { id, source, revision, ...template } = builtinTemplates.ru[0];
   const templateInfo = await h.rpc('templateCreate', { requestId: randomUUID(), template });
   const { templateId } = templateInfo;
   const initial = { ...architectBlueprint, profile: { ...architectBlueprint.profile, name: 'Edited template',

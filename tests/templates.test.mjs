@@ -19,7 +19,7 @@ const watcher = { kind: 'watcher', name: 'Observe releases', projectId, trigger,
 const ritual = { kind: 'ritual', name: 'Daily ritual', projectId, trigger, enabled: true, prompt: 'Prepare an update.' };
 const templateId = suffix => 'builtin:' + suffix;
 const contentOf = ({ id, revision, source, ...content }) => content;
-const defaultContent = contentOf(builtinTemplates[0]);
+const defaultContent = contentOf(builtinTemplates.ru[0]);
 
 function fixture(t) {
   const automations = new Map();

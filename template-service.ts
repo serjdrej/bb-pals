@@ -1,3 +1,4 @@
+import { defaultServerLocale, serverTranslator } from './server-i18n.ts';
 import { randomUUID } from 'node:crypto';
 import { builtinTemplates } from './builtin-templates.ts';
 import { WatchFault } from './automations-adapter.ts';
@@ -52,7 +53,8 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
   memory: ReturnType<typeof memoryService>;
   push: ReturnType<typeof pushService>;
   saveProfile(assistantId: string, profile: RpcInput<'templateCreateProfile'>['draft']['profile']): void;
-}) {
+}, getLocale = defaultServerLocale) {
+  const text = serverTranslator(getLocale);
   type TemplateRow = { id: string; definition_json: string; revision: number };
   const stored = (row: TemplateRow) => assistantTemplate.parse({
     ...JSON.parse(row.definition_json), id: row.id, source: 'user', revision: row.revision,
@@ -61,7 +63,7 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
   const readProfile = db.prepare('SELECT * FROM assistant_profiles WHERE id=?');
 
   function get({ templateId }: RpcInput<'templateGet'>) {
-    const found = builtinTemplates.find(template => template.id === templateId);
+    const found = builtinTemplates[getLocale()].find(template => template.id === templateId);
     if (found) return found;
     const row = readTemplate.get(templateId) as TemplateRow | undefined;
     if (!row) throw new WatchFault('NOT_FOUND', 'Шаблон не найден.');
@@ -78,7 +80,7 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
   function list({ source, cursor }: RpcInput<'templateList'>): RpcData<'templateList'> {
     const rows = source === 'builtin' ? [] : db.prepare('SELECT id,revision FROM assistant_templates ORDER BY updated_at DESC,id')
       .all() as Pick<TemplateRow, 'id' | 'revision'>[];
-    const templates = [...(source === 'user' ? [] : builtinTemplates), ...rows];
+    const templates = [...(source === 'user' ? [] : builtinTemplates[getLocale()]), ...rows];
     const signature = hashDto([source ?? null, templates.map(t => [t.id, t.revision])]);
     const offset = cursor ? Number(cursor.split('.')[1]) : 0;
     if (cursor && (cursor !== signature + '.' + offset || offset % pageSize || offset >= templates.length))
@@ -116,7 +118,7 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
     const seeds = select(input.seedIds, allSeeds, seed => seed.seedId);
     const routines = select(input.routineIds, allRoutines, item => item.routine.id);
     if (seeds.length + routines.length > 8) throw new WatchFault('LIMIT_REACHED', 'Выберите до восьми рутин и заготовок.');
-    const unavailableReason = 'Для этой рутины нет безопасной проекции.';
+    const unavailableReason = text('Для этой рутины нет безопасной проекции.');
     const portableSeed = (seed: RoutineSeed): RoutineSeed => seed.kind === 'ritual'
       ? { kind: seed.kind, name: seed.name, trigger: seed.trigger, prompt: seed.prompt }
       : { kind: seed.kind, name: seed.name, trigger: seed.trigger,
@@ -151,10 +153,10 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
         memory: allMemory.map(({ id, title }) => ({ id, name: title })),
         routines: [
           ...allRoutines.map(({ routine, spec }) => ({ id: routine.id, name: spec?.name ?? (routine.kind === 'legacy'
-            ? 'Унаследованная Automation' : 'Рутина'), kind: routine.kind, unavailableReason: spec ? null : unavailableReason })),
+            ? text('Унаследованная Automation') : text('Рутина')), kind: routine.kind, unavailableReason: spec ? null : unavailableReason })),
           ...(row.watch_automation_id && !routineRows.some(routine => routine.kind === 'legacy' &&
             routine.automation_id === row.watch_automation_id)
-            ? [{ id: 'legacy-watch', kind: 'legacy' as const, name: 'Унаследованный bb Watch', unavailableReason }] : []),
+            ? [{ id: 'legacy-watch', kind: 'legacy' as const, name: text('Унаследованный bb Watch'), unavailableReason }] : []),
         ],
         seeds: allSeeds.map(({ seedId, seed }) => ({ id: seedId, kind: seed.kind, name: seed.name, unavailableReason: null })),
       },
@@ -171,7 +173,7 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
     const saved = template.source === 'user' ? template.placement : undefined;
     const warnings: string[] = [];
     if ((saved?.hostId && saved.hostId !== placement.hostId) || (saved?.projectId && saved.projectId !== placement.projectId))
-      warnings.push('Сохранённое размещение недоступно на выбранном маршруте. Будет использовано выбранное размещение.');
+      warnings.push(text('Сохранённое размещение недоступно на выбранном маршруте. Будет использовано выбранное размещение.'));
     const requiresModelChoice = !!exact && !catalog.recommendation;
     if (!catalog.recommendation) warnings.push(catalog.reason.message);
     const recommendation = catalog.recommendation ?? catalog.automaticRecommendation;

@@ -1,3 +1,4 @@
+import { defaultServerLocale, serverTranslator } from './server-i18n.ts';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { hashDto, readAutonomyReceipt, writeAutonomyReceipt, type Database, type Invalidate, type Transaction } from './assistant-storage.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
@@ -37,7 +38,8 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
 }: {
   readMemory: Parameters<typeof rootConfiguration>[2]; confirmedRoot: (id: string) => Promise<Thread | null>;
   withProfileOperation: <T>(id: string, action: () => Promise<T>) => Promise<T>; now?: () => number;
-}) {
+}, getLocale = defaultServerLocale) {
+  const text = serverTranslator(getLocale);
   const desired = (id: string) => rootConfiguration(db, id, readMemory);
   const rootOf = db.prepare('SELECT root_thread_id FROM assistant_profiles WHERE id=?');
   const ownerOf = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
@@ -191,7 +193,7 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
         const reason = blockedReason(assistantId, root, statusOf(prior, digest));
         if (reason) throw new WatchFault('BUSY', reason);
         writeAutonomyReceipt(db, requestId, hash, failure(new WatchFault('UNAVAILABLE',
-          'Состояние применения неизвестно. Проверьте чат.')), at);
+          'Состояние применения неизвестно. Проверьте чат.'), 'ru'), at);
       });
       const updateReceipt = db.prepare('UPDATE assistant_autonomy_receipts SET result_json=? WHERE request_id=?');
       try {
@@ -201,7 +203,7 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
       } catch {
         lifetime.signal.throwIfAborted();
         const fault = new WatchFault('UNAVAILABLE', 'Не удалось подтвердить применение настроек.');
-        updateReceipt.run(JSON.stringify(failure(fault)), requestId);
+        updateReceipt.run(JSON.stringify(failure(fault, 'ru')), requestId);
         throw fault;
       }
       lifetime.signal.throwIfAborted();
@@ -241,7 +243,7 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
       if (root) reason = blockedReason(assistantId, root, status);
       return {
         status, desiredDigest: digest, confirmedDigest: confirmedDigest(row), preparedDigest: row?.prepared_digest ?? null,
-        omittedActiveCount, canRelease: false, canClear: !reason, ...(reason ? { blockedReason: reason } : {}),
+        omittedActiveCount, canRelease: false, canClear: !reason, ...(reason ? { blockedReason: text(reason) } : {}),
         presumedByIdleReaper: false };
     },
   };

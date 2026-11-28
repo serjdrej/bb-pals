@@ -1,3 +1,4 @@
+import { defaultServerLocale, serverTranslator } from './server-i18n.ts';
 import type { PluginMentionItem, PluginMentionProviderRegistration, PluginMentionSearchContext } from '@get-bb/plugin-sdk';
 import type { Database } from './assistant-storage.ts';
 import { effectiveLevel, type AutonomyLevel } from './autonomy-policy.ts';
@@ -21,7 +22,9 @@ function matchRank(profile: MentionProfile, query: string) {
   return -1;
 }
 
-export function mentionProvider(db: Database, readContext: ReturnType<typeof memoryService>['context']): PluginMentionProviderRegistration {
+export function mentionProvider(db: Database, readContext: ReturnType<typeof memoryService>['context'],
+  getLocale = defaultServerLocale): PluginMentionProviderRegistration {
+  const text = serverTranslator(getLocale);
   const searchProfiles = db.prepare(`SELECT id, name, instructions, root_thread_id, autonomy_level, autonomy_tripped_at
     FROM assistant_profiles WHERE archived_at IS NULL ORDER BY updated_at DESC, name ASC, id ASC`);
   const resolveProfile = db.prepare(`SELECT name, autonomy_level, autonomy_tripped_at
@@ -53,18 +56,18 @@ export function mentionProvider(db: Database, readContext: ReturnType<typeof mem
     },
     resolve(itemId: string) {
       const row = resolveProfile.get(itemId) as Pick<MentionProfile, 'name' | 'autonomy_level' | 'autonomy_tripped_at'> | undefined;
-      if (!row) throw new Error('Помощник не найден или находится в архиве.');
-      const { instructions } = readContext(itemId);
+      if (!row) throw new Error(text('Помощник не найден или находится в архиве.'));
+      const { instructions } = readContext(itemId, getLocale());
       const lines = [
         `[Pal «${row.name}» (bb-pals)]`,
-        `Уровень автономности: ${effectiveLevel(row.autonomy_level, row.autonomy_tripped_at)}`,
-        'Инструкции (SOP) и активная память:',
+        text('Уровень автономности: {level}', { level: effectiveLevel(row.autonomy_level, row.autonomy_tripped_at) }),
+        text('Инструкции (SOP) и активная память:'),
         instructions,
       ];
       const { total } = countOpen.get(itemId) as { total: number };
       if (total) {
         const items = listOpen.all(itemId) as { title: string }[];
-        lines.push(`Открытые карточки во «Входящих» (${total}):`, ...items.map(({ title }) => `- ${title}`));
+        lines.push(text('Открытые карточки во «Входящих» ({count}):', { count: total }), ...items.map(({ title }) => `- ${title}`));
       }
       return { context: lines.join('\n') };
     },

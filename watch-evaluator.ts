@@ -1,3 +1,5 @@
+import type { Locale } from './i18n.ts';
+import { serverText } from './server-i18n.ts';
 import type { DryReport, WatchAlert, WatchConfig, WatchErrorCode } from './rpc.ts';
 
 type Release = { tag: string; url: string };
@@ -92,7 +94,7 @@ const messages = {
 };
 const reportHeader = { version: 1, mode: 'dry-run' } as const;
 type ErrorCode = DryRunError['code'];
-type DryRunOptions = { signal?: AbortSignal; timeoutMs?: number; now?: () => Date };
+type DryRunOptions = { signal?: AbortSignal; timeoutMs?: number; now?: () => Date; locale?: Locale };
 
 class WatchError extends Error {
   readonly code: ErrorCode;
@@ -261,29 +263,29 @@ function compareSnapshots(previous: WatchSample | null, current: WatchSample): W
   return alerts;
 }
 
-function alertMessage({ kind, object, evidence }: WatchEvent) {
+function alertMessage({ kind, object, evidence }: WatchEvent, locale: Locale) {
   const { repo, url } = object;
   const link = 'number' in object ? `[${pullRef(object)}](${url})` : '';
   switch (kind) {
     case 'release': {
       const label = repo.toLowerCase() === legacyRepo ? 'bb' : repo;
-      return `Вышел [${label} ${evidence.tag}](${url}). Посмотреть изменения и решить, когда обновить сервер.`;
+      return serverText(locale, 'Вышел {link}. Посмотреть изменения и решить, когда обновить сервер.', { link: `[${label} ${evidence.tag}](${url})` });
     }
-    case 'merged': return `${link} принят. Для локального форка проверьте, когда изменение попадёт в релиз.`;
-    case 'closed': return `${link} закрыт без слияния. Проверьте причину закрытия.`;
-    case 'changes_requested': return `${link} получил запрос на правки. Откройте замечания ревью.`;
-    case 'ci_failed': return `В ${link} упала проверка CI. Откройте вкладку Checks.`;
+    case 'merged': return serverText(locale, '{link} принят. Для локального форка проверьте, когда изменение попадёт в релиз.', { link });
+    case 'closed': return serverText(locale, '{link} закрыт без слияния. Проверьте причину закрытия.', { link });
+    case 'changes_requested': return serverText(locale, '{link} получил запрос на правки. Откройте замечания ревью.', { link });
+    case 'ci_failed': return serverText(locale, 'В {link} упала проверка CI. Откройте вкладку Checks.', { link });
   }
 }
 
-const asAlert = (event: WatchEvent): WatchAlert => ({ kind: event.kind, ...event.object, text: alertMessage(event) });
+const asAlert = (event: WatchEvent, locale: Locale): WatchAlert => ({ kind: event.kind, ...event.object, text: alertMessage(event, locale) });
 
-export function evaluateAlerts(previous: WatchSample | null, current: WatchSample): WatchAlert[] {
-  return compareSnapshots(previous, current).map(asAlert);
+export function evaluateAlerts(previous: WatchSample | null, current: WatchSample, locale: Locale = 'en'): WatchAlert[] {
+  return compareSnapshots(previous, current).map(event => asAlert(event, locale));
 }
 
-export function findAlerts(previous: WatchSample, current: WatchSample): string[] {
-  return evaluateAlerts(previous, current).map(alert => alert.text);
+export function findAlerts(previous: WatchSample, current: WatchSample, locale: Locale = 'en'): string[] {
+  return evaluateAlerts(previous, current, locale).map(alert => alert.text);
 }
 
 function decodePull(pr: unknown, repo: string): Pull {
@@ -390,14 +392,15 @@ async function evaluate({ readConfig, readSnapshot, runGh }: DryRunDependencies,
 
 /** Compute a report using only injected reads and an abortable GitHub runner. */
 export async function evaluateDryRun(dependencies: DryRunDependencies, options: DryRunOptions = {}): Promise<DryReport | DryRunError> {
+  const locale = options.locale ?? 'en';
   try {
     const { previous, checkedAt, events, targets } = await evaluate(dependencies, options);
     return {
       ...reportHeader, ok: true, checkedAt, baseline: previous ? 'existing' : 'missing',
-      previousCheckedAt: previous?.checkedAt ?? null, targets, alerts: events.map(asAlert), wouldNotify: events.length > 0,
+      previousCheckedAt: previous?.checkedAt ?? null, targets, alerts: events.map(event => asAlert(event, locale)), wouldNotify: events.length > 0,
     };
   } catch (error) {
-    return failureReport(error);
+    return failureReport(error, locale);
   }
 }
 
@@ -405,9 +408,9 @@ function safeError(error: unknown) {
   return error instanceof WatchError ? error : new WatchError('INTERNAL');
 }
 
-function failureReport(error: unknown): DryRunError {
+function failureReport(error: unknown, locale: Locale): DryRunError {
   const { code, message } = safeError(error);
-  return { ...reportHeader, ok: false, code, message };
+  return { ...reportHeader, ok: false, code, message: serverText(locale, message) };
 }
 
 function boundedString(value: unknown, max: number): value is string {

@@ -1,3 +1,5 @@
+import type { Locale } from './i18n.ts';
+import { serverText } from './server-i18n.ts';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -103,7 +105,7 @@ function clipped(value: string, limit: number) {
   return value.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
 }
 
-export function watchInboxEvent(event: WatchEvent, transitionId: string) {
+export function watchInboxEvent(event: WatchEvent, transitionId: string, locale: Locale = 'en') {
   const { kind, object } = event;
   const { repo, url } = object;
   const ref = sourceRef.safeParse({ kind: 'github', repo, url });
@@ -113,33 +115,33 @@ export function watchInboxEvent(event: WatchEvent, transitionId: string) {
   switch (event.kind) {
     case 'release':
       identity.push(event.evidence.tag);
-      evidence = `Тег ${event.evidence.tag}`;
+      evidence = serverText(locale, 'Тег {tag}', { tag: event.evidence.tag });
       break;
     case 'ci_failed': {
       const head = event.evidence.head.toLowerCase();
       identity.push(head);
-      evidence = `Head ${head}\nУпавшие проверки: ${[...event.evidence.failures].sort().join(', ')}`;
+      evidence = serverText(locale, 'Head {head}\nУпавшие проверки: {checks}', { head, checks: [...event.evidence.failures].sort().join(', ') });
       break;
     }
     case 'changes_requested': {
       const ids = [...event.evidence.reviewIds].sort();
       identity.push(ids.length ? ids : transitionId);
-      evidence = ids.length ? `Новые ревью: ${ids.join(', ')}` : 'Решение ревью изменилось на CHANGES_REQUESTED.';
+      evidence = ids.length ? serverText(locale, 'Новые ревью: {ids}', { ids: ids.join(', ') }) : serverText(locale, 'Решение ревью изменилось на CHANGES_REQUESTED.');
       break;
     }
     default:
       identity.push(transitionId);
-      evidence = `Состояние PR: ${event.evidence.from} → ${event.evidence.to}`;
+      evidence = serverText(locale, 'Состояние PR: {from} → {to}', event.evidence);
   }
   const target = 'number' in object ? `${repo}#${object.number}` : repo;
   return {
-    key: hash(JSON.stringify(identity)), title: clipped(`${titles[kind]} · ${target}`, 120),
+    key: hash(JSON.stringify(identity)), title: clipped(`${serverText(locale, titles[kind])} · ${target}`, 120),
     evidence: clipped(evidence, 2000), sourceRef: ref.data, source: 'watch' as const, kind: 'event' as const,
   };
 }
 
 // Called inside the binding check's SQLite transaction.
-export function acceptWatchBatch(db: Database, assistantId: string, batch: WatchBatch, onWrite?: OnInboxWrite) {
+export function acceptWatchBatch(db: Database, assistantId: string, batch: WatchBatch, onWrite?: OnInboxWrite, locale: Locale = 'en') {
   const { batchId } = batch;
   const payloadHash = hash(JSON.stringify(batch));
   const receipt = db.prepare('SELECT payload_hash, assistant_id, created_at FROM assistant_watch_receipts WHERE batch_id=?')
@@ -148,7 +150,7 @@ export function acceptWatchBatch(db: Database, assistantId: string, batch: Watch
     throw new WatchFault('CONFLICT');
   const createdAt = receipt?.created_at ?? Date.now();
   if (!receipt) {
-    for (const event of batch.events) writeInboxItem(db, { assistantId, ...watchInboxEvent(event, batchId) }, createdAt, onWrite);
+    for (const event of batch.events) writeInboxItem(db, { assistantId, ...watchInboxEvent(event, batchId, locale) }, createdAt, onWrite);
     db.prepare('INSERT INTO assistant_watch_receipts (batch_id,payload_hash,assistant_id,created_at) VALUES (?,?,?,?)')
       .run(batchId, payloadHash, assistantId, createdAt);
   }
@@ -249,7 +251,7 @@ export function watchService(location: WatchPilot | string | null = null, github
     if (!pilot || !matchesPilot(pilot, a)) return null;
     return installations.get(fingerprint(a.execution.script ?? '')) ?? null;
   }
-  function inspectInstallation(a: Automation, threadId: string | undefined, hostId: string | null) {
+  function inspectInstallation(a: Automation, threadId: string | undefined, hostId: string | null, locale: Locale = 'en') {
     let version: Installation | null = null;
     let reason: string | null = null;
     if (!pilot) reason = 'Пилот bb Watch не настроен.';
@@ -266,7 +268,7 @@ export function watchService(location: WatchPilot | string | null = null, github
         reason = 'Установленный сценарий использует встроенные цели. Чтобы редактировать список, обновите сохранённую копию сценария в Automations.';
       } else if (!version) reason = 'Хеш установленного сценария отличается от поддерживаемых версий.';
     }
-    return { version, reason };
+    return { version, reason: reason === null ? null : serverText(locale, reason) };
   }
   function readConfig(version: Installation) {
     return version.configWrite ? readOptional(requireDirectory(), configName, 32 * 1024) : null;
@@ -316,7 +318,7 @@ export function watchService(location: WatchPilot | string | null = null, github
       if (created) unlinkSync(staged);
     }
   }
-  function start(profile: string, revision: number, pair: string, requestId: string, version: Installation) {
+  function start(profile: string, revision: number, pair: string, requestId: string, version: Installation, locale: Locale = 'en') {
     const directory = requireDirectory();
     let active = 0;
     for (const job of jobs.values()) {
@@ -352,7 +354,7 @@ export function watchService(location: WatchPilot | string | null = null, github
         readSnapshot: () => readOptional(directory, snapshotName, 4 * 1024 * 1024),
         runGh: github,
       },
-      { signal: controller.signal, timeoutMs },
+      { signal: controller.signal, timeoutMs, locale },
     )
       .then(report => {
         job.state = report.ok
@@ -360,7 +362,7 @@ export function watchService(location: WatchPilot | string | null = null, github
           : { state: 'failed', code: report.code, message: report.message };
       })
       .catch(() => {
-        job.state = { state: 'failed', code: 'INTERNAL', message: 'Не удалось завершить тест.' };
+        job.state = { state: 'failed', code: 'INTERNAL', message: serverText(locale, 'Не удалось завершить тест.') };
       })
       .finally(() => {
         clearTimeout(timer);

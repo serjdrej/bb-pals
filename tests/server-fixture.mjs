@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { watchService } from '../watch-service.ts';
-import { registerAssistants } from '../server.ts';
+import { localeStorageKey } from '../i18n.ts';
+import plugin, { registerAssistants } from '../server.ts';
 import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
 const pluginId = 'bb-pals';
@@ -55,7 +56,7 @@ export function makeThread(id, patch = {}) {
 }
 
 export function harness(t, {
-  rows = [], metadata = new Map(), legacy = false, importedId = '', sdk = {}, initV2, initV3, service, observerOptions, rpcReplies = {},
+  rows = [], metadata = new Map(), legacy = false, importedId = '', sdk = {}, initV2, initV3, service, observerOptions, rpcReplies = {}, locale,
 } = {}) {
   const db = new DatabaseSync(':memory:', { enableForeignKeyConstraints: false });
   if (legacy) {
@@ -85,7 +86,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
   let cli;
   let mention;
   let configure;
-  let onSettingsChange;
+  let onSettingsChange, settingsDescriptors;
   const tools = new Map();
   const dispatchHooks = new Map();
   const schedules = new Map();
@@ -124,7 +125,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     }),
   };
   // Minimal BbPluginApi mock. SQLite and RPC validation run against the real implementations.
-  const kv = new Map();
+  const kv = new Map(locale ? [[localeStorageKey, { preference: locale, resolved: locale }]] : []);
   const events = new Map();
   const hooks = [];
   const dispose = () => { for (const hook of hooks.splice(0).reverse()) hook(); events.clear(); };
@@ -159,10 +160,13 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       requestInput: t.mock.fn(async () => ({ outcome: 'cancelled', reason: 'user' })),
       registerMentionProvider: t.mock.fn(provider => { mention = provider; }),
     },
-    settings: { define: () => ({
-      get: async () => ({ threadId: importedId }),
-      onChange: callback => { onSettingsChange = callback; },
-    }) },
+    settings: { define: descriptors => {
+      settingsDescriptors = descriptors;
+      return {
+        get: async () => ({ threadId: importedId }),
+        onChange: callback => { onSettingsChange = callback; },
+      };
+    } },
     storage: {
       database: () => db,
       migrate(db, sql) {
@@ -180,11 +184,13 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       experimental_invalidate: invalidate,
     },
   };
-  const reload = () => {
+  const reload = ({ factory = false } = {}) => {
     dispose();
     tools.clear();
     cli = undefined;
-    return registerAssistants(bb, service ?? watchService(), observerOptions);
+    return factory ? plugin(bb) : registerAssistants(bb, service ?? watchService(), {
+      ...observerOptions, initialLocale: kv.get(localeStorageKey)?.resolved,
+    });
   };
   reload();
   return {
@@ -193,6 +199,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     invalidate, warn, kv, tools,
     cliName: cli.name,
     get mention() { return mention; },
+    get settingsDescriptors() { return settingsDescriptors; },
     runCli: (args, ctx = {}) => cli.run(args, ctx),
     invoke(name, params, ctx) {
       const tool = tools.get(name);
@@ -212,7 +219,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
 
 export const flush = () => new Promise(resolve => setImmediate(resolve));
 
-export async function autonomyFixture(t, { level = 'L2', maxParallel = 2, approvalGithub } = {}) {
+export async function autonomyFixture(t, { level = 'L2', maxParallel = 2, approvalGithub, locale } = {}) {
   const root = makeThread('thr_assistant');
   const rows = [root], metadata = new Map([[root.id, { assistantId }]]);
   const host = { id: 'host_test', name: 'Test', status: 'connected', lifecycle: { phase: 'active' } };
@@ -234,7 +241,7 @@ export async function autonomyFixture(t, { level = 'L2', maxParallel = 2, approv
   };
   let at = Date.now(), next = 0;
   const rpcReplies = { 'bb--git/workspaceStatus': git(), 'bb--github-pr-status/refresh': { ok: true } };
-  const h = harness(t, { legacy: true, rows, metadata, sdk, rpcReplies, observerOptions: { now: () => at, approvalGithub } });
+  const h = harness(t, { legacy: true, rows, metadata, sdk, rpcReplies, locale, observerOptions: { now: () => at, approvalGithub } });
   await h.call('list');
   h.db.prepare("UPDATE assistant_profiles SET autonomy_level=?,push_timezone='UTC'").run(level);
   h.db.prepare('UPDATE assistant_global_state SET max_parallel=?').run(maxParallel);

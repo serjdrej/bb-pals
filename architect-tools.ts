@@ -1,3 +1,4 @@
+import { defaultServerLocale } from './server-i18n.ts';
 import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import type { z } from 'zod';
 import type { architectService } from './architect-service.ts';
@@ -25,7 +26,8 @@ export function registerArchitectTools(bb: BbPluginApi, db: Database, architect:
   routines: ReturnType<typeof routineService>,
   roleOf: (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['pluginMetadata'], pluginOrigin: boolean) => ThreadRole,
   confirmedRoots: (page: Thread[]) => Promise<Map<string, Thread>>,
-  legacyConfig: (assistantId: string, binding: WatchTarget, targeted?: boolean) => Promise<WatchConfig | undefined>) {
+  legacyConfig: (assistantId: string, binding: WatchTarget, targeted?: boolean) => Promise<WatchConfig | undefined>,
+  getLocale = defaultServerLocale) {
   const profiles = db.prepare('SELECT id,name,preferences_json,root_thread_id FROM assistant_profiles WHERE id>? ORDER BY id LIMIT 26');
 
   async function catalog({ after, target }: z.infer<typeof architectCatalogInput>, signal: AbortSignal) {
@@ -82,7 +84,7 @@ export function registerArchitectTools(bb: BbPluginApi, db: Database, architect:
       const thread = await refresh();
       return JSON.stringify(await action(authorize(), authorize, refresh, thread));
     } catch (error) {
-      const f = failure(ctx.signal.aborted ? new WatchFault('FORBIDDEN') : error);
+      const f = failure(ctx.signal.aborted ? new WatchFault('FORBIDDEN') : error, getLocale());
       return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(f) }] };
     }
   }

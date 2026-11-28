@@ -1,3 +1,4 @@
+import { defaultServerLocale, guardText, serverTranslator } from './server-i18n.ts';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import type { Database, StoredProfile } from './assistant-storage.ts';
@@ -38,7 +39,8 @@ const inQuietHours = (p: Profile, minute: number) => {
   return start !== null && end !== null && (start < end ? minute >= start && minute < end : minute >= start || minute < end);
 };
 
-export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
+export function pushService(bb: BbPluginApi, db: Database, now = Date.now, getLocale = defaultServerLocale) {
+  const text = serverTranslator(getLocale);
   const queues = new Map<string, Promise<void>>();
   const pendingWatch = db.prepare(`SELECT item_id AS itemId, item_revision AS revision
     FROM assistant_watch_push_queue ORDER BY created_at, rowid`);
@@ -111,7 +113,7 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
         if (current.revision !== revision || current.status !== 'open' || profile(p.id).push_revision !== p.push_revision) detail = 'changed';
         else {
           dispatching = true;
-          reached = (await send(p.name + ': ' + labels[reason], item.title, item.kind === 'work_result' ? item.workThreadId! : undefined)).channels;
+          reached = (await send(p.name + ': ' + text(labels[reason]), item.title, item.kind === 'work_result' ? item.workThreadId! : undefined)).channels;
           state = reached.length ? 'sent' : 'not_delivered';
         }
       }
@@ -155,7 +157,7 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
       bb.rpc.experimental_invalidate(['approvals']);
       let state: 'sent' | 'not_delivered' | 'uncertain';
       try {
-        state = (await send(p.name + ': Нужно одобрение', item.title, item.thread_id)).channels.length ? 'sent' : 'not_delivered';
+        state = (await send(p.name + ': ' + text('Нужно одобрение'), item.title, item.thread_id)).channels.length ? 'sent' : 'not_delivered';
       } catch (error) {
         const status = statusCode(error);
         state = status !== undefined && status < 500 ? 'not_delivered' : 'uncertain';
@@ -199,7 +201,7 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
   }
   const testing = new Set<string>();
   return { evaluate, approval, recoverInterruptedSending, drainWatchQueue,
-    tripwire: (threadId: string, reason: string) => send('Сработала «растяжка» помощника', reason, threadId),
+    tripwire: (threadId: string, reason: string) => send(text('Сработала «растяжка» помощника'), guardText(getLocale(), reason), threadId),
     dispose: () => { disposed = true; },
     pushSettingsGet({ assistantId }: RpcInput<'pushSettingsGet'>) {
       const current = policy(assistantId);
@@ -243,7 +245,7 @@ export function pushService(bb: BbPluginApi, db: Database, now = Date.now) {
         if (previous != null && at - previous < 60000) throw new WatchFault('LIMIT_REACHED');
         await bb.storage.kv.set(key, at);
         try {
-          const result = await send('Проверка уведомлений: ' + p.name, '');
+          const result = await send(text('Проверка уведомлений: {name}', { name: p.name }), '');
           bb.log.info('Проверка push ' + assistantId + ': ' + JSON.stringify(result.channels));
           return { channels: result.channels };
         } catch {

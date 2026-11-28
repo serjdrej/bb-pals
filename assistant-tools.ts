@@ -1,3 +1,4 @@
+import { defaultServerLocale } from './server-i18n.ts';
 import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { panelPath, type Database, type Transaction } from './assistant-storage.ts';
@@ -14,7 +15,7 @@ import type { PushItem } from './push-service.ts';
 type RoleOf = (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['pluginMetadata'], pluginOrigin: boolean) => ThreadRole;
 
 export function registerAssistantTools(bb: BbPluginApi, db: Database, transaction: Transaction, roleOf: RoleOf,
-  memory: ReturnType<typeof memoryService>, evaluate: (items: PushItem[]) => Promise<void>) {
+  memory: ReturnType<typeof memoryService>, evaluate: (items: PushItem[]) => Promise<void>, getLocale = defaultServerLocale) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_tool_writes (root TEXT NOT NULL, at INTEGER NOT NULL)');
   const localOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
   type WriteResult = { data: object; changed: boolean; tags: string[]; push?: PushItem };
@@ -49,7 +50,7 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
       return JSON.stringify(output.data);
     } catch (error) {
       const f = ctx.signal.aborted ? new WatchFault('FORBIDDEN', 'Вызов отменён.') : error;
-      return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(failure(f)) }] };
+      return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(failure(f, getLocale())) }] };
     }
   }
   function inbox(input: InboxWrite, now: number) {

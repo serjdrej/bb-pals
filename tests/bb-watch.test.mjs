@@ -14,7 +14,7 @@ function snapshot({ release = {}, pull = {} } = {}) {
 }
 
 function expectPullAlert(previous, current, message) {
-  const alerts = findAlerts(snapshot({ pull: previous }), snapshot({ pull: current }));
+  const alerts = findAlerts(snapshot({ pull: previous }), snapshot({ pull: current }), 'ru');
   assert.equal(alerts.length, 1);
   assert.ok(alerts[0].includes(`[${ref}](${url})`));
   assert.match(alerts[0], message);

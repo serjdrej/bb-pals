@@ -1,3 +1,5 @@
+import type { Locale } from './i18n.ts';
+import { decisionReason, guardText } from './server-i18n.ts';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { hashDto, type Database } from './assistant-storage.ts';
@@ -25,10 +27,15 @@ const publicFields = `id,epoch,assistant_id AS assistantId,level,action,policy,o
   thread_id AS threadId,dedupe_key AS dedupeKey,deferred_until AS deferredUntil,expires_at AS expiresAt,
   metadata_json,created_at AS createdAt,updated_at AS updatedAt`;
 type DecisionRow = Omit<DecisionView, 'metadata'> & { metadata_json: string };
-function view({ metadata_json, ...row }: DecisionRow): DecisionView {
+function view({ metadata_json, ...row }: DecisionRow, locale: Locale): DecisionView {
   const metadata = JSON.parse(metadata_json, (key, value) =>
     ['ticket', 'claim_ticket', 'claimTicket', 'nonce'].includes(key) ? undefined : value);
-  return { ...row, metadata };
+  const reason = row.policy === 'worktree_guard' ? guardText(locale, row.reason) : decisionReason(locale, row.reason);
+  if (typeof metadata?.execution?.message === 'string')
+    metadata.execution.message = decisionReason(locale, metadata.execution.message);
+  if (Array.isArray(metadata?.violations) && locale === 'en')
+    metadata.violations = metadata.violations.map((value: unknown) => value === 'коммиты в worktree' ? 'commits in the worktree' : value);
+  return { ...row, reason, metadata };
 }
 
 const position = z.strictObject({ id: z.string().min(1).max(128), createdAt: z.int().nonnegative(), filter: z.string().length(64) });
@@ -43,7 +50,7 @@ function parseCursor(cursor: string, filter: string) {
   throw new WatchFault('INVALID_CONFIG', 'Недействительная страница журнала решений.');
 }
 
-export function listDecisions(db: Database, input: RpcInput<'decisionList'> & { offset?: number }) {
+export function listDecisions(db: Database, input: RpcInput<'decisionList'> & { offset?: number }, locale: Locale = 'en') {
   const { assistantId, action, policy, outcome, since, until, cursor, limit = 50, offset = 0 } = input;
   const filter = hashDto({ assistantId, action, policy, outcome, since, until });
   const clauses: string[] = [];
@@ -66,14 +73,14 @@ export function listDecisions(db: Database, input: RpcInput<'decisionList'> & { 
     ${clauses.length ? 'WHERE ' + clauses.join(' AND ') : ''}
     ORDER BY created_at DESC,id LIMIT ? OFFSET ?`).all(...args, limit + 1, cursor === undefined ? offset : 0) as DecisionRow[];
   const last = rows.length > limit ? rows[limit - 1] : null;
-  return { items: rows.slice(0, limit).map(view), nextCursor: last
+  return { items: rows.slice(0, limit).map(row => view(row, locale)), nextCursor: last
     ? Buffer.from(JSON.stringify({ id: last.id, createdAt: last.createdAt, filter })).toString('base64url') : null };
 }
 
-export function getDecision(db: Database, id: string): DecisionView {
+export function getDecision(db: Database, id: string, locale: Locale = 'en'): DecisionView {
   const row = db.prepare(`SELECT ${publicFields} FROM assistant_decisions WHERE id=?`).get(id) as DecisionRow | undefined;
   if (!row) throw new WatchFault('NOT_FOUND');
-  return view(row);
+  return view(row, locale);
 }
 
 const complete = `outcome NOT IN ('pending','deferred')`;

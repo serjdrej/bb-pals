@@ -1,3 +1,4 @@
+import { defaultServerLocale, guardText } from './server-i18n.ts';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { hashDto, readAutonomyReceipt, writeAutonomyReceipt, type Database, type Invalidate,
   type StoredProfile, type Transaction } from './assistant-storage.ts';
@@ -85,7 +86,10 @@ export async function autonomyAvailability(bb: BbPluginApi, row: Placement): Pro
 }
 
 export function autonomyService(bb: BbPluginApi, db: Database, transaction: Transaction, invalidate: Invalidate,
-  now = Date.now, onPolicyChanged = () => {}) {
+  now = Date.now, onPolicyChanged = () => {}, getLocale = defaultServerLocale) {
+  const localized = <T extends ProfileState>(state: T): T => ({ ...state,
+    trippedReason: state.trippedReason === null ? null : guardText(getLocale(), state.trippedReason),
+  });
   function saveOnce<T extends object>(requestId: string, hash: string, action: (at: number) => T) {
     return transaction(() => {
       const receipt = readAutonomyReceipt<T>(db, requestId, hash);
@@ -104,7 +108,7 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
       const { state, timezone, ...current } = readAutonomy(db, assistantId);
       const at = now();
       const start = localDayStartMs(at, timezone);
-      return { ...state, timezone, localDayStartMs: start, usedToday: usedAutonomyToday(db, assistantId, start, at),
+      return { ...localized(state), timezone, localDayStartMs: start, usedToday: usedAutonomyToday(db, assistantId, start, at),
         effectiveLevel: effectiveLevel(state.level, state.trippedAt),
         availability: samePlacement(placement, current) ? environment : { projectId: null, hostId: null, status: 'unavailable' } };
     },
@@ -112,7 +116,7 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
       const { assistantId, expectedRevision, requestId, confirm, ...policy } = input;
       const hash = hashDto({ method: 'autonomySave', input });
       const receipt = readAutonomyReceipt<ProfileState>(db, requestId, hash);
-      if (receipt) return receipt;
+      if (receipt) return localized(receipt);
       const placement = readAutonomy(db, assistantId);
       checkRevision(placement.state.autonomyRevision, expectedRevision);
       const promotion = promotes(placement.state, policy.level);
@@ -139,7 +143,7 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
         invalidate([autonomyTag(assistantId), 'decisions', 'approvals']);
         onPolicyChanged();
       }
-      return saved.data;
+      return localized(saved.data);
     },
     resetTrip(input: RpcInput<'autonomyResetTrip'>) {
       const { assistantId, expectedRevision, requestId } = input;
@@ -158,7 +162,7 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
         invalidate([autonomyTag(assistantId), 'decisions', 'approvals']);
         onPolicyChanged();
       }
-      return saved.data;
+      return localized(saved.data);
     },
     globalSave(input: RpcInput<'globalSettingsSave'>) {
       const { expectedRevision, requestId, maxParallel, decisionRetentionDays } = input;

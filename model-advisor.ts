@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
+import { modelReasonText, type Locale } from './i18n.ts';
+import { defaultServerLocale, serverText } from './server-i18n.ts';
 import { WatchFault } from './automations-adapter.ts';
 import {
   catalogId, catalogModelId, modelEffort,
@@ -37,13 +39,13 @@ export function safeCatalogLabel(value: string, fallback: string) {
   return /^[\p{L}\p{N} ._()-]{1,128}$/u.test(value) && value.trim().length ? value : fallback;
 }
 
-export function modelPlacements(hosts: Host[], projects: Project[], primaryHostId?: string | null) {
+export function modelPlacements(hosts: Host[], projects: Project[], primaryHostId?: string | null, locale: Locale = 'en') {
   const activeHosts = hosts.filter(host => isActive(host) && catalogId.safeParse(host.id).success);
   return {
     primaryHostId: activeHosts.some(host => host.id === primaryHostId) ? primaryHostId ?? null : null,
-    hosts: activeHosts.map(host => ({ id: host.id, name: safeCatalogLabel(host.name, 'Машина') })),
+    hosts: activeHosts.map(host => ({ id: host.id, name: safeCatalogLabel(host.name, serverText(locale, 'Машина')) })),
     projects: projects.filter(project => catalogId.safeParse(project.id).success).map(project => ({
-      id: project.id, name: project.kind === 'personal' ? 'Без проекта' : safeCatalogLabel(project.name, 'Проект'),
+      id: project.id, name: project.kind === 'personal' ? serverText(locale, 'Без проекта') : safeCatalogLabel(project.name, serverText(locale, 'Проект')),
       hostIds: activeHosts.filter(host => project.kind === 'personal' || project.sources.some(source => source.hostId === host.id))
         .map(host => host.id),
     })),
@@ -134,17 +136,6 @@ function fallbackRank(id: string) {
   return 5;
 }
 
-const reasons: Record<ModelReason['code'], string> = {
-  manual: 'Сохранённый выбор доступен на этой машине.',
-  manual_unavailable: 'Сохранённая модель или её настройки недоступны. Выберите замену.',
-  project_provider: 'Провайдер из последних настроек проекта.',
-  global_provider: 'Провайдер по умолчанию в настройках BB.',
-  provider_order: 'Первый подходящий провайдер в вашем порядке BB.',
-  fallback_provider: 'Первый доступный провайдер с подходящей моделью.',
-  no_match: 'На этом маршруте нет подтверждённой модели для выбранного режима. Выберите модель вручную.',
-};
-const reason = (code: ModelReason['code']): ModelReason => ({ code, message: reasons[code] });
-
 function ranked(catalog: Catalog, tier: ModelRecommendationTier, preferences: Preferences) {
   const prioritized = new Map<string, ModelReason['code']>();
   function prefer(id: string | undefined, code: ModelReason['code']) {
@@ -168,7 +159,9 @@ function ranked(catalog: Catalog, tier: ModelRecommendationTier, preferences: Pr
   });
 }
 
-export function recommend(catalog: Catalog, tier: ModelRecommendationTier, preferences: Preferences = catalog.preferences): Recommendation {
+export function recommend(catalog: Catalog, tier: ModelRecommendationTier, preferences: Preferences = catalog.preferences,
+  locale: Locale = 'en'): Recommendation {
+  const reason = (code: ModelReason['code']): ModelReason => ({ code, message: modelReasonText(locale, { code }) });
   if (preferences.manual) {
     const manual = preferences.manual;
     const provider = catalog.providers.find(item => item.provider.id === manual.providerId);
@@ -181,7 +174,7 @@ export function recommend(catalog: Catalog, tier: ModelRecommendationTier, prefe
     }
     const unavailable = reason('manual_unavailable');
     if (provider?.provider.status === 'missing_executable')
-      unavailable.message = 'BB не нашёл исполняемый файл выбранного провайдера на этой машине. Выберите замену.';
+      unavailable.message = serverText(locale, 'BB не нашёл исполняемый файл выбранного провайдера на этой машине. Выберите замену.');
     return { recommendation: null, reason: unavailable };
   }
   const first = ranked(catalog, tier, preferences)[0];
@@ -190,7 +183,7 @@ export function recommend(catalog: Catalog, tier: ModelRecommendationTier, prefe
     return { recommendation: { providerId, model, reasoningLevel }, reason: reason(code) };
   }
   return { recommendation: null, reason: tier === 'architect'
-    ? { code: 'no_match', message: 'На этом маршруте нет модели для интервью с подтверждённым medium. Выберите модель вручную.' }
+    ? { code: 'no_match', message: serverText(locale, 'На этом маршруте нет модели для интервью с подтверждённым medium. Выберите модель вручную.') }
     : reason('no_match') };
 }
 
@@ -235,7 +228,7 @@ function discovery(sdk: Sdk) {
   };
 }
 
-export function modelAdvisor(sdk: Sdk) {
+export function modelAdvisor(sdk: Sdk, getLocale = defaultServerLocale) {
   const discover = discovery(sdk);
 
   async function resolvePlacement(route: ModelRoute) {
@@ -255,9 +248,10 @@ export function modelAdvisor(sdk: Sdk) {
       throw new WatchFault('UNAVAILABLE', 'На выбранной машине нет рабочей копии проекта.');
     if (!catalogId.safeParse(hostId).success || (projectId && !catalogId.safeParse(projectId).success))
       throw new WatchFault('INVALID_CONFIG', 'Идентификатор размещения недоступен для подбора.');
+    const locale = getLocale();
     const placement = {
-      route, hostId, hostName: safeCatalogLabel(host.name, 'Машина'), projectId: projectId ?? null,
-      projectName: project ? project.kind === 'personal' ? 'Без проекта' : safeCatalogLabel(project.name, 'Проект') : null,
+      route, hostId, hostName: safeCatalogLabel(host.name, serverText(locale, 'Машина')), projectId: projectId ?? null,
+      projectName: project ? project.kind === 'personal' ? serverText(locale, 'Без проекта') : safeCatalogLabel(project.name, serverText(locale, 'Проект')) : null,
     };
     return { placement, project };
   }
@@ -334,9 +328,10 @@ export function modelAdvisor(sdk: Sdk) {
     const { route, tier, providerId, selectedModel, reasoningLevel, serviceTier, cursor, refresh } = input;
     const catalog = await readCatalog(route, providerId ? { providerId, ...(selectedModel ? { model: selectedModel } : {}) } : undefined,
       { tier, fresh: refresh === true });
-    const automatic = recommend(catalog, tier);
+    const locale = getLocale();
+    const automatic = recommend(catalog, tier, catalog.preferences, locale);
     const manual = providerId && selectedModel && reasoningLevel !== undefined
-      ? recommend(catalog, tier, { manual: { providerId, model: selectedModel, reasoningLevel, ...(serviceTier ? { serviceTier } : {}) } })
+      ? recommend(catalog, tier, { manual: { providerId, model: selectedModel, reasoningLevel, ...(serviceTier ? { serviceTier } : {}) } }, locale)
       : null;
     const rows = catalog.providers.filter(item => !providerId || item.provider.id === providerId).flatMap(({ candidates, selected }) =>
       [...candidates, ...(selected?.entry.selectedOnly ? [selected] : [])].map(({ entry }) => entry))

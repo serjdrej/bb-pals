@@ -15,7 +15,7 @@ test('package and both lockfile entries use the Pals name and version', () => {
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   for (const manifest of [pkg, lock, lock.packages['']]) {
     assert.equal(manifest.name, 'bb-plugin-bb-pals');
-    assert.equal(manifest.version, '0.7.0');
+    assert.equal(manifest.version, '0.8.0');
   }
   assert.equal(pkg.license, 'MIT');
   assert.equal(lock.packages[''].license, pkg.license);
@@ -26,7 +26,7 @@ test('package and both lockfile entries use the Pals name and version', () => {
 test('npm files rules include declared paths and exclude development files', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'bb-pals-pack-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const required = ['LICENSE', 'README.md', 'CHANGELOG.md', 'dist/sample.js', 'skills/assistant-architect/SKILL.md',
+  const required = ['LICENSE', 'README.md', 'CHANGELOG.md', 'PLUGIN_OVERVIEW.md', 'dist/sample.js', 'skills/assistant-architect/SKILL.md',
     'watch-evaluator.ts', 'mention-provider.ts'];
   const excluded = ['automation/bb-watch.mjs', 'automation/bb-watch.d.mts', 'scripts/check-watch-sha.mjs',
     'automation/bb-watch-memory.json', 'tests/data/bb-watch-v0.4.txt', 'tests/data/bb-watch-v0.5.0.txt',
@@ -38,7 +38,7 @@ test('npm files rules include declared paths and exclude development files', t =
     writeFileSync(join(cwd, file), '');
   }
   const result = pack(cwd);
-  assert.equal(result.filename, 'bb-plugin-bb-pals-0.7.0.tgz');
+  assert.equal(result.filename, 'bb-plugin-bb-pals-0.8.0.tgz');
   const files = new Set(result.files.map(file => file.path));
   for (const file of required) assert.ok(files.has(file), file);
   for (const file of excluded) assert.ok(!files.has(file), file);
@@ -46,11 +46,12 @@ test('npm files rules include declared paths and exclude development files', t =
 
 test('real build artifacts are nonempty and pack without test files', { skip: !existsSync(join(root, 'dist')) && 'Run npm run build first' }, () => {
   const result = pack(root);
-  assert.equal(result.filename, 'bb-plugin-bb-pals-0.7.0.tgz');
+  assert.equal(result.filename, 'bb-plugin-bb-pals-0.8.0.tgz');
   const files = result.files.map(file => file.path);
-  for (const file of bundles) {
+  for (const file of [...bundles, 'PLUGIN_OVERVIEW.md']) {
     assert.ok(files.includes(file), file);
     assert.ok(statSync(join(root, file)).size > 0, file);
   }
+  assert.ok(!files.some(file => file.endsWith('.png')));
   assert.ok(!files.some(file => /(?:^|\/)(?:tests?|__tests__)\/|\.(?:test|spec)\.[^.]+$/.test(file)));
 });

@@ -1,3 +1,4 @@
+import { defaultServerLocale } from './server-i18n.ts';
 import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import {
@@ -89,7 +90,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
 }: { github?: typeof runWatchGh; now?: () => number; legacyBusy?: (id: string) => boolean; onWatcherCommit?: () => void;
   onOperationFinished?: (assistantId: string) => void;
   pilotVersion: ReturnType<typeof watchService>['pilotVersion'];
-  confirmedRoots: (threads: Thread[]) => Promise<Map<string, Thread>> }) {
+  confirmedRoots: (threads: Thread[]) => Promise<Map<string, Thread>> }, getLocale = defaultServerLocale) {
   const active = new Set<string>();
   const dry = new Map<string, DryJob>();
   const readOp = db.prepare('SELECT * FROM assistant_routine_ops WHERE request_id=?');
@@ -555,7 +556,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         : intent.action === 'run' ? await run(op, row) : await change(op, row, intent);
       return result as T;
     } catch (error) {
-      const f = failure(error);
+      const f = failure(error, 'ru');
       const latest = operation(op.request_id);
       if (latest?.state === 'done') return completed<T>(latest);
       if (f.code === 'BUSY') throw error;
@@ -631,12 +632,12 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         const sample = await collect(config, github, { signal: job.controller.signal, now: () => new Date(now()) });
         current({ ...job.key, expectedRevision: job.revision });
         if (watcherState(row.id).snapshot_revision !== job.snapshotRevision) throw new WatchFault('CONFLICT');
-        const alerts = compare(previous, sample).map(entry => entry.alert);
+        const alerts = compare(previous, sample, getLocale()).map(entry => entry.alert);
         job.state = { state: 'done', report: { version: 1, mode: 'dry-run', ok: true,
           checkedAt: sample.checkedAt, baseline: previous ? 'existing' : 'missing', previousCheckedAt: previous?.checkedAt ?? null,
           targets: { releases: config.releases.length, pulls: config.pulls.length }, alerts, wouldNotify: alerts.length > 0 } };
       } catch (error) {
-        const { code, message } = failure(error);
+        const { code, message } = failure(error, getLocale());
         job.state = { state: 'failed', code, message };
       }
     })();
@@ -708,7 +709,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       for (const { event, transitionId, alert } of changes) {
         event.object.repo = event.object.repo.toLowerCase();
         const { item, changed } = writeInboxItem(db, { assistantId: row.assistant_id,
-          ...watchInboxEvent(event, transitionId), importance: alert.importance }, now());
+          ...watchInboxEvent(event, transitionId, getLocale()), importance: alert.importance }, now());
         if (!changed) continue;
         count++;
         if (item.importance === 'urgent') {

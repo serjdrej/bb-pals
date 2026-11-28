@@ -26,5 +26,5 @@ Open **Pals** to land on **Today**, a calm operational overview with two instant
 
 - Requires BB 0.50.1+ and `@get-bb/plugin-sdk` 0.6.157+.
 - GitHub watchers and PR actions use the `gh` CLI.
-- The in-app UI copy is currently in Russian.
+- Bilingual English and Russian UI. Choose `Auto | EN | RU` in Settings. Auto uses Russian for Russian locales and defaults to English for other locales.
 - Source and changelog: [GitHub](https://github.com/serjdrej/bb-pals).

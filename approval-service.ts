@@ -1,3 +1,4 @@
+import { decisionReason, defaultServerLocale, serverTranslator } from './server-i18n.ts';
 import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
@@ -58,7 +59,13 @@ function readCursor(cursor: string, filter: string) {
 }
 
 export function approvalService(bb: BbPluginApi, db: Database, transaction: Transaction,
-  options: { push: (id: string) => Promise<void>; now?: () => number; runGh?: Parameters<typeof executePullAction>[3] }) {
+  options: { push: (id: string) => Promise<void>; now?: () => number; runGh?: Parameters<typeof executePullAction>[3] },
+  getLocale = defaultServerLocale) {
+  const translate = serverTranslator(getLocale);
+  const localizedExecution = (row: Row) => {
+    const value = execution(row);
+    return value && { ...value, message: decisionReason(getLocale(), value.message) };
+  };
   const now = options.now ?? Date.now;
   const lifetime = new AbortController();
   const forms = new Map<string, Form>();
@@ -164,13 +171,13 @@ export function approvalService(bb: BbPluginApi, db: Database, transaction: Tran
   function toolResult(row: Row) {
     const approved = row.status === 'approved' && !isPullAction(row.kind) && !!eligible(row);
     return { approved, approvalId: row.approvalId, kind: row.kind, status: row.status, note: row.note,
-      ...(approved && { scope: payload(row) }), ...(row.executionJson !== null && { execution: execution(row) }) };
+      ...(approved && { scope: payload(row) }), ...(row.executionJson !== null && { execution: localizedExecution(row) }) };
   }
   async function notifyThread(row: Row) {
     if (lifetime.signal.aborted) return;
     try {
       const outcome = toolResult(read(row.approvalId) ?? row);
-      const text = 'Решение пользователя по запросу одобрения помощника. Следуй только указанному объёму при approved=true.\n' +
+      const text = translate('Решение пользователя по запросу одобрения помощника. Следуй только указанному объёму при approved=true.') + '\n' +
         JSON.stringify(outcome);
       const receipt = await bb.sdk.threads.send({ threadId: row.threadId,
         input: [{ type: 'text', text, mentions: [] }], mode: 'queue-if-active' });
@@ -362,7 +369,7 @@ export function approvalService(bb: BbPluginApi, db: Database, transaction: Tran
     },
     approvalGet({ approvalId }: RpcInput<'approvalGet'>): RpcData<'approvalGet'> {
       const row = requireRow(approvalId);
-      return { ...summary(row), payload: payload(row), note: row.note, execution: execution(row),
+      return { ...summary(row), payload: payload(row), note: row.note, execution: localizedExecution(row),
         canApprove: row.status === 'pending' && now() < row.expiresAt && !!eligible(row) };
     },
     async approvalDecide(input: RpcInput<'approvalDecide'>) {

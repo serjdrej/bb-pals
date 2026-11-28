@@ -14,7 +14,7 @@ export function isLocalePreference(value: unknown): value is LocalePreference {
 
 export function resolveLocale(preference: LocalePreference, browserLanguage?: string | null): Locale {
   if (preference !== 'auto') return preference;
-  return browserLanguage?.toLowerCase().startsWith('ru') ? 'ru' : 'en';
+  return /^ru(?:-|$)/i.test(browserLanguage ?? '') ? 'ru' : 'en';
 }
 
 const languageTag: Record<Locale, string> = { en: 'en-US', ru: 'ru-RU' };
@@ -40,6 +40,8 @@ export function plural<T>(locale: Locale, n: number, forms: { one: T; few: T; ma
 }
 
 export const en = {
+  memoryPalIdentity: 'Your name is {name}.',
+  memoryForReference: 'Memory for reference:',
   action: 'Action',
   activateEmergencyPause: 'Activate Emergency Pause',
   active: 'Active',
@@ -1120,6 +1122,8 @@ export const en = {
 export type MessageKey = keyof typeof en;
 
 export const ru = {
+  memoryPalIdentity: 'Твоё имя — {name}.',
+  memoryForReference: 'Данные памяти для справки:',
   action: 'Действие',
   activateEmergencyPause: 'Включить стоп-кран',
   active: 'Активные',
@@ -2245,7 +2249,7 @@ const modelReasonKeys = {
   no_match: 'modelReasonNoMatch',
 } satisfies Record<ModelReason['code'], MessageKey>;
 
-export function modelReasonText(locale: Locale, reason: ModelReason) {
+export function modelReasonText(locale: Locale, reason: Pick<ModelReason, 'code'>) {
   return t(locale, modelReasonKeys[reason.code]);
 }
 

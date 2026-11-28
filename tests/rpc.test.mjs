@@ -837,7 +837,7 @@ test('adaptation contracts require complete starts, scope-bound updates and JSON
     modelRationale: 'Medium effort handles release context.', memoryOps: [{ block: old.memory[0], expectedRevision: 0 }],
     seedOps: [{ seed, seedId: null, expectedRevision: null }] };
   const start = { requestId, request: composerRequest };
-  const template = { templateId: builtinTemplates[0].id, expectedRevision: 1, draft };
+  const template = { templateId: builtinTemplates.ru[0].id, expectedRevision: 1, draft };
   assert.deepEqual(blueprintSchema.parse(old), old);
   assert.deepEqual(blueprintSchema.parse(draft), draft);
   assert.deepEqual(blueprintSchema.parse(update), update);
@@ -862,7 +862,7 @@ test('adaptation contracts require complete starts, scope-bound updates and JSON
 
 test('template, onboarding and seed RPC inputs are strict JSON and serialize to schemas', () => {
   const requestId = '67ea924a-a310-434f-9e90-5fe2171368ad';
-  const { id, source, revision, ...template } = builtinTemplates[0];
+  const { id, source, revision, ...template } = builtinTemplates.ru[0];
   const userId = 'user:' + requestId;
   const route = { kind: 'host', hostId: 'host_mac', projectId: 'proj_test' };
   const preview = templatePreviewInput(id, 1, route);

@@ -1,3 +1,4 @@
+import type { Locale } from './i18n.ts';
 import { randomUUID } from 'node:crypto';
 import { buildInstructions } from './memory-context.ts';
 import { WatchFault } from './automations-adapter.ts';
@@ -17,11 +18,11 @@ function decode(row: unknown): MemoryBlock {
 }
 
 export function memoryService(db: Database, transaction: Transaction, profile: (id: string) => StoredProfile, invalidate: Invalidate) {
-  function snapshot(id: string) {
+  function snapshot(id: string, locale?: Locale) {
     const row = profile(id);
     const blocks: MemoryBlock[] = db.prepare(`SELECT ${fields} FROM assistant_memory_blocks WHERE assistant_id=?
       ORDER BY pinned DESC, updated_at DESC, id ASC`).all(id).map(decode);
-    return { blocks, ...buildInstructions(row, blocks) };
+    return { blocks, ...buildInstructions(row, blocks, locale) };
   }
   const byKey = db.prepare(`SELECT ${fields} FROM assistant_memory_blocks WHERE assistant_id=? AND key=?`);
   const byId = db.prepare(`SELECT ${fields} FROM assistant_memory_blocks WHERE assistant_id=? AND id=?`);
@@ -90,8 +91,8 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
       invalidate(['memory', assistantId, 'work:' + itemId]);
       return result;
     },
-    context(id: string) {
-      const { instructions, omittedActiveCount } = snapshot(id);
+    context(id: string, locale?: Locale) {
+      const { instructions, omittedActiveCount } = snapshot(id, locale);
       return { instructions, omittedActiveCount };
     },
     list({ assistantId }: RpcInput<'memoryList'>) {

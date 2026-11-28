@@ -7,7 +7,7 @@ Pals gives you persistent, named AI assistants in BB. Each Pal has its own chat,
 ## Install in BB
 
 ```sh
-bb plugin install git:https://github.com/serjdrej/bb-pals.git@semver:^0.7.0
+bb plugin install git:https://github.com/serjdrej/bb-pals.git@semver:^0.8.0
 ```
 
 Open **Pals** in BB, select **New Pal**, and start with a template or use the Assistant Constructor.
@@ -24,6 +24,7 @@ bb plugin install .
 
 ## Key capabilities
 
+- **Bilingual English and Russian UI.** Choose `Auto | EN | RU` in Settings. Auto uses Russian for Russian locales and defaults to English for other locales. The six built-in templates and server messages follow the selected language.
 - **Today Command Center.** Switch instantly between **Studio** for cards and pending decisions and **Pulse** for a team table and horizontal schedule.
 - **Persistent Pals.** Each Pal has a hidden root chat. Reach it from the right rail or the fixed **Pals** thread inspector tab. Hand off a message or thread with context, or use the native `@Pals` mention provider.
 - **Assistant Constructor.** Open `/new` to build a Pal or adapt a profile from one of six built-in templates or your own. The model advisor helps you choose an available provider and model.
@@ -34,8 +35,6 @@ bb plugin install .
 ![Studio showing an L3 approval with a PR and head SHA, an active L2 diagnostic, and a completed result with a PR](docs/pals-studio-active.png)
 
 ![Pulse showing active Pals, decision counts, and a horizontal routine schedule](docs/pals-pulse-active.png)
-
-*Note: the in-app UI copy is currently in Russian.*
 
 ## Requirements
 

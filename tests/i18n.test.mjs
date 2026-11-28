@@ -16,7 +16,7 @@ test('explicit locales override the browser and Auto only selects Russian for ru
   assert.equal(resolveLocale('en', 'ru-RU'), 'en');
   assert.equal(resolveLocale('ru', 'en-US'), 'ru');
   for (const language of ['ru-RU', 'ru', 'RU-ru']) assert.equal(resolveLocale('auto', language), 'ru');
-  for (const language of ['en-US', 'de-DE', undefined, null, '']) assert.equal(resolveLocale('auto', language), 'en');
+  for (const language of ['en-US', 'de-DE', 'rup', undefined, null, '']) assert.equal(resolveLocale('auto', language), 'en');
 });
 
 test('dictionaries share keys and placeholders, and English copy has no Cyrillic', () => {
@@ -156,4 +156,88 @@ test('avatar and profile preset labels localize with stable IDs and colors', () 
   assert.equal(blank.name, '');
   assert.equal(watcher.name, 'Release and PR Watcher');
   assert.deepEqual(watcher.avatar, localizedProfilePresets('ru')[1].avatar);
+});
+
+test('template list, details and seed copy follow the active locale for all six built-ins', async t => {
+  const h = harness(t);
+  const expected = [
+    ['builtin:releases', 'Release & PR Watcher', 'Наблюдатель релизов и PR'],
+    ['builtin:review', 'PR & Code Quality Reviewer', 'Ревьюер PR и качества кода'],
+    ['builtin:docs', 'Documentation Maintainer', 'Хранитель документации'],
+    ['builtin:digest', 'Morning Coordinator', 'Утренний координатор'],
+    ['builtin:triage', 'Bug & Incident Triage', 'Триаж багов и инцидентов'],
+    ['builtin:research', 'Researcher', 'Исследователь'],
+  ];
+  for (const preference of [null, 'ru', 'en']) {
+    const locale = preference ?? 'en';
+    const nameIndex = locale === 'en' ? 1 : 2;
+    if (preference) {
+      await h.call('localeSet', { preference: locale, resolved: locale });
+      assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments, [['templates', 'today', 'decisions', 'assistants']]);
+    }
+    const list = (await h.call('templateList', { source: 'builtin' })).data.items;
+    assert.deepEqual(list.map(({ templateId, name }) => [templateId, name]), expected.map(row => [row[0], row[nameIndex]]));
+    for (const row of list) {
+      const { data: template } = await h.call('templateGet', { templateId: row.templateId });
+      assert.equal(template.description, row.description);
+      assert.equal(template.category, row.category);
+      assert.equal(template.memory.length, 2);
+      assert.equal(template.routines.length, 1);
+      if (locale === 'en') assert.doesNotMatch(JSON.stringify(template), /\p{Script=Cyrillic}/u);
+      else {
+        const [routine] = template.routines;
+        for (const text of [template.category, template.description, template.instructions, routine.name,
+          ...template.memory.flatMap(block => [block.title, block.body]), ...(routine.kind === 'ritual' ? [routine.prompt] : [])]) {
+          assert.match(text, /\p{Script=Cyrillic}/u);
+        }
+      }
+    }
+  }
+});
+
+test('locale switches update server faults, existing decision reasons, @Pals context, and Push', async t => {
+  const h = harness(t);
+  const profile = { ...profileInput, name: 'Personal Assistant', instructions: 'Prepare a daily brief.' };
+  await h.call('save', profile);
+  const { id: assistantId } = profile;
+  const memory = await h.call('memoryPut', {
+    assistantId, key: 'digest', title: 'Evening Brief', body: 'Summarize open work.', active: true, pinned: true,
+  });
+  assert.equal(memory.ok, true);
+  h.db.prepare(`INSERT INTO assistant_decisions(id,epoch,action,policy,outcome,reason,metadata_json,created_at,updated_at)
+    VALUES ('example',0,'launch','level','rejected','Для запуска нужен уровень L2 или L3.','{}',1,1)`).run();
+
+  for (const preference of [null, 'ru', 'en']) {
+    const locale = preference ?? 'en';
+    if (preference) await h.call('localeSet', { preference, resolved: locale });
+    const english = locale === 'en';
+    const failure = await h.call('templateGet', { templateId: 'builtin:missing' });
+    assert.equal(failure.code, 'NOT_FOUND');
+    assert.equal(failure.message, english ? 'Template not found.' : 'Шаблон не найден.');
+    await assert.rejects(h.call('save', { ...profile, expectedProfileRevision: 99 }), {
+      code: 'CONFLICT', message: english ? 'The data changed. Refresh the panel.' : 'Данные изменились. Обновите панель.',
+    });
+    const { data: decision } = await h.call('decisionGet', { decisionId: 'example' });
+    assert.equal(decision.reason, english ? 'This launch requires L2 or L3 autonomy.' : 'Для запуска нужен уровень L2 или L3.');
+    const { context } = h.mention.resolve(assistantId);
+    assert.match(context, english ? /Autonomy level: L1\nInstructions \(SOP\) and active memory:/ :
+      /Уровень автономности: L1\nИнструкции \(SOP\) и активная память:/);
+    assert.match(context, /Prepare a daily brief\.[\s\S]*Evening Brief/);
+    if (english) assert.doesNotMatch(context, /\p{Script=Cyrillic}/u);
+    h.kv.delete('push-test:' + assistantId);
+    assert.equal((await h.call('pushTest', { assistantId })).ok, true);
+    const { input } = h.plugins.callRpc.mock.calls.at(-1).arguments[0];
+    assert.equal(input.title, english ? 'Test notification: Personal Assistant' : 'Проверка уведомлений: Personal Assistant');
+  }
+});
+
+test('settings descriptor and CLI help use the locale loaded at registration', async t => {
+  const h = harness(t);
+  assert.equal(h.settingsDescriptors.threadId.description, 'Import an existing thread into Pals.');
+  assert.match((await h.runCli(['--help'])).stdout, /Pals — AI assistants for BB/);
+  await h.call('localeSet', { preference: 'ru', resolved: 'ru' });
+  await h.reload({ factory: true });
+  assert.equal(h.settingsDescriptors.threadId.description, 'Импортирует существующий тред в раздел «Pals».');
+  assert.match((await h.runCli(['--help'])).stdout, /Pals — помощники BB/);
+  assert.equal((await h.call('templateList', { source: 'builtin' })).data.items[0].name, 'Наблюдатель релизов и PR');
 });

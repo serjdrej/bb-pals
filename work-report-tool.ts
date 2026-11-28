@@ -1,3 +1,4 @@
+import { defaultServerLocale } from './server-i18n.ts';
 import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
@@ -26,7 +27,7 @@ export function workProtocol(name: string) {
 export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: Transaction,
   roles: ReturnType<typeof workRoles>, link: (requestId: string, threadId: string) => void,
   refresh: (id: string) => Promise<void>, evaluate: (items: PushItem[]) => Promise<void>,
-  guard: (id: string, environmentId: string | null) => Promise<void>) {
+  guard: (id: string, environmentId: string | null) => Promise<void>, getLocale = defaultServerLocale) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_report_writes (request_id TEXT NOT NULL, at INTEGER NOT NULL)');
   // A new SQLite connection starts with an empty TEMP schema. Restore the active window from committed reports.
   transaction(() => {
@@ -75,7 +76,7 @@ export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: T
           db.prepare(`INSERT INTO assistant_work_reports(id,request_id,seq,status,summary,artifacts_json,followups_json,memory_json,payload_hash,created_at)
             VALUES (?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(), grant.requestId, reportSeq, params.status, params.summary,
             JSON.stringify(params.artifacts ?? []), JSON.stringify(params.followups ?? []), JSON.stringify(params.memoryCandidates ?? []), hash, now);
-          const item = writeWorkResult(db, launch, params.status, params.summary, thread.title, now, true);
+          const item = writeWorkResult(db, launch, params.status, params.summary, thread.title, now, true, getLocale());
           const result = db.prepare(`UPDATE assistant_work_launches SET observe_state='reported',observe_revision=observe_revision+1,
             idle_due_at=NULL,last_signal='report',signal_at=?,report_count=?,result_item_id=?,failure_text=NULL,settled_at=NULL
             WHERE request_id=? AND observe_revision=?`).run(now, reportSeq, item.id, grant.requestId, launch.observe_revision);
@@ -95,7 +96,7 @@ export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: T
         }
         return JSON.stringify({ itemId, reportSeq, status: params.status, link: panelPath(bb.pluginId, 'inbox/item/' + encodeURIComponent(itemId)) });
       } catch (error) {
-        return { isError: true, content: [{ type: 'text', text: JSON.stringify(failure(signal.aborted ? new WatchFault('FORBIDDEN') : error)) }] };
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify(failure(signal.aborted ? new WatchFault('FORBIDDEN') : error, getLocale())) }] };
       }
     } });
 }

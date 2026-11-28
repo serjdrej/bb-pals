@@ -48,7 +48,7 @@ function sample(tag, pr = healthyPull) {
   });
 }
 
-async function fixture(t, { root = false, extraProjects = [], push } = {}) {
+async function fixture(t, { root = false, extraProjects = [], push, locale } = {}) {
   const records = new Map();
   const running = new Map();
   const calls = [];
@@ -107,7 +107,7 @@ async function fixture(t, { root = false, extraProjects = [], push } = {}) {
   const h = harness(t, {
     rows: root ? [thread] : [],
     metadata: root ? new Map([[thread.id, { kind: 'assistant-root', assistantId }]]) : new Map(),
-    rpcReplies: replies,
+    rpcReplies: replies, locale,
     sdk: {
       projects: { list: async () => [projectId, ...extraProjects].map(id => ({ id })) },
       providers: { list: async () => [{ id: 'codex', available: true, capabilities: { permissionModes: ['accept-edits'] } }] },
@@ -358,7 +358,7 @@ test('ritual waits for a root then uses the actual root environment and executio
 
 test('expired once and unavailable ritual provider leave no external Automation', async t => {
   const actualProject = 'proj_actual';
-  const h = await fixture(t, { extraProjects: [actualProject] });
+  const h = await fixture(t, { extraProjects: [actualProject], locale: 'ru' });
   const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger: { triggerType: 'once', runAt: Date.now() + 30000 },
     enabled: true, prompt: 'Summarize updates.' };
   const row = unwrap(await h.create(ritual));
@@ -557,7 +557,7 @@ test('run now replays by request ID and exposes paginated, bounded history', asy
 });
 
 test('concurrent snapshots discard a late result and replay the committed run without GitHub or side effects', async t => {
-  const h = await fixture(t);
+  const h = await fixture(t, { locale: 'ru' });
   const row = unwrap(await h.create());
   assert.match((await h.runCli(['watch', 'run', '--help'])).stdout, /bb pals watch run/);
   const baseline = await h.tick(row, 'run_baseline');
@@ -655,7 +655,7 @@ test('watcher push with a lost response is interrupted and never sent again on t
 });
 
 test('wrong run identity, malformed snapshots and partial GitHub replies leave the tick uncommitted', async t => {
-  const h = await fixture(t);
+  const h = await fixture(t, { locale: 'ru' });
   const row = unwrap(await h.create());
   const args = ['watch', 'run', row.routineId, '--project', row.projectId,
     '--automation', row.automationId, '--run', 'run_unknown'];

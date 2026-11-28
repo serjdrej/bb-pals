@@ -18,7 +18,8 @@ import { spawnInputRejected, workLaunchService } from './work-launch-service.ts'
 import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { assistantAvatar, assistantsRpc, handoffSourceTag, localeState, preferences, sessionTag, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
-import { defaultLocaleState, localeStorageKey } from './i18n.ts';
+import { defaultLocaleState, localeStorageKey, type Locale } from './i18n.ts';
+import { serverTranslator } from './server-i18n.ts';
 import { automaticAvatar, resolveAvatarDisplay } from './avatars.ts';
 import { automationsAdapter, failure, recipient, WatchFault, type Automation } from './automations-adapter.ts';
 import { acceptWatchBatch, inboxUpgradeReason, watchService } from './watch-service.ts';
@@ -40,8 +41,9 @@ import { quotaService } from './quota-service.ts';
 import { todayService } from './today-service.ts';
 import { sessionFreshness } from './session-freshness.ts';
 
-async function result<T>(action: () => Promise<T> | T): Promise<Result<T>> {
-  try { return { ok: true, data: await action() }; } catch (error) { return failure(error); }
+async function readLocale(bb: BbPluginApi) {
+  const stored = localeState.safeParse(await bb.storage.kv.get(localeStorageKey));
+  return stored.success ? stored.data : defaultLocaleState;
 }
 
 interface ProfileRow extends StoredProfile {
@@ -64,19 +66,33 @@ function parseAvatar(json: string | null): AssistantAvatar | null {
   }
 }
 
-export default function plugin(bb: BbPluginApi) {
-  registerAssistants(bb, watchService());
+export default async function plugin(bb: BbPluginApi) {
+  const { resolved } = await readLocale(bb).catch(() => defaultLocaleState);
+  registerAssistants(bb, watchService(), { initialLocale: resolved });
 }
 
 export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof watchService>,
   options: ObserverOptions & {
-    routineGithub?: Parameters<typeof watchService>[1]; approvalGithub?: Parameters<typeof executePullAction>[3];
+    initialLocale?: Locale; routineGithub?: Parameters<typeof watchService>[1]; approvalGithub?: Parameters<typeof executePullAction>[3];
   } = {}) {
+  let locale: Locale = options.initialLocale ?? defaultLocaleState.resolved;
+  const getLocale = () => locale;
+  const text = serverTranslator(getLocale);
+  async function result<T>(action: () => Promise<T> | T): Promise<Result<T>> {
+    try { return { ok: true, data: await action() }; } catch (error) { return failure(error, locale); }
+  }
+  async function localizeFault<T>(action: () => Promise<T>): Promise<T> {
+    try { return await action(); }
+    catch (error) {
+      if (error instanceof WatchFault) throw new WatchFault(error.code, text(error.message), error.currentRevision);
+      throw error;
+    }
+  }
   const settings = bb.settings.define({
     threadId: {
       type: 'string',
-      label: 'ID существующего треда',
-      description: 'Импортирует существующий тред в раздел «Pals».',
+      label: text('ID существующего треда'),
+      description: text('Импортирует существующий тред в раздел «Pals».'),
       default: '',
     },
   });
@@ -120,8 +136,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   settings.onChange(refresh);
 
   const transaction = immediateTransaction(db);
-  bb.experimental_hooks.on('message.dispatch', dispatchHook(bb, db, transaction, options.now));
-  const autonomy = autonomyService(bb, db, transaction, invalidateConfiguration, options.now, () => gate.policyChanged());
+  bb.experimental_hooks.on('message.dispatch', dispatchHook(bb, db, transaction, options.now, getLocale));
+  const autonomy = autonomyService(bb, db, transaction, invalidateConfiguration, options.now, () => gate.policyChanged(), getLocale);
   function pruneDecisionLog() {
     try {
       if (pruneDecisions(db, (options.now ?? Date.now)())) invalidate(['decisions']);
@@ -265,7 +281,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         }
         const [{ thread, nonce }] = claims;
         if (id === thread.id)
-          importProfile.run(id, thread.title || thread.titleFallback || 'Помощник', JSON.stringify(emptyPreferences), thread.createdAt);
+          importProfile.run(id, thread.title || thread.titleFallback || text('Помощник'), JSON.stringify(emptyPreferences), thread.createdAt);
         if (bindRoot.run(thread.id, id, nonce).changes) {
           threads.set(id, thread);
           newlyBound.push(id);
@@ -296,7 +312,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
   async function linkedThreads() { return (await scan()).threads; }
 
-  const adapter = automationsAdapter(bb.sdk);
+  const adapter = automationsAdapter(bb.sdk, getLocale);
   bb.onDispose(() => service.dispose());
   const updateBinding = db.prepare(`UPDATE assistant_profiles SET watch_project_id=?, watch_automation_id=?,
     watch_revision=watch_revision+1 WHERE id=? AND watch_revision=?`);
@@ -386,7 +402,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
   async function installation(id: string, revision: number, readThread: ReadRoot = requireThread) {
     const { k, a, thread } = await actionContext(id, revision, readThread);
-    const { version, reason } = service.inspectInstallation(a, thread.id, (await adapter.host(a)).id);
+    const { version, reason } = service.inspectInstallation(a, thread.id, (await adapter.host(a)).id, locale);
     checkRevision(profile(id), revision);
     if (!version) throw new WatchFault('UNSUPPORTED', reason ?? undefined);
     return { k, version };
@@ -398,19 +414,19 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     const base = { id, target, revision: row.watch_revision };
     if (!target) {
       if (row.watch_project_id !== null || row.watch_automation_id !== null)
-        return { ...base, state: 'invalid', message: 'Неполная локальная связь. Сбросьте привязку.' };
+        return { ...base, state: 'invalid', message: text('Неполная локальная связь. Сбросьте привязку.') };
       return { ...base, state: 'unbound', hasThread: !!thread };
     }
     try {
       const a = await adapter.get(target);
-      if ('problem' in a) return { ...base, state: 'invalid', message: 'Повреждена запись автоматизации.' };
+      if ('problem' in a) return { ...base, state: 'invalid', message: text('Повреждена запись автоматизации.') };
       const host = await adapter.host(a);
-      const { version, reason } = service.inspectInstallation(a, thread?.id, host.id);
+      const { version, reason } = service.inspectInstallation(a, thread?.id, host.id, locale);
       const history = await adapter.history(target, !!service.pilotVersion(a));
       checkRevision(profile(id), row.watch_revision);
       const control = controlMatches(row, a, thread?.id);
       if (control) remember(row, a);
-      const capabilityReason = control ? reason : 'Проверьте получателя и привяжите автоматизацию заново.';
+      const capabilityReason = control ? reason : text('Проверьте получателя и привяжите автоматизацию заново.');
       return {
         ...base,
         state: 'ready',
@@ -429,10 +445,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           inboxDelivery: control && !!version?.inboxDelivery,
         },
         capabilityReason,
-        inboxDeliveryReason: control && version ? (version.inboxDelivery ? null : inboxUpgradeReason) : capabilityReason,
+        inboxDeliveryReason: control && version ? (version.inboxDelivery ? null : text(inboxUpgradeReason)) : capabilityReason,
       };
     } catch (error) {
-      const f = failure(error);
+      const f = failure(error, locale);
       const state =
         f.code === 'NOT_FOUND' ? 'missing' : f.code === 'INCOMPATIBLE' ? 'incompatible' : 'unavailable';
       if (!['NOT_FOUND', 'INCOMPATIBLE', 'UNAVAILABLE'].includes(f.code)) throw error;
@@ -459,9 +475,9 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     }
   }
 
-  const push = pushService(bb, db, options.now);
+  const push = pushService(bb, db, options.now, getLocale);
   bb.onDispose(push.dispose);
-  const approvals = approvalService(bb, db, transaction, { now: options.now, push: push.approval, runGh: options.approvalGithub });
+  const approvals = approvalService(bb, db, transaction, { now: options.now, push: push.approval, runGh: options.approvalGithub }, getLocale);
   void approvals.reconcileApprovals(true).catch(() => bb.log.warn('Не удалось восстановить одобрения.'));
   bb.background.schedule('approval-tick', '* * * * *', () => approvals.reconcileApprovals());
   push.recoverInterruptedSending((options.now ?? Date.now)(), true);
@@ -471,7 +487,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     pilotVersion: service.pilotVersion,
     onWatcherCommit: () => { void push.drainWatchQueue(); },
     onOperationFinished: id => pause.retryAfterOperation(id),
-  });
+  }, getLocale);
   bb.onDispose(routines.dispose);
   function resumeAfterBinding(id: string) {
     // start releases its profile lock in finally. A later configure or scan
@@ -481,7 +497,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
   const prRefresh = prEnrichment(bb, db);
   const guard = worktreeGuard(bb, db, transaction, push.tripwire, options.now, invalidateConfiguration);
-  const observer = workObserver(bb, db, transaction, prRefresh, push, options, { check: guard, slotReleased: () => gate.wake() });
+  const observer = workObserver(bb, db, transaction, prRefresh, push, options, { check: guard, slotReleased: () => gate.wake() }, getLocale);
   const startupScan = scan();
   void startupScan.then(observer.reconcile).catch(error => bb.log.warn(`Сверка при старте отложена: ${String(error)}`));
   void startupScan.then(async ({ threads }) => {
@@ -494,15 +510,15 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }).catch(() => bb.log.warn('Не удалось восстановить ожидающие ритуалы.'));
   bb.cli.register(defineCli({
     name: 'pals',
-    summary: 'Pals — помощники BB',
+    summary: text('Pals — помощники BB'),
     commands: {
       'watch run': cliCommand({
-        summary: 'Выполнить зарегистрированный запуск наблюдателя.',
-        positionals: [{ name: 'routineId', required: true, description: 'ID рутины.' }],
+        summary: text('Выполнить зарегистрированный запуск наблюдателя.'),
+        positionals: [{ name: 'routineId', required: true, description: text('ID рутины.') }],
         options: {
-          project: { type: 'string', required: true, description: 'ID проекта.' },
-          automation: { type: 'string', required: true, description: 'ID автоматизации.' },
-          run: { type: 'string', required: true, description: 'ID запуска.' },
+          project: { type: 'string', required: true, description: text('ID проекта.') },
+          automation: { type: 'string', required: true, description: text('ID автоматизации.') },
+          run: { type: 'string', required: true, description: text('ID запуска.') },
         },
         async run({ positionals, options }, { signal }) {
           try {
@@ -511,14 +527,14 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
             }, options.run, signal);
             return { exitCode: 0, stdout: tick.count ? `bb watch: ${tick.count} actionable changes\n` : '' };
           } catch (error) {
-            const { code, message } = failure(error);
+            const { code, message } = failure(error, locale);
             throw new PluginCliError(message, { code });
           }
         },
       }),
       'watch-ingest': cliCommand({
-        summary: 'Прочитать сохранённую партию bb Watch и подтвердить запись во Входящие.',
-        options: { json: { type: 'boolean', description: 'Вывести ошибки в JSON.' } },
+        summary: text('Прочитать сохранённую партию bb Watch и подтвердить запись во Входящие.'),
+        options: { json: { type: 'boolean', description: text('Вывести ошибки в JSON.') } },
         async run(_input, { signal }) {
           try {
             const target = service.pilotTarget;
@@ -527,7 +543,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
             if (!owner) throw new WatchFault('UNBOUND');
             const [thread, system] = await Promise.all([requireThread(owner.id), bb.sdk.system.config()]);
             const a = await validAutomation(target);
-            const { version, reason } = service.inspectInstallation(a, thread.id, system.primaryHostId ?? null);
+            const { version, reason } = service.inspectInstallation(a, thread.id, system.primaryHostId ?? null, locale);
             if (!version?.inboxDelivery) throw new WatchFault('UNSUPPORTED', version ? inboxUpgradeReason : reason ?? undefined);
             const batch = service.readInboxBatch();
             if (batch.projectId !== target.projectId || batch.automationId !== target.automationId
@@ -538,13 +554,13 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
               const current = watchOwner(target);
               if (current?.id !== owner.id || current.watch_revision !== owner.watch_revision
                 || current.root_thread_id !== batch.recipientThreadId) throw new WatchFault('CONFLICT');
-              return acceptWatchBatch(db, owner.id, batch, item => writes.push({ itemId: item.id, revision: item.revision }));
+              return acceptWatchBatch(db, owner.id, batch, item => writes.push({ itemId: item.id, revision: item.revision }), locale);
             });
             invalidate(inboxTags);
             void push.evaluate(writes);
             return { exitCode: 0, stdout: JSON.stringify(ack) + '\n' };
           } catch (error) {
-            const { code, message } = failure(error);
+            const { code, message } = failure(error, locale);
             throw new PluginCliError(message, { code });
           }
         },
@@ -562,7 +578,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
   const attention = attentionService(bb, db, inbox, invalidate, confirmedRoots, options.now);
   const memory = memoryService(db, transaction, profile, invalidateConfiguration);
-  bb.ui.registerMentionProvider(mentionProvider(db, memory.context));
+  bb.ui.registerMentionProvider(mentionProvider(db, memory.context, getLocale));
   async function activeAssistant(id: string) {
     const { threads, conflicts } = await scan();
     const row = profile(id);
@@ -577,23 +593,23 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
   const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observeAutonomousLink);
   const roles = workRoles(db, bb.pluginId, message => bb.log.warn(message));
-  const models = modelAdvisor(bb.sdk);
-  const gate = autonomyGate(bb, db, transaction, models, work, roles, observeAutonomousLink, options.now);
+  const models = modelAdvisor(bb.sdk, getLocale);
+  const gate = autonomyGate(bb, db, transaction, models, work, roles, observeAutonomousLink, options.now, getLocale);
   const confirmedRoot = (id: string) => targetRoot(profile(id));
   const sessions = sessionFreshness(bb, db, transaction, invalidate, {
     readMemory: memory.context, confirmedRoot, withProfileOperation, now: options.now,
-  });
+  }, getLocale);
   const pause = pauseService(bb, db, transaction, adapter, invalidate, {
     abortSettledForms: approvals.abortSettledForms, recheck: gate.policyChanged,
     checkRoot: confirmedRoot, withProfileOperation: (id, action) => withProfileOperation(id, action, false), now: options.now,
   });
   const quotas = quotaService(bb, db, transaction, invalidate, options.now);
   const today = todayService(db, { approvals, pause, quotas, adapter, invalidate, now: options.now,
-    isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived });
+    isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived }, getLocale);
   const saveBlueprintProfile = (id: string, { name, instructions, preferences, avatar }: Parameters<
     Parameters<typeof architectService>[4]['saveProfile']>[1]) =>
     writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar));
-  const templates = templateService(db, transaction, invalidate, { models, memory, push, saveProfile: saveBlueprintProfile });
+  const templates = templateService(db, transaction, invalidate, { models, memory, push, saveProfile: saveBlueprintProfile }, getLocale);
 
   async function targetRoot(row: StoredProfile, requireOwnerClaim = false) {
     if (row.root_start_nonce) throw new WatchFault('CONFLICT', 'Запуск корневого чата ещё не завершён.');
@@ -666,7 +682,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     hasRoleConflict: id => !!rootOwner.get(id) || knownWork(id),
     saveProfile: saveBlueprintProfile, activeAssistant, profile, push, memory, routines, models,
     checkTemplate: templates.current, targetRoot, withProfileOperation,
-  });
+  }, getLocale);
   const handoff = handoffService(bb, db, knownWork, {
     async withProfileOperation(id, action) {
       const previous = (readProfile.get(id) as ProfileRow | undefined)?.root_thread_id;
@@ -693,10 +709,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       return { kind: 'first', preferences: preferences.parse(JSON.parse(row.preferences_json)) };
     },
     start: (id, request) => launchRoot(id, request, true),
-  });
-  registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate);
-  registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, prRefresh, push.evaluate, guard);
-  registerAutonomyTools(bb, db, gate, approvals, roles, roleOf, options.now);
+  }, getLocale);
+  registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate, getLocale);
+  registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, prRefresh, push.evaluate, guard, getLocale);
+  registerAutonomyTools(bb, db, gate, approvals, roles, roleOf, options.now, getLocale);
   registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, async (id, binding, targeted) => {
     const row = profile(id);
     if (row.watch_project_id !== binding.projectId || row.watch_automation_id !== binding.automationId) return;
@@ -708,7 +724,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       } : requireThread;
       return service.configGet((await installation(id, row.watch_revision, readRoot)).version).config;
     } catch { return undefined; }
-  });
+  }, getLocale);
 
   bb.agents.configure(({ thread, project, pluginMetadata, origin }) => {
     try {
@@ -752,12 +768,11 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   });
 
   bb.rpc.register(assistantsRpc, {
-    async localeGet() {
-      const stored = localeState.safeParse(await bb.storage.kv.get(localeStorageKey));
-      return stored.success ? stored.data : defaultLocaleState;
-    },
+    localeGet: () => readLocale(bb),
     async localeSet(input) {
       await bb.storage.kv.set(localeStorageKey, input);
+      locale = input.resolved;
+      invalidate(['templates', 'today', 'decisions', 'assistants']);
       return input;
     },
     templateList: input => result(() => templates.list(input)),
@@ -809,7 +824,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     routineDetach: input => result(() => routines.detach(input)),
     routineDelete: input => result(() => routines.delete(input)),
     routineRetry: input => result(() => routines.retry(input)),
-    workResultGet: input => result(() => workResultGet(db, input, prRefresh)),
+    workResultGet: input => result(() => workResultGet(db, input, prRefresh, locale)),
     workMemoryAccept: input => result(() => memory.accept(input)),
     pushSettingsGet: input => result(() => push.pushSettingsGet(input)),
     pushSettingsSave: input => result(() => push.pushSettingsSave(input)),
@@ -846,8 +861,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
       return sessions.apply(input);
     }),
-    decisionList: input => result(() => listDecisions(db, input)),
-    decisionGet: ({ decisionId }) => result(() => getDecision(db, decisionId)),
+    decisionList: input => result(() => listDecisions(db, input, locale)),
+    decisionGet: ({ decisionId }) => result(() => getDecision(db, decisionId, locale)),
     approvalList: input => result(() => approvals.approvalList(input)),
     approvalGet: input => result(() => approvals.approvalGet(input)),
     approvalDecide: (input, { experimental_caller }) => result(() => {
@@ -897,14 +912,15 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         withModelPlacement ? bb.sdk.system.config().catch(() => null) : null,
       ]);
       return {
-        projects: projects.map(project => ({ id: project.id, name: project.kind === 'personal' ? 'Без проекта' : project.name })),
+        projects: projects.map(project => ({ id: project.id, name: project.kind === 'personal' ? text('Без проекта') : project.name })),
         hosts: hosts.map(host => ({ id: host.id, name: host.name })),
         personalProjectId: projects.find(project => project.kind === 'personal')?.id ?? null,
-        ...(withModelPlacement ? { placement: modelPlacements(hosts, projects, config?.primaryHostId) } : {}),
+        ...(withModelPlacement ? { placement: modelPlacements(hosts, projects, config?.primaryHostId, locale) } : {}),
       };
     },
-    async save({ id, name, instructions, preferences: selected, avatar, expectedInstructionsRevision, expectedProfileRevision }) {
-      if (operations.has(id)) throw new Error('Подождите, пока откроется чат помощника.');
+    save: input => localizeFault(async () => {
+      const { id, name, instructions, preferences: selected, avatar, expectedInstructionsRevision, expectedProfileRevision } = input;
+      if (operations.has(id)) throw new Error(text('Подождите, пока откроется чат помощника.'));
       const previous = transaction(() => {
         const row = readProfile.get(id) as ProfileRow | undefined;
         if (expectedProfileRevision !== undefined && expectedProfileRevision !== (row?.profile_revision ?? 0))
@@ -930,16 +946,16 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       invalidateConfiguration(previous && (previous.name !== name || previous.instructions !== instructions)
         ? ['assistants', 'memory', id] : previous ? ['assistants'] : ['assistants', 'attention']);
       return { id };
-    },
-    async discardDraft({ id }) {
-      if (operations.has(id)) throw new Error('Помощник уже открывает чат.');
+    }),
+    discardDraft: ({ id }) => localizeFault(async () => {
+      if (operations.has(id)) throw new Error(text('Помощник уже открывает чат.'));
       operations.add(id);
       try {
         const { conflicts } = await scan();
         const discarded = transaction(() => {
           const row = readProfile.get(id) as ProfileRow | undefined;
           if (conflicts.has(id)) throw new WatchFault('CONFLICT');
-          if (id.startsWith('thr_') || row?.root_thread_id || row?.root_start_nonce) throw new Error('У помощника есть чат.');
+          if (id.startsWith('thr_') || row?.root_thread_id || row?.root_start_nonce) throw new Error(text('У помощника есть чат.'));
           if (db.prepare("SELECT 1 FROM assistant_work_launches WHERE assistant_id=? AND state='submitting' LIMIT 1").get(id))
             throw new WatchFault('LAUNCH_UNCERTAIN');
           routines.removeForProfileDeletion(id);
@@ -950,12 +966,12 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       } finally {
         operations.delete(id);
       }
-    },
-    async start({ id, request }) {
-      if (operations.has(id)) throw new Error('Помощник уже открывает чат.');
+    }),
+    start: ({ id, request }) => localizeFault(async () => {
+      if (operations.has(id)) throw new Error(text('Помощник уже открывает чат.'));
       try {
         return await withProfileOperation(id, async () => {
-          if (!readProfile.get(id)) throw new Error('Профиль помощника не найден.');
+          if (!readProfile.get(id)) throw new Error(text('Профиль помощника не найден.'));
           const { threads, conflicts } = await scan();
           if (conflicts.has(id)) throw new WatchFault('CONFLICT');
           const attached = threads.get(id);
@@ -966,7 +982,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         if ((readProfile.get(id) as ProfileRow | undefined)?.root_thread_id)
           resumeAfterBinding(id);
       }
-    },
+    }),
     watchGet: ({ id }) => result(() => watchView(id)),
     watchCandidates: ({ id, projectId }) =>
       result(async () => {
@@ -1075,7 +1091,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     watchDryRun: ({ id, expectedRevision, requestId }) =>
       mutate(id, async () => {
         const { k, version } = await installation(id, expectedRevision);
-        return service.start(id, expectedRevision, pairKey(k), requestId, version);
+        return service.start(id, expectedRevision, pairKey(k), requestId, version, locale);
       }),
     watchDryRunResult: ({ id, expectedRevision, jobId }) =>
       result(() => {

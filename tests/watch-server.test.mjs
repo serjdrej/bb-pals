@@ -140,7 +140,7 @@ async function setup(t, options = {}) {
     metadata: options.metadata,
     importedId: id,
     sdk,
-    service,
+    service, locale: options.locale,
   });
   await h.call('list');
   const bind = () => h.call('watchSetBinding', { id, expectedRevision: 0, target });
@@ -167,7 +167,7 @@ test('the default installation allows automation control and disables pilot-only
 });
 
 test('pilot discovery, binding CAS, three quiet runs at zero count and legacy targets', async t => {
-  const h = await setup(t, { bind: false });
+  const h = await setup(t, { bind: false, locale: 'ru' });
   assert.deepEqual((await h.call('watchGet', { id })).data, {
     id,
     target: null,
@@ -256,7 +256,7 @@ for (const [label, error, code] of [
   ['connection', TypeError('private'), 'UNAVAILABLE'],
 ])
   test('external failure is sanitized and keeps binding: ' + label, async t => {
-    const h = await setup(t);
+    const h = await setup(t, { locale: 'ru' });
     h.handlers.automations_get = () => {
       throw error;
     };
@@ -619,7 +619,7 @@ const stage = (events, batchId = randomUUID()) => ({
 
 const ingestArgs = ['watch-ingest', '--json'];
 async function ingress(t, fixture = files(t)) {
-  const h = await setup(t, { directory: fixture.directory });
+  const h = await setup(t, { directory: fixture.directory, locale: 'ru' });
   h.a.execution.script = script;
   const staging = fixture.staging ?? fixture.stagingPath;
   return {

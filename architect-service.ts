@@ -1,3 +1,4 @@
+import { defaultServerLocale, serverTranslator } from './server-i18n.ts';
 import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { hashDto, insertRoutineSeed, readRoutine, type Database, type Invalidate, type StoredProfile, type Transaction } from './assistant-storage.ts';
@@ -42,7 +43,8 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
   checkTemplate(input: Pick<RpcInput<'templatePreview'>, 'templateId' | 'expectedRevision'>): void;
   targetRoot(profile: StoredProfile): Promise<Thread | null>;
   withProfileOperation<T>(assistantId: string, action: () => Promise<T>): Promise<T>;
-}) {
+}, getLocale = defaultServerLocale) {
+  const text = serverTranslator(getLocale);
   const byId = db.prepare('SELECT * FROM assistant_interviews WHERE interview_id=?');
   const byThread = db.prepare('SELECT * FROM assistant_interviews WHERE thread_id=?');
   const byRequest = db.prepare('SELECT * FROM assistant_interviews WHERE request_id=?');
@@ -188,7 +190,7 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
     const [hosts, projects, config] = await Promise.all([
       bb.sdk.hosts.list(), bb.sdk.projects.list({ includePersonal: true }), bb.sdk.system.config().catch(() => null),
     ]).catch(() => { throw new WatchFault('UNAVAILABLE', 'Не удалось проверить машины и проекты.'); });
-    return modelPlacements(hosts, projects, config?.primaryHostId);
+    return modelPlacements(hosts, projects, config?.primaryHostId, getLocale());
   }
 
   async function hostRoute(projectId: string, hostId?: string | null): Promise<ModelRoute> {
@@ -286,7 +288,7 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
     const metadata = { kind: 'assistant-architect', interviewId: row.interview_id, nonce: row.nonce };
     let spawned: Thread;
     try {
-      spawned = await bb.sdk.threads.spawn({ ...request, title: 'Интервью о помощнике', visibility: 'hidden', pluginMetadata: metadata });
+      spawned = await bb.sdk.threads.spawn({ ...request, title: text('Интервью о помощнике'), visibility: 'hidden', pluginMetadata: metadata });
     } catch (error) {
       launching.delete(row.interview_id);
       if (spawnInputRejected(error)) {
@@ -645,7 +647,7 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
         return { routineId, name, kind, status: row?.state ?? 'deleted',
           ...(row?.health ? { message: new WatchFault(row.health).message } : {}) };
       } catch (error) {
-        return { routineId, name, kind, status: readRoutine(db, routineId)?.state ?? 'deleted', message: failure(error).message };
+        return { routineId, name, kind, status: readRoutine(db, routineId)?.state ?? 'deleted', message: failure(error, getLocale()).message };
       }
     }
     const routines = applied.outcome === 'new_assistant' ? applied.routines : [applied.routine];

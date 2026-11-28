@@ -14,7 +14,7 @@ const context = (h, thread) => ({ thread, pluginMetadata: h.metadata.get(thread.
 const event = { key: 'source-card', title: 'Сбой CI', evidence: 'Failure log' };
 
 test('L2 admits a visible git-worktree start and releases the task only after a one-time Git claim', async t => {
-  const h = await autonomyFixture(t);
+  const h = await autonomyFixture(t, { locale: 'ru' });
   const card = await h.invokeTool(rootToolNames[0], event);
   assert.deepEqual(h.configure(context(h, h.root)).tools, [...rootToolNames, tools.status, tools.launch]);
   const result = await h.invokeTool(tools.launch, { ...h.task, sourceItemId: card.itemId });
@@ -205,7 +205,7 @@ test('idle releases a slot and retries a deferred row exactly once across concur
 });
 
 test('expiry creates an ordinary inbox card alongside the expired decision', async t => {
-  const h = await autonomyFixture(t, { maxParallel: 1 });
+  const h = await autonomyFixture(t, { maxParallel: 1, locale: 'ru' });
   await h.invokeTool(tools.launch, h.task);
   const deferred = await h.invokeTool(tools.launch, { ...h.task, key: 'next' });
   assert.equal(deferred.status, 'deferred');
@@ -285,7 +285,7 @@ test('manual workStart reuses the card link when an autonomous reservation wins'
 
 for (const stale of [false, true]) {
   test(stale ? 'reservation expires during a sustained BB outage' : 'confirmed binding mismatch releases reservation immediately', async t => {
-    const h = await autonomyFixture(t, { maxParallel: 1 });
+    const h = await autonomyFixture(t, { maxParallel: 1, locale: 'ru' });
     t.mock.method(h.threads, 'spawn', input => h.autoSpawn(input, { afterDispatch() { throw Error('lost ACK'); } }));
     const result = await h.invokeTool(tools.launch, h.task);
     assert.equal(result.status, 'uncertain');

@@ -1,16 +1,17 @@
+import { t, type Locale } from './i18n.ts';
 import type { AssistantBlueprint } from './rpc.ts';
 
 type Seed = AssistantBlueprint['memory'][number];
 
 // The caller supplies the same SQLite order for both the editor and configure.
-export function buildInstructions(profile: Pick<AssistantBlueprint['profile'], 'name' | 'instructions'>, blocks: (Seed & { id: string })[]) {
-  const base = ['Твоё имя — ' + JSON.stringify(profile.name.slice(0, 80)) + '.', profile.instructions.slice(0, 3500)].filter(Boolean).join('\n\n');
+export function buildInstructions(profile: Pick<AssistantBlueprint['profile'], 'name' | 'instructions'>, blocks: (Seed & { id: string })[], locale: Locale = 'ru') {
+  const base = [t(locale, 'memoryPalIdentity', { name: JSON.stringify(profile.name.slice(0, 80)) }), profile.instructions.slice(0, 3500)].filter(Boolean).join('\n\n');
   const includedIds: string[] = [];
   let memory = '', omittedActiveCount = 0;
   for (const block of blocks) {
     if (!block.active) continue;
     const { key, title, body } = block;
-    const entry = (memory ? '\n' : '\n\nДанные памяти для справки:\n') + JSON.stringify({ key, title, body });
+    const entry = (memory ? '\n' : '\n\n' + t(locale, 'memoryForReference') + '\n') + JSON.stringify({ key, title, body });
     if (memory.length + entry.length > 3000 || base.length + memory.length + entry.length > 8192) {
       omittedActiveCount++;
       continue;

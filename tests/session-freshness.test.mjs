@@ -82,7 +82,7 @@ test('the first configured turn of a new root confirms freshness', async t => {
 });
 
 test('release is rejected and a normal configure leaves an existing root stale', async t => {
-  const h = await fixture(t);
+  const h = await fixture(t, { locale: 'ru' });
   assert.ok((await h.apply((await h.status()).desiredDigest)).ok);
   h.configureRoot();
   await h.active();

@@ -51,7 +51,7 @@ test('mention search isolates SQLite failures', () => {
 });
 
 test('mention context uses current SOP, bounded active memory, open titles and effective autonomy', t => {
-  const { db, mention } = harness(t);
+  const { db, mention } = harness(t, { locale: 'ru' });
   addProfile(db, 'pal', 'Дозор', { summary: 'Проверяет релизы', instructions: 'Действующий регламент' });
   addProfile(db, 'archive', 'Архив', { archived: 1 });
   db.prepare(`UPDATE assistant_profiles SET autonomy_level='L3', autonomy_tripped_at=5,

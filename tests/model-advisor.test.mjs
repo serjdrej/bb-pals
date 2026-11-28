@@ -67,7 +67,7 @@ test('route-specific RPC skips a missing executable despite available:true, resp
     ]);
     return options([]);
   } });
-  const { call } = harness(t, { sdk });
+  const { call } = harness(t, { sdk, locale: 'ru' });
   const result = async route => {
     const reply = await call('modelCatalog', { route, tier: 'architect' });
     assert.ok(reply.ok, JSON.stringify(reply));

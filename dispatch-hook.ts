@@ -1,3 +1,4 @@
+import { defaultServerLocale, serverText } from './server-i18n.ts';
 import type { BbPluginApi, MessageDispatchHookContext, MessageDispatchHookDecision } from '@get-bb/plugin-sdk';
 import type { Database, Transaction } from './assistant-storage.ts';
 import { autonomyRanks, effectiveLevel, type AutonomyLevel } from './autonomy-policy.ts';
@@ -8,7 +9,6 @@ export const ticketTtlMs = 120_000;
 export const deferredTtlMs = 24 * 60 * 60 * 1000;
 const pausedMessage = 'Автономность помощников приостановлена.';
 const proceed = { action: 'proceed' } as const;
-const reject = (message: string) => ({ action: 'reject', message } as const);
 export const parallelMessage = 'Автономный запуск отложен: все слоты заняты';
 export const worktreeProvider = 'git-worktree';
 
@@ -28,7 +28,8 @@ export function activeAutonomySlots(db: Database, excludeDecision: string | null
     .get(excludeDecision, excludeDecision) as { n: number }).n;
 }
 
-export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, transaction: Transaction, now = Date.now) {
+export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, transaction: Transaction, now = Date.now, getLocale = defaultServerLocale) {
+  const reject = (message: string) => ({ action: 'reject', message: serverText(getLocale(), message) } as const);
   const binding = db.prepare(`SELECT p.id, p.autonomy_level AS level, p.autonomy_tripped_at AS trippedAt
     FROM assistant_profiles p WHERE p.root_thread_id=?
     UNION ALL

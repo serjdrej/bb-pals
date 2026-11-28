@@ -1,3 +1,4 @@
+import { defaultServerLocale, serverTranslator } from './server-i18n.ts';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import type { Database, Transaction } from './assistant-storage.ts';
@@ -23,7 +24,8 @@ function clean(value: string, max: number) {
 
 export function workObserver(bb: BbPluginApi, db: Database, transaction: Transaction, refresh: (id: string) => Promise<void>,
   push: Pick<ReturnType<typeof pushService>, 'evaluate' | 'recoverInterruptedSending'>, options: ObserverOptions = {},
-  autonomy?: { check: (requestId: string, environmentId: string | null) => Promise<void>; slotReleased: () => void }) {
+  autonomy?: { check: (requestId: string, environmentId: string | null) => Promise<void>; slotReleased: () => void }, getLocale = defaultServerLocale) {
+  const text = serverTranslator(getLocale);
   const timing = { ...observerTiming, ...options }, now = options.now ?? Date.now;
   const unsettled = db.prepare("SELECT thread_id FROM assistant_work_launches WHERE state='linked' AND observe_state<>'gone' AND settled_at IS NULL");
   const archivedWork = new Set<string>();
@@ -98,7 +100,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
             card ? (card.outcome === 'failed' ? card.evidence : null) : row.failure_text, row.request_id, row.observe_revision, row.idle_due_at);
         if (!result.changes) return;
         if (!card) return { item: null };
-        const item = writeWorkResult(db, row, card.outcome, card.evidence, typeof s === 'object' ? s.title : null, at);
+        const item = writeWorkResult(db, row, card.outcome, card.evidence, typeof s === 'object' ? s.title : null, at, false, getLocale());
         db.prepare('UPDATE assistant_work_launches SET result_item_id=? WHERE request_id=?').run(item.id, row.request_id);
         return { item };
       });
@@ -150,7 +152,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
       const current = await snapshot(id);
       if (current === 'gone') transition('gone', null);
       else if (current !== 'unavailable' && current.status === 'error')
-        transition('failed', null, undefined, { outcome: 'failed', evidence: clean(failure?.message ?? '', 500) || 'Сбой рабочего треда' },
+        transition('failed', null, undefined, { outcome: 'failed', evidence: clean(failure?.message ?? '', 500) || text('Сбой рабочего треда') },
           failure?.requestId ? 'turn.failed' : 'thread.failed');
       else if (typeof current === 'object') void enqueue(id, () => processSignal(id, 'reconcile'));
       return;
@@ -163,7 +165,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
       const payload = pending.payload as Record<string, unknown>;
       const prompt = [payload.title, payload.prompt].find(value => typeof value === 'string');
       transition('waiting', null, undefined, { outcome: 'needs_input',
-        evidence: 'Рабочий тред ждёт ответа' + (typeof prompt === 'string' ? ': ' + clean(prompt, 200) : '.') });
+        evidence: text('Рабочий тред ждёт ответа') + (typeof prompt === 'string' ? ': ' + clean(prompt, 200) : '.') });
       return;
     }
     if (s.status !== 'idle') { transition('working', null); return; }
@@ -189,7 +191,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
     }
     if (row.report_count) { transition('reported', null); return; }
     const { output } = await bb.sdk.threads.output({ threadId: id });
-    transition('settled_idle', null, undefined, { outcome: 'settled', evidence: output?.trim().slice(0, 1200) || 'Ход завершён без отчёта' });
+    transition('settled_idle', null, undefined, { outcome: 'settled', evidence: output?.trim().slice(0, 1200) || text('Ход завершён без отчёта') });
   }
   function calm(s: Snapshot) {
     return s.queuedWork === 'none' && s.activity.activeBackgroundAgentCount === 0 &&

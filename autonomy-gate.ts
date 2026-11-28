@@ -1,3 +1,4 @@
+import { defaultServerLocale, serverTranslator } from './server-i18n.ts';
 import { randomUUID } from 'node:crypto';
 import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import type { Database, Transaction } from './assistant-storage.ts';
@@ -43,7 +44,8 @@ const reasons = {
 };
 
 export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transaction, models: ReturnType<typeof modelAdvisor>,
-  work: ReturnType<typeof workLaunchService>, roles: ReturnType<typeof workRoles>, onLinked: (threadId: string) => void, now = Date.now) {
+  work: ReturnType<typeof workLaunchService>, roles: ReturnType<typeof workRoles>, onLinked: (threadId: string) => void, now = Date.now, getLocale = defaultServerLocale) {
+  const text = serverTranslator(getLocale);
   const decision = db.prepare('SELECT * FROM assistant_decisions WHERE id=?');
   const currentDecision = (id: string) => decision.get(id) as Decision | undefined;
   const notify = (id: string, tags: string[] = []) => bb.rpc.experimental_invalidate(['decisions', autonomyTag(id), ...tags]);
@@ -147,9 +149,9 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
       if (ctx) throw new WatchFault('UNAVAILABLE');
       return;
     }
-    if ('status' in reserved) {
+    if (reserved.status) {
       notify(assistantId);
-      return reserved.status;
+      return { ...reserved.status, reason: text(reserved.status.reason) };
     }
     const { id, ticket, claimTicket, requestId, level, projectId, hostId, model, sourceItemId } = reserved;
     const releaseFailedReservation = (reason: string) => transaction(() => {
@@ -165,7 +167,7 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
       spawned = await bb.sdk.threads.spawn({ ...model, projectId, title: task.title, visibility: 'visible',
         permissionMode: 'accept-edits', environment: { type: 'provider', environmentProviderId: worktreeProvider,
           machine: { type: 'existing', hostId }, inputs: { branch: { kind: 'default' } } },
-        prompt: 'Вызови ' + autonomyToolNames.claim + '({ "ticket": "' + claimTicket + '" }).',
+        prompt: text('Вызови {claim}({ "ticket": "{ticket}" }).', { claim: autonomyToolNames.claim, ticket: claimTicket }),
         pluginMetadata: { kind: 'launched-thread', sourceAssistantId: assistantId, requestId, autonomy: level, decisionId: id,
           ...(sourceItemId ? { inboxItemId: sourceItemId } : {}) }, pluginSubmission: { pluginId: bb.pluginId, data: { ticket } } });
       const admitted = currentDecision(id);
@@ -186,7 +188,7 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
           const reason = 'BB отклонил автономный запуск.';
           releaseFailedReservation(reason);
           wake();
-          return { status: 'rejected', decisionId: id, reason } satisfies LaunchStatus;
+          return { status: 'rejected', decisionId: id, reason: text(reason) } satisfies LaunchStatus;
         }
       }
     } finally {
@@ -194,8 +196,8 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
       notify(assistantId, inboxTags);
     }
     if (currentDecision(id)?.outcome === 'deferred')
-      return { status: 'deferred', decisionId: id, deferredUntil: null, reason: parallelMessage } satisfies LaunchStatus;
-    return { status: 'uncertain', decisionId: id, reason: 'BB не подтвердил запуск. Слот сохранён до сверки.' } satisfies LaunchStatus;
+      return { status: 'deferred', decisionId: id, deferredUntil: null, reason: text(parallelMessage) } satisfies LaunchStatus;
+    return { status: 'uncertain', decisionId: id, reason: text('BB не подтвердил запуск. Слот сохранён до сверки.') } satisfies LaunchStatus;
   }
 
   function claimable(ticket: string, ctx: PluginAgentToolContext, thread: Thread, metadata: Record<string, unknown> | null) {
@@ -291,7 +293,7 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
               .run(stopped ? 'stopped' : 'expired', reason, at, row.id);
             if (updated.changes && !stopped && db.prepare('SELECT 1 FROM assistant_profiles WHERE id=?').get(row.assistant_id))
               writeInboxItem(db, { assistantId: row.assistant_id, source: 'assistant', kind: 'event', key: 'autonomy-expired/' + row.id,
-                title: task.title, evidence: task.objective, recommendation: reason + ' ' + task.expectedResult.slice(0, 700) }, at, undefined, true);
+                title: task.title, evidence: task.objective, recommendation: text(reason) + ' ' + task.expectedResult.slice(0, 700) }, at, undefined, true);
           });
           notify(row.assistant_id, inboxTags);
         } else if (!readGlobalAutonomy(db).paused) {

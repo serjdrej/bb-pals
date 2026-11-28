@@ -1,3 +1,5 @@
+import type { Locale } from './i18n.ts';
+import { defaultServerLocale, serverTranslator, serverText } from './server-i18n.ts';
 import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
@@ -17,18 +19,18 @@ type Receipt = RpcData<'handoffSend'>;
 type SendRequest = RpcInput<'handoffSend'>;
 type Ticket = {
   assistantId: string; source: HandoffSource; sourceHash: string; destinationHash: string; kind: Destination['kind'];
-  expiresAt: number; bytes: number;
+  expiresAt: number; bytes: number; locale: Locale;
   attempt?: { hash: string; promise: Promise<Receipt>; running: boolean };
 };
 
 const ticketTtl = 10 * 60_000;
 const ticketLimit = 200;
 const ticketBudget = 1024 * 1024;
-const truncation = '… [усечено]';
 const byteLength = (text: string) => Buffer.byteLength(text, 'utf8');
 const storedBytes = (value: object) => JSON.stringify(value).length * 2;
 
-function limitedText(text: string, max: number, bytes: number) {
+function limitedText(text: string, max: number, bytes: number, locale: Locale) {
+  const truncation = serverText(locale, '… [усечено]');
   // Only the portion that fits the code-point limit is copied.
   let offset = 0;
   for (const point of text) {
@@ -44,10 +46,10 @@ function limitedText(text: string, max: number, bytes: number) {
   return { text: points.join('') + truncation, truncated: true };
 }
 
-function handoffInput(preview: Preview, comment: string): [Extract<NewThreadRequest['input'][number], { type: 'text' }>] {
+function handoffInput(preview: Preview, comment: string, locale: Locale): [Extract<NewThreadRequest['input'][number], { type: 'text' }>] {
   const token = `@thread:${preview.threadId}`;
   const pointer = preview.kind === 'message' ? ` (${token}#msg=${preview.seq})` : '';
-  const prefix = `Поручение пользователя\n${comment}\n\nИсточник\n`;
+  const prefix = `${serverText(locale, 'Поручение пользователя')}\n${comment}\n\n${serverText(locale, 'Источник')}\n`;
   return [{
     type: 'text', text: prefix + token + pointer + '\n\n' + preview.attachment,
     mentions: [{ start: prefix.length, end: prefix.length + token.length,
@@ -73,7 +75,7 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
   withProfileOperation<T>(id: string, action: () => Promise<T>): Promise<T>;
   destination(assistantId: string, sourceThreadId: string): Promise<Destination>;
   start(assistantId: string, request: NewThreadRequest): Promise<{ threadId: string }>;
-}) {
+}, getLocale = defaultServerLocale) {
   const root = db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=? OR id=?');
   const interview = db.prepare('SELECT 1 FROM assistant_interviews WHERE thread_id=?');
   const serviceSource = (id: string) => root.get(id, id) || interview.get(id);
@@ -127,7 +129,8 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
     }
   }
 
-  async function projectSource(source: HandoffSource) {
+  async function projectSource(source: HandoffSource, locale = getLocale()) {
+    const text = serverTranslator(() => locale);
     const { threadId } = source;
     const thread = await bb.sdk.threads.get({ threadId }).catch(error =>
       readError(error, 'Исходный тред удалён или недоступен.', 'Не удалось прочитать исходный тред.'));
@@ -144,10 +147,10 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
     });
     const rawTitle = thread.title || thread.titleFallback || thread.id;
     const rawProject = project?.name || thread.projectId;
-    const title = limitedText(sanitizeHandoffText(rawTitle).trim() || thread.id, handoffLimits.title, 800);
-    const projectName = limitedText(sanitizeHandoffText(rawProject).trim() || thread.projectId, handoffLimits.title, 800);
+    const title = limitedText(sanitizeHandoffText(rawTitle).trim() || thread.id, handoffLimits.title, 800, locale);
+    const projectName = limitedText(sanitizeHandoffText(rawProject).trim() || thread.projectId, handoffLimits.title, 800, locale);
     const card = { threadId, projectId: thread.projectId, projectName: projectName.text, title: title.text };
-    const subject = `Название: ${card.title}\nПроект: ${card.projectName} (${card.projectId})`;
+    const subject = text('Название: {title}\nПроект: {project} ({id})', { title: card.title, project: card.projectName, id: card.projectId });
     const truncated = title.truncated || projectName.truncated;
     let rawBody: string | null;
     let quote: string | null;
@@ -163,20 +166,22 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
       const selected = source.selectedText === undefined ? undefined : normalizeHandoffLines(source.selectedText);
       if (selected !== undefined && !rawBody.includes(selected)) throw new WatchFault('SELECTION_MISMATCH');
       quote = selected ?? rawBody;
-      heading = `${subject}\n\nЦитата сообщения №${source.seq} (${message.role === 'user' ? 'Пользователь' : 'Ассистент'})\n`;
+      heading = subject + '\n\n' + text('Цитата сообщения №{seq} ({role})', {
+        seq: source.seq, role: text(message.role === 'user' ? 'Пользователь' : 'Ассистент'),
+      }) + '\n';
       preview = { ...card, kind: 'message', role: message.role, seq: source.seq, truncated, attachment: heading };
     } else {
       const { output } = await bb.sdk.threads.output({ threadId }).catch(error =>
         readError(error, 'Исходный тред удалён или недоступен.', 'Не удалось прочитать последний ответ.'));
       rawBody = quote = output;
-      const status = thread.archivedAt != null ? 'архивирован' : sanitizeHandoffText(thread.status);
-      heading = `${subject}\nСтатус: ${status}\n\nПоследний ответ\n`;
+      const status = thread.archivedAt != null ? text('архивирован') : sanitizeHandoffText(thread.status);
+      heading = subject + '\n' + text('Статус: {status}\n\nПоследний ответ', { status }) + '\n';
       preview = { ...card, kind: 'thread', hasOutput: output !== null, truncated, attachment: heading };
     }
     // Budget for any valid comment before showing the user the exact quote.
-    const remaining = handoffLimits.bytes - handoffLimits.comment * 4 - byteLength(handoffInput(preview, '')[0].text);
-    const body = quote === null ? { text: 'Последний ответ пока отсутствует.', truncated: false }
-      : limitedText(sanitizeHandoffText(quote), handoffLimits.quote, remaining);
+    const remaining = handoffLimits.bytes - handoffLimits.comment * 4 - byteLength(handoffInput(preview, '', locale)[0].text);
+    const body = quote === null ? { text: text('Последний ответ пока отсутствует.'), truncated: false }
+      : limitedText(sanitizeHandoffText(quote), handoffLimits.quote, remaining, locale);
     preview = { ...preview, attachment: heading + body.text, truncated: preview.truncated || body.truncated };
     // The thread and its plugin metadata can change while BB reads the message or final output.
     const { eligible } = await eligibility({ threadIds: [threadId] });
@@ -189,14 +194,15 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
     if (tickets.size >= ticketLimit || ticketBytes >= ticketBudget) throw new WatchFault('LIMIT_REACHED');
     return recipients.withProfileOperation(assistantId, async () => {
       const destination = await recipients.destination(assistantId, source.threadId);
-      const { preview, hash } = await projectSource(source);
+      const locale = getLocale();
+      const { preview, hash } = await projectSource(source, locale);
       const ticket = randomUUID();
       const expiresAt = Date.now() + ticketTtl;
       // Only the source selector and hashes are retained, with room reserved for the receipt.
       const bytes = 1024 + storedBytes(source);
       if (tickets.size >= ticketLimit || ticketBytes + bytes > ticketBudget) throw new WatchFault('LIMIT_REACHED');
       tickets.set(ticket, { assistantId, source, sourceHash: hash, destinationHash: payloadHash(destination),
-        kind: destination.kind, expiresAt, bytes });
+        kind: destination.kind, expiresAt, bytes, locale });
       ticketBytes += bytes;
       return { ticket, expiresAt, destination, preview };
     });
@@ -204,7 +210,7 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
 
   async function deliver(entry: Ticket, request: SendRequest): Promise<Receipt> {
     return recipients.withProfileOperation(entry.assistantId, async () => {
-      const { preview, hash } = await projectSource(entry.source).catch(error => {
+      const { preview, hash } = await projectSource(entry.source, entry.locale).catch(error => {
         if (error instanceof WatchFault && error.code === 'SELECTION_MISMATCH')
           throw new WatchFault('CONFLICT', 'Исходное сообщение изменилось. Откройте новый предпросмотр.');
         throw error;
@@ -215,7 +221,7 @@ export function handoffService(bb: BbPluginApi, db: Database, knownWork: (thread
         throw new WatchFault('FORBIDDEN', 'Передача из этого треда недоступна.');
       if (entry.destinationHash !== payloadHash(destination))
         throw new WatchFault('TARGET_CHANGED', 'Получатель изменился. Откройте новый предпросмотр.');
-      const input = handoffInput(preview, request.comment);
+      const input = handoffInput(preview, request.comment, entry.locale);
       if (byteLength(input[0].text) > handoffLimits.bytes) throw new WatchFault('INVALID_COMMENT');
       if (request.kind === 'first') {
         const started = await recipients.start(entry.assistantId, { ...request.execution, input });
