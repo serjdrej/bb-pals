@@ -198,3 +198,33 @@ test('dispose cancels armed deadlines and ignores callbacks retained by the host
   assert.deepEqual(h.launch(), previous);
   assert.equal(h.threads.output.mock.callCount(), 0);
 });
+
+test('periodic observer skips settled work until active and coalesces overlapping reconciliations', async t => {
+  const h = await fixture(t);
+  const history = await h.start();
+  h.db.prepare("UPDATE assistant_work_launches SET settled_at=?,observe_state='settled_idle' WHERE thread_id=?")
+    .run(Date.now(), history.id);
+  const reads = h.threads.list;
+  const blocked = Promise.withResolvers();
+  const observed = [];
+  let hold = true;
+  t.mock.method(h.threads, 'list', async args => {
+    if (args.threadIds) observed.push(...args.threadIds);
+    if (hold && args.threadIds?.includes(h.thread.id)) await blocked.promise;
+    return reads(args);
+  });
+  await h.tick(10 * 60_000);
+  await h.tick(10 * 60_000);
+  assert.deepEqual(observed, [h.thread.id]);
+  hold = false;
+  blocked.resolve();
+  await flush();
+  assert.deepEqual(observed, [h.thread.id]);
+  history.status = 'active';
+  await h.emit('thread.active', { thread: history });
+  const row = h.db.prepare('SELECT observe_state,settled_at FROM assistant_work_launches WHERE thread_id=?').get(history.id);
+  assert.deepEqual({ ...row }, { observe_state: 'working', settled_at: null });
+  observed.length = 0;
+  await h.tick(10 * 60_000);
+  assert.deepEqual(observed.sort(), [h.thread.id, history.id].sort());
+});

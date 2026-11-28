@@ -25,8 +25,7 @@ export function payloadHash(input: object) {
 }
 
 export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Transaction,
-  profile: (id: string) => StoredProfile, checkAvailable: (id: string) => Promise<void>, onLinked: (id: string) => void,
-  onAutonomousLinked = onLinked) {
+  profile: (id: string) => StoredProfile, checkAvailable: (id: string) => Promise<void>, onAutonomousLinked: (id: string) => void) {
   const running = new Set<string>();
   const byRequest = (id: string) => db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=?').get(id) as Launch | undefined;
   const byItem = (id: string) => db.prepare(`SELECT * FROM assistant_work_launches WHERE inbox_item_id=?
@@ -65,21 +64,26 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
   }
   function link(launch: Launch, threadId: string) {
     transaction(() => linkInTransaction(launch.request_id, threadId));
-    (launch.decision_id ? onAutonomousLinked : onLinked)(threadId);
+    if (launch.decision_id) onAutonomousLinked(threadId);
     bb.rpc.experimental_invalidate(inboxTags);
   }
-  async function reconcile(launch: Launch) {
+  async function reconcile(launch: Launch, signal?: AbortSignal) {
     if (launch.decision_id) {
       const admission = db.prepare("SELECT thread_id FROM assistant_decisions WHERE id=? AND outcome='allowed'")
         .get(launch.decision_id) as { thread_id: string | null } | undefined;
       if (!admission?.thread_id) return;
-      const thread = await bb.sdk.threads.get({ threadId: admission.thread_id });
-      const { threads } = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: [thread.id] });
+      const thread = await bb.sdk.threads.get({ threadId: admission.thread_id, ...(signal ? { signal } : {}) })
+        .catch((error: unknown) => {
+          if ((error as { status?: number })?.status === 404) return null;
+          throw error;
+        });
+      if (!thread || thread.id !== admission.thread_id || thread.originPluginId !== bb.pluginId || thread.projectId !== launch.project_id ||
+        thread.parentThreadId || thread.sourceThreadId || thread.lifecycleOwnerThreadId || thread.deletedAt != null) return;
+      const { threads } = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: [thread.id], ...(signal ? { signal } : {}) });
       const meta = threads.find(row => row.threadId === thread.id)?.metadata;
-      if (thread.id !== admission.thread_id || thread.originPluginId !== bb.pluginId || thread.projectId !== launch.project_id ||
-        thread.parentThreadId || thread.sourceThreadId || thread.lifecycleOwnerThreadId || thread.deletedAt != null ||
-        meta?.kind !== launch.kind || meta.requestId !== launch.request_id || meta.sourceAssistantId !== launch.assistant_id ||
+      if (meta?.kind !== launch.kind || meta.requestId !== launch.request_id || meta.sourceAssistantId !== launch.assistant_id ||
         meta.decisionId !== launch.decision_id || meta.inboxItemId !== (launch.inbox_item_id ?? undefined)) return;
+      signal?.throwIfAborted();
       link(launch, thread.id);
       return thread.id;
     }
@@ -122,10 +126,10 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
     const previous = (item && byItem(item.id)) ?? exact;
     return { item, previous, threadId: item?.workThreadId ?? previous?.thread_id };
   }
-  async function linkedState(threadId: string, resultItemId: string | null) {
+  async function linkedState(threadId: string, resultItemId: string | null, signal?: AbortSignal) {
     const base = { state: 'linked' as const, threadId, resultItemId };
     try {
-      const thread = await bb.sdk.threads.get({ threadId });
+      const thread = await bb.sdk.threads.get({ threadId, ...(signal ? { signal } : {}) });
       const availability = thread.deletedAt != null ? 'deleted' : thread.archivedAt != null ? 'archived' : 'active';
       return { ...base, availability, canSpawnChild: thread.canSpawnChild } as const;
     } catch (error) {
@@ -197,21 +201,25 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         if (!spawned || byRequest(launch.request_id)?.state !== 'linked') bb.rpc.experimental_invalidate(['today']);
       }
     },
-    async get(input: RpcInput<'workGet'>) {
+    async get(input: RpcInput<'workGet'>, signal?: AbortSignal) {
       const item = 'itemId' in input ? readInboxItem(db, input.itemId) : undefined;
       const launch = 'requestId' in input ? byRequest(input.requestId)
         : item?.kind === 'work_result'
           ? db.prepare('SELECT * FROM assistant_work_launches WHERE result_item_id=?').get(input.itemId) as Launch | undefined
           : byItem(input.itemId);
       const id = launch?.thread_id ?? item?.workThreadId;
-      if (id) return linkedState(id, launch?.result_item_id ?? null);
+      if (id) return linkedState(id, launch?.result_item_id ?? null, signal);
       if (!launch || launch.state === 'reserved') return { state: 'ready' as const };
       if (launch.state === 'failed') return { state: 'failed' as const };
       if (running.has(launch.request_id)) return { state: 'submitting' as const };
       let found;
-      try { found = await reconcile(launch); }
-      catch { throw new WatchFault('UNAVAILABLE', 'Не удалось сверить журнал с тредами BB.'); }
-      if (found) return linkedState(found, launch.result_item_id ?? null);
+      try { found = await reconcile(launch, signal); }
+      catch (error) {
+        if (launch.decision_id && error instanceof WatchFault && ['CONFLICT', 'FORBIDDEN'].includes(error.code))
+          return { state: 'uncertain' as const };
+        throw new WatchFault('UNAVAILABLE', 'Не удалось сверить журнал с тредами BB.');
+      }
+      if (found) return linkedState(found, launch.result_item_id ?? null, signal);
       return { state: 'uncertain' as const };
     },
   };

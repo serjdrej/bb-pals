@@ -724,3 +724,21 @@ test('routine contracts reject arbitrary script, role fields, mixed specs and un
   reject('routineDelete', { ...cas(row), confirm: false });
   assert.throws(() => watcherCommand('routine_$(echo injected)'), { code: 'INVALID_CONFIG' });
 });
+
+for (const [tag, path] of [['lib@2.0.0', 'lib@2.0.0'], ['pkg/v1.0.0', 'pkg%2Fv1.0.0']]) {
+  test(`scheduled Watch persists release ${tag} and an independent merged PR in one tick`, async t => {
+    const h = await fixture(t);
+    const row = unwrap(await h.create());
+    assert.equal((await h.tick(row, 'run_seed')).exitCode, 0);
+    const releaseUrl = 'https://github.com/get-bb/bb/releases/tag/' + path;
+    const pr = { ...healthyPull, state: 'MERGED', mergedAt: sampleAt };
+    h.sample(args => JSON.stringify(args[0] === 'pr' ? pr : { tag, url: releaseUrl }));
+    assert.equal((await h.tick(row, 'run_release')).stdout, 'bb watch: 2 actionable changes\n');
+    const items = h.rows('assistant_inbox_items');
+    assert.deepEqual(items.map(item => JSON.parse(item.source_ref_json).url).sort(), [pullUrl, releaseUrl].sort());
+    assert.equal(h.rows('assistant_watcher_state')[0].snapshot_revision, 2);
+    assert.equal(h.rows('assistant_routine_ops').filter(op => op.request_id === 'tick/run_release').length, 1);
+    assert.equal((await h.tick(row, 'run_release')).exitCode, 0);
+    assert.deepEqual(h.rows('assistant_inbox_items'), items);
+  });
+}

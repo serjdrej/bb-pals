@@ -25,8 +25,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
   push: Pick<ReturnType<typeof pushService>, 'evaluate' | 'recoverInterruptedSending'>, options: ObserverOptions = {},
   autonomy?: { check: (requestId: string, environmentId: string | null) => Promise<void>; slotReleased: () => void }) {
   const timing = { ...observerTiming, ...options }, now = options.now ?? Date.now;
-  const rows = db.prepare("SELECT thread_id FROM assistant_work_launches WHERE state='linked' AND observe_state<>'gone'").all() as {thread_id: string}[];
-  const observed = new Set(rows.map(row => row.thread_id));
+  const unsettled = db.prepare("SELECT thread_id FROM assistant_work_launches WHERE state='linked' AND observe_state<>'gone' AND settled_at IS NULL");
   const archivedWork = new Set<string>();
   const queues = new Map<string, Promise<void>>();
   const timers = new Map<string, { deadline: Deadline; timer: ReturnType<typeof setTimeout> }>();
@@ -51,9 +50,9 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
     timers.delete(id);
   }
   function enqueue(id: string, action: () => Promise<void>) {
-    if (disposed || !observed.has(id)) return;
+    if (disposed || !lookup.get(id)) return;
     const task = (queues.get(id) ?? Promise.resolve()).then(() => {
-      if (!disposed && observed.has(id)) return action();
+      if (!disposed) return action();
     }).catch(() => bb.log.debug('Сверка рабочего треда отложена: ' + id));
     queues.set(id, task);
     void task.then(() => { if (queues.get(id) === task) queues.delete(id); });
@@ -71,7 +70,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
     timers.set(id, { deadline, timer });
   }
   function noteArchive(id: string, archived: boolean) {
-    if (!observed.has(id) || archivedWork.has(id) === archived) return;
+    if (archivedWork.has(id) === archived || !lookup.get(id)) return;
     if (archived) archivedWork.add(id);
     else archivedWork.delete(id);
     bb.rpc.experimental_invalidate(['today']);
@@ -108,10 +107,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
       if (due !== null && phase) arm(id, { rev: row.observe_revision + 1, due, phase });
       if (phase !== 'busy') backoff.delete(id);
       if (phase !== 'failure') failures.delete(id);
-      if (state === 'gone') {
-        observed.delete(id);
-        archivedWork.delete(id);
-      }
+      if (state === 'gone') archivedWork.delete(id);
       if (row.autonomy_level && (state === 'gone' || state === 'failed' || state === 'settled_idle' || (state === 'reported' && due === null)))
         autonomy?.slotReleased();
       const itemId = saved.item?.id ?? row.result_item_id;
@@ -201,8 +197,15 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
   }
   // Cancel even a deadline already waiting for SDK output ahead of this event in the queue.
   bb.events.on('thread.active', e => {
-    clear(e.thread.id);
-    return enqueue(e.thread.id, () => processSignal(e.thread.id, 'thread.active'));
+    const id = e.thread.id;
+    clear(id);
+    return enqueue(id, () => {
+      const reopened = db.prepare(`UPDATE assistant_work_launches SET settled_at=NULL,observe_state='working',
+        observe_revision=observe_revision+1,idle_due_at=NULL WHERE thread_id=? AND state='linked'
+        AND observe_state<>'gone' AND settled_at IS NOT NULL`).run(id);
+      if (reopened.changes) bb.rpc.experimental_invalidate(['today']);
+      return processSignal(id, 'thread.active');
+    });
   });
   for (const signal of ['thread.idle','thread.deleted','interaction.pending'] as const)
     bb.events.on(signal, e => enqueue(e.thread.id, () => processSignal(e.thread.id, signal)));
@@ -218,13 +221,18 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
     failures.set(e.threadId, { requestId: e.requestId, message: previous?.message ?? e.errorInfo?.category });
     await processSignal(e.threadId, 'turn.failed');
   }));
-  async function reconcile() {
+  let reconciling: Promise<void> | undefined;
+  async function reconcileUnsettled() {
     if (disposed) return;
     push.recoverInterruptedSending(now());
-    const ids = [...observed];
+    const ids = (unsettled.all() as {thread_id: string}[]).map(row => row.thread_id);
     for (let i = 0; !disposed && i < ids.length; i += 200)
-      await Promise.all(ids.slice(i, i + 200).map(id => enqueue(id, () => processSignal(id, 'reconcile'))));
+      await Promise.all(ids.slice(i, i + 200).map(id => enqueue(id, async () => {
+        const row = lookup.get(id) as WorkLaunch | undefined;
+        if (row?.settled_at === null) await processSignal(id, 'reconcile');
+      })));
   }
+  const reconcile = () => reconciling ??= reconcileUnsettled().finally(() => { reconciling = undefined; });
   const interval = setInterval(() => void reconcile().catch(() => bb.log.warn('Периодическая сверка рабочих тредов отложена')),
     timing.RECONCILE_EVERY_MS);
   interval.unref?.();
@@ -232,9 +240,9 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
     disposed = true;
     clearInterval(interval);
     for (const id of timers.keys()) clear(id);
-    observed.clear(); archivedWork.clear(); backoff.clear(); failures.clear(); queues.clear();
+    archivedWork.clear(); backoff.clear(); failures.clear(); queues.clear();
   });
-  return { observe: (id: string) => { if (!disposed) observed.add(id); }, reconcile,
+  return { reconcile,
     isArchived: (id: string) => archivedWork.has(id),
     reconcileThread: (id: string) => enqueue(id, () => processSignal(id, 'reconcile')) };
 }

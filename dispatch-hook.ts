@@ -6,6 +6,7 @@ import { recordDecision } from './decision-log.ts';
 
 export const ticketTtlMs = 120_000;
 export const deferredTtlMs = 24 * 60 * 60 * 1000;
+const pausedMessage = 'Автономность помощников приостановлена.';
 const proceed = { action: 'proceed' } as const;
 const reject = (message: string) => ({ action: 'reject', message } as const);
 export const parallelMessage = 'Автономный запуск отложен: все слоты заняты';
@@ -39,15 +40,45 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, tr
       (l.state='submitting' AND d.thread_id=?)) LIMIT 1`);
   const findBinding = (id: string) => binding.get(id, id, id) as
     { id: string; level: AutonomyLevel; trippedAt: number | null } | undefined;
+  function checkMessage(threadId: string,
+    { initiator, senderThreadId, originPluginId }: Pick<MessageDispatchHookContext, 'initiator' | 'senderThreadId' | 'originPluginId'>) {
+    if (initiator === 'system' || (initiator === 'user' && originPluginId !== 'automations')) return proceed;
+    const { paused, epoch } = readGlobalAutonomy(db);
+    if (initiator === 'agent' && senderThreadId && senderThreadId !== threadId) {
+      const sender = findBinding(senderThreadId);
+      if (sender) {
+        const level = effectiveLevel(sender.level, sender.trippedAt);
+        const allowed = !paused && autonomyRanks[level] >= 2;
+        const reason = allowed ? 'Отправка из автономного треда разрешена.'
+          : paused ? pausedMessage : 'Для отправки в другой тред нужен уровень L2 или L3.';
+        recordDecision(db, { epoch, assistantId: sender.id, level, action: 'egress',
+          policy: paused ? 'global_pause' : 'thread_tell', outcome: allowed ? 'allowed' : 'rejected', reason,
+          threadId, metadata: { senderThreadId } }, now());
+        return allowed ? proceed : reject(reason);
+      }
+    }
+    if (paused && ((originPluginId === 'automations' &&
+      db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=?').get(threadId)) ||
+      db.prepare(`SELECT 1 FROM assistant_work_launches
+        WHERE thread_id=? AND autonomy_level IS NOT NULL
+        UNION ALL SELECT 1 FROM assistant_decisions d JOIN assistant_work_launches l ON l.decision_id=d.id
+        WHERE d.thread_id=? AND l.state='submitting' AND l.autonomy_level IS NOT NULL LIMIT 1`).get(threadId, threadId))) {
+      const owner = findBinding(threadId);
+      recordDecision(db, { epoch, assistantId: owner?.id ?? null, level: owner?.level ?? null,
+        action: 'egress', policy: 'global_pause', outcome: 'rejected', reason: pausedMessage,
+        threadId, metadata: { senderThreadId, originPluginId } }, now());
+      return reject(pausedMessage);
+    }
+    return proceed;
+  }
   return (ctx: MessageDispatchHookContext): MessageDispatchHookDecision => {
     let ours = false;
     try {
-      if (ctx.attempt === 'join-turn') return proceed;
       const submission = ctx.experimental_submission;
       const data = submission?.data;
       const ticket = data && typeof data === 'object' && !Array.isArray(data) ? data.ticket : null;
       ours = submission?.pluginId === bb.pluginId && ticket != null;
-      if (ours) return transaction(() => {
+      if (ours && ctx.attempt !== 'join-turn') return transaction(() => {
         const invalid = () => reject('Билет автономного запуска недействителен или истёк.');
         if (typeof ticket !== 'string') return invalid();
         const at = now();
@@ -79,30 +110,12 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, tr
           .run(ctx.thread.id, at, row.id);
         return proceed;
       });
-      if (ctx.initiator === 'system' || (ctx.initiator === 'user' && ctx.originPluginId !== 'automations')) return proceed;
-      const { paused, epoch } = readGlobalAutonomy(db);
-      if (ctx.initiator === 'agent' && ctx.senderThreadId && ctx.senderThreadId !== ctx.thread.id) {
-        const sender = findBinding(ctx.senderThreadId);
-        if (sender) {
-          const level = effectiveLevel(sender.level, sender.trippedAt);
-          const allowed = !paused && autonomyRanks[level] >= 2;
-          const reason = allowed ? 'Отправка из автономного треда разрешена.'
-            : paused ? 'Автономность помощников приостановлена.' : 'Для отправки в другой тред нужен уровень L2 или L3.';
-          recordDecision(db, { epoch, assistantId: sender.id, level, action: 'egress',
-            policy: paused ? 'global_pause' : 'thread_tell', outcome: allowed ? 'allowed' : 'rejected', reason,
-            threadId: ctx.thread.id, metadata: { senderThreadId: ctx.senderThreadId } }, now());
-          return allowed ? proceed : reject(reason);
-        }
+      let rejected: ReturnType<typeof reject> | undefined;
+      for (const message of ctx.queuedMessages?.length ? ctx.queuedMessages : [ctx]) {
+        const decision = checkMessage(ctx.thread.id, message);
+        if (decision.action === 'reject') rejected ??= decision;
       }
-      if (paused && ctx.originPluginId === 'automations' &&
-        db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=?').get(ctx.thread.id))
-        return reject('Автономность помощников приостановлена.');
-      if (paused && db.prepare(`SELECT 1 FROM assistant_work_launches
-        WHERE thread_id=? AND autonomy_level IS NOT NULL
-        UNION ALL SELECT 1 FROM assistant_decisions d JOIN assistant_work_launches l ON l.decision_id=d.id
-        WHERE d.thread_id=? AND l.state='submitting' AND l.autonomy_level IS NOT NULL LIMIT 1`).get(ctx.thread.id, ctx.thread.id))
-        return reject('Автономность помощников приостановлена.');
-      return proceed;
+      return rejected ?? proceed;
     } catch {
       return ours ? reject('Не удалось проверить билет автономного запуска.') : proceed;
     }

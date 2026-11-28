@@ -3,20 +3,23 @@ import { z } from 'zod';
 import type { Database, Transaction } from './assistant-storage.ts';
 import { readGlobalAutonomy } from './autonomy-service.ts';
 import { recordDecision } from './decision-log.ts';
-import { autonomyTag, type GuardState } from './rpc.ts';
+import { approvalParameters, autonomyTag, githubSourceMatches, type ApprovalParameters, type GuardState } from './rpc.ts';
 import type { WorkLaunch } from './work-results.ts';
 
+const sha = z.string().regex(/^[0-9a-f]{40}$/);
 const workspace = z.object({
   outcome: z.literal('available'),
   workspace: z.object({
     workingTree: z.object({ fileCount: z.int().nonnegative(), hasUncommittedChanges: z.boolean() }),
-    checkout: z.object({ headSha: z.string().min(1) }),
-    mergeBase: z.object({ aheadCount: z.int().nonnegative() }).nullable(),
-    branch: z.object({ defaultBranch: z.string().min(1).nullable().optional() }).optional(),
+    checkout: z.object({ headSha: z.string().min(1), branchName: z.string().optional() }),
+    mergeBase: z.object({ aheadCount: z.int().nonnegative(), baseRef: sha.nullable().optional(),
+      commits: z.array(z.object({ sha })).optional() }).nullable(),
+    branch: z.object({ defaultBranch: z.string().min(1).nullable().optional(), currentBranch: z.string().nullable().optional() }).optional(),
   }),
 });
 const pullRequests = z.record(z.string(), z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('available'), pullRequest: z.object({ number: z.int().positive() }) }),
+  z.object({ outcome: z.literal('available'), pullRequest: z.object({ number: z.int().positive(), url: z.string().optional(),
+    headRefName: z.string().optional(), headRefOid: sha.nullable().optional() }) }),
   z.object({ outcome: z.literal('absent') }),
   z.object({ outcome: z.literal('unavailable') }),
 ]));
@@ -40,6 +43,8 @@ export async function readWorktreeGit(bb: BbPluginApi, environmentId: string, si
         data = (await workspaceStatus(environmentId, fallbackBranch)).workspace;
     }
     return { headSha: data.checkout.headSha, ahead: data.mergeBase?.aheadCount ?? null,
+      baseRef: data.mergeBase?.baseRef ?? null, commits: data.mergeBase?.commits?.map(commit => commit.sha) ?? null,
+      branch: data.branch?.currentBranch ?? data.checkout.branchName ?? null,
       dirty: data.workingTree.hasUncommittedChanges || data.workingTree.fileCount > 0 };
   } catch { return null; }
 }
@@ -52,22 +57,26 @@ async function readWorktreePr(bb: BbPluginApi, environmentId: string, signal: Ab
     const rows = await bb.sdk.plugins.callRpc({ pluginId: 'bb--github-pr-status', method: 'pullRequests',
       input: { keys: [environmentId] }, outputSchema: pullRequests, signal });
     const row = rows[environmentId];
-    if (row?.outcome === 'available') return { number: row.pullRequest.number };
-    if (row?.outcome === 'absent') return { number: null };
+    if (row?.outcome === 'available') return row.pullRequest;
+    if (row?.outcome === 'absent') return 'absent' as const;
   } catch { /* A missing GitHub integration leaves this part of the check unknown. */ }
   return null;
+}
+
+function matchesBranch(ref: string, branch: string | null | undefined) {
+  return !!branch && (ref === branch || ref === 'refs/heads/' + branch);
 }
 
 export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transaction,
   pushTrip: (threadId: string, reason: string) => Promise<unknown>, now = Date.now,
   invalidate = (tags: string[]) => bb.rpc.experimental_invalidate(tags)) {
   const byId = db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=? AND autonomy_level IS NOT NULL');
-  const approvals = db.prepare(`SELECT a.id FROM assistant_approvals a
+  const approvals = db.prepare(`SELECT a.id,a.payload_json FROM assistant_approvals a
     JOIN assistant_decisions d ON d.id=a.decision_id JOIN assistant_global_state g ON g.epoch=d.epoch
     JOIN assistant_profiles p ON p.id=a.assistant_id
     WHERE a.assistant_id=? AND a.thread_id=? AND a.kind=? AND a.status='approved' AND g.paused=0
       AND p.autonomy_level='L3' AND p.autonomy_tripped_at IS NULL AND a.decided_at BETWEEN ? AND ?
-    ORDER BY a.decided_at,a.id LIMIT ?`);
+    ORDER BY a.decided_at,a.id`);
   const consume = db.prepare(`UPDATE assistant_approvals SET status='executed',executed_at=?,revision=revision+1
     WHERE id=? AND status='approved'`);
   const running = new Map<string, Promise<void>>();
@@ -83,6 +92,10 @@ export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transa
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)]);
     const [git, pr] = env
       ? await Promise.all([readWorktreeGit(bb, env, signal), readWorktreePr(bb, env, signal)]) : [null, null];
+    const project = before.autonomy_level === 'L3' && git && git.headSha !== before.baseline_head_sha
+      ? await bb.sdk.projects.get({ projectId: before.project_id, signal }).catch(() => null) : null;
+    const repo = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i
+      .exec(project?.gitRemoteUrl ?? '')?.[1].toLowerCase();
     if (lifetime.signal.aborted) return;
     const at = now();
     const saved = transaction(() => {
@@ -91,33 +104,50 @@ export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transa
         (row.environment_id !== before.environment_id && row.environment_id !== env)) return;
       const committed = !!git && ((git.ahead ?? 0) > 0 ||
         (row.baseline_head_sha !== null && git.headSha !== row.baseline_head_sha));
-      const hasPr = pr?.number != null;
+      const pull = pr === 'absent' ? null : pr;
+      const prKey = pull?.url && pull.headRefName ? JSON.stringify([pull.url.toLowerCase(), pull.headRefName]) : null;
       const previous = row.guard_json ? JSON.parse(row.guard_json) as {
-        dirty: boolean | null; approvedHead?: string | null; approvedAhead?: number; approvedPr?: number | null;
+        dirty: boolean | null; approvedHead?: string | null; approvedAhead?: number; approvedPr?: string | null;
       } : null;
       let approvedHead = previous?.approvedHead ?? null, approvedAhead = previous?.approvedAhead ?? 0;
       let approvedPr = previous?.approvedPr ?? null;
       let consumed = false;
-      const approveObserved = (kind: string, count: number) => {
+      const grant = (kind: ApprovalParameters['kind'], matches: (target: NonNullable<ApprovalParameters['target']>) => boolean) => {
         if (row.autonomy_level !== 'L3') return false;
-        const grants = approvals.all(row.assistant_id, row.thread_id, kind,
-          row.claim_claimed_at ?? row.created_at, started, count) as { id: string }[];
-        if (grants.length !== count) return false;
-        for (const grant of grants) consume.run(at, grant.id);
-        consumed = true;
-        return true;
+        const grants = approvals.all(row.assistant_id, row.thread_id, kind, row.claim_claimed_at ?? row.created_at, started) as
+          { id: string; payload_json: string }[];
+        for (const { id, payload_json } of grants) {
+          const scope = approvalParameters.safeParse(JSON.parse(payload_json));
+          if (scope.success && scope.data.kind === kind && scope.data.target && matches(scope.data.target)) {
+            consume.run(at, id);
+            consumed = true;
+            return true;
+          }
+        }
+        return false;
       };
       if (git && !committed) { approvedHead = null; approvedAhead = 0; }
-      if (pr && !hasPr) approvedPr = null;
-      if (committed && git && (git.headSha !== approvedHead || (git.ahead ?? 0) > approvedAhead) &&
-        approveObserved('git_commit', Math.max(1, (git.ahead ?? 0) - approvedAhead))) {
-        approvedHead = git.headSha;
-        approvedAhead = git.ahead ?? 0;
+      if (pr === 'absent') approvedPr = null;
+      if (committed && git && git.headSha !== approvedHead) {
+        const base = approvedHead ?? row.baseline_head_sha;
+        const commits = git.commits;
+        // BB provides the merge-base SHA and the ordered list of commits ahead of it.
+        if (base && git.baseRef === row.baseline_head_sha && commits?.length === approvedAhead + 1 &&
+          commits.length === git.ahead && (commits.at(-2) ?? git.baseRef) === base &&
+          commits.at(-1) === git.headSha && grant('git_commit', target => !!target.headSha && base.startsWith(target.headSha) &&
+            (!target.ref || matchesBranch(target.ref, git.branch)) && (!target.repo || target.repo.toLowerCase() === repo))) {
+          approvedHead = git.headSha;
+          approvedAhead = git.ahead ?? 0;
+        }
       }
-      if (hasPr && pr.number !== approvedPr && approveObserved('pr_create', 1)) approvedPr = pr.number;
+      if (pull && prKey && prKey !== approvedPr && grant('pr_create', target =>
+        !!target.repo && !!target.ref && matchesBranch(target.ref, pull.headRefName) &&
+        githubSourceMatches(pull.url!, target.repo, 'pull/' + pull.number) &&
+        (!target.prNumber || target.prNumber === pull.number) &&
+        (!target.headSha || pull.headRefOid?.startsWith(target.headSha) === true))) approvedPr = prKey;
       const violations = [
         committed && git && (git.headSha !== approvedHead || (git.ahead ?? 0) > approvedAhead) ? 'коммиты в worktree' : null,
-        hasPr && pr.number !== approvedPr ? 'pull request #' + pr.number : null,
+        pull && (!prKey || prKey !== approvedPr) ? 'pull request #' + pull.number : null,
       ].filter(Boolean);
       const dirty = git?.dirty ?? previous?.dirty ?? null;
       const changed = 'В worktree обнаружены незакоммиченные или неотслеживаемые файлы.';
@@ -136,7 +166,7 @@ export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transa
         summary += ' ' + changed;
       }
       const json = JSON.stringify({ summary, dirty, approvedHead, approvedAhead, approvedPr, headSha: git?.headSha ?? null,
-        ahead: git?.ahead ?? null, pullRequest: pr?.number ?? null });
+        ahead: git?.ahead ?? null, pullRequest: pull?.number ?? null });
       db.prepare(`UPDATE assistant_work_launches SET guard_state=?,guard_json=?,guard_checked_at=?,
         environment_id=coalesce(environment_id,?) WHERE request_id=?`).run(state, json, at, env, requestId);
       if (state === 'tripped') {

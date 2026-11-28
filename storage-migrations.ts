@@ -411,4 +411,6 @@ ALTER TABLE assistant_root_sessions ADD COLUMN desired_digest TEXT;
 ALTER TABLE assistant_root_sessions ADD COLUMN prepared_at INTEGER;
 ALTER TABLE assistant_root_sessions ADD COLUMN confirmed_by TEXT;
 ALTER TABLE assistant_root_sessions ADD COLUMN idle_since INTEGER;`,
+`ALTER TABLE assistant_profiles ADD COLUMN summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE assistant_profiles ADD COLUMN archived_at INTEGER;`,
 ];

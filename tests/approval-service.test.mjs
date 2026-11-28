@@ -377,7 +377,9 @@ test('Ready with a changed head after the write stays uncertain across replay', 
 test('retention preserves live L3 eligibility and the receipt for an observed commit', async t => {
   const h = await fixture(t);
   const thread = await h.start();
-  const { work, form } = await h.open(thread);
+  const baseRef = 'a'.repeat(40);
+  const scope = { ...commit, target: { headSha: baseRef } };
+  const { work, form } = await h.open(thread, scope);
   form.submit('approve');
   assert.equal((await work).approved, true);
   h.advance(31 * day);
@@ -386,10 +388,10 @@ test('retention preserves live L3 eligibility and the receipt for an observed co
     const { itemId } = await h.invokeTool(workToolNames[0], { status: 'done', summary: 'Checked' }, thread);
     return (await h.rpc('workResultGet', { itemId })).guardState;
   };
-  h.rpcReplies['bb--git/workspaceStatus'] = h.git({ mergeBase: { aheadCount: 1 }, checkout: { headSha: sha } });
+  h.rpcReplies['bb--git/workspaceStatus'] = h.git({ mergeBase: { aheadCount: 1, baseRef, commits: [{ sha }] }, checkout: { headSha: sha } });
   assert.equal(await report(), 'clean');
   assert.equal(await report(), 'clean');
-  assert.equal((await h.request(thread)).status, 'executed');
+  assert.equal((await h.request(thread, scope)).status, 'executed');
   h.rpcReplies['bb--git/workspaceStatus'] = h.git({ mergeBase: { aheadCount: 2 }, checkout: { headSha: 'b'.repeat(40) } });
   assert.equal(await report(), 'tripped');
   await h.rpc('autonomyResetTrip', { assistantId, expectedRevision: 1, requestId: randomUUID() });
@@ -475,11 +477,13 @@ for (const kind of ['git_commit', 'git_push', null]) {
     const h = await fixture(t);
     const thread = await h.start();
     if (kind) {
-      const { work, form } = await h.open(thread, { ...commit, kind });
+      const { work, form } = await h.open(thread, { ...commit, kind, target: { headSha: 'a'.repeat(40) } });
       form.submit('approve');
       assert.equal((await work).approved, true);
     }
-    h.rpcReplies['bb--git/workspaceStatus'] = h.git({ mergeBase: { aheadCount: 1 } });
+    const head = 'b'.repeat(40);
+    h.rpcReplies['bb--git/workspaceStatus'] = h.git({ checkout: { headSha: head },
+      mergeBase: { aheadCount: 1, baseRef: 'a'.repeat(40), commits: [{ sha: head }] } });
     const { itemId } = await h.invokeTool(workToolNames[0], { status: 'done', summary: 'Проверка завершена' }, thread);
     const result = await h.rpc('workResultGet', { itemId });
     assert.equal(result.guardState, kind === 'git_commit' ? 'clean' : 'tripped');

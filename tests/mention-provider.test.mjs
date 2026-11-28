@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { mentionProfileMigration, mentionProvider } from '../mention-provider.ts';
+import { mentionProvider } from '../mention-provider.ts';
 import { storageMigrations } from '../storage-migrations.ts';
 import { harness } from './server-fixture.mjs';
 
@@ -23,8 +23,8 @@ test('mention search ranks Cyrillic matches by field, timestamp and name', t => 
   addProfile(db, 'prefix-new', 'Релизы В', { updated: 30, root: 'thr_release' });
   addProfile(db, 'archive', 'Релизы в архиве', { updated: 99, archived: 1 });
   const ids = (threadId = null) => mention.search(query('рЕЛИЗ', threadId)).map(item => item.id);
-  assert.deepEqual(ids('thr_ordinary'), ['prefix-new', 'prefix-a', 'prefix-b', 'substring', 'summary', 'instructions']);
-  assert.deepEqual(ids('thr_release'), ['prefix-a', 'prefix-b', 'substring', 'summary', 'instructions']);
+  assert.deepEqual(ids('thr_ordinary'), ['prefix-new', 'prefix-a', 'prefix-b', 'substring', 'instructions']);
+  assert.deepEqual(ids('thr_release'), ['prefix-a', 'prefix-b', 'substring', 'instructions']);
   assert.deepEqual(mention.search(query('без совпадений')), []);
 });
 
@@ -38,13 +38,13 @@ test('empty mention search prioritizes roots, caps results, and has no undefined
   assert.equal(items.length, 12);
   assert.deepEqual(items.slice(0, 3).map(({ id }) => id), ['newer-root', 'older-root', 'draft']);
   assert.deepEqual(items[0], { id: 'newer-root', title: 'Тесты', subtitle: 'L1 · Pal' });
-  assert.equal(items[1].subtitle, 'L1 · ' + 'а'.repeat(74) + '…');
+  assert.equal(items[1].subtitle, 'L1 · Pal');
   for (const item of items) assert.deepEqual(Object.keys(item), ['id', 'title', 'subtitle']);
 });
 
 test('mention search isolates SQLite failures', () => {
   const db = new DatabaseSync(':memory:');
-  for (const sql of [...storageMigrations, mentionProfileMigration]) db.exec(sql);
+  for (const sql of storageMigrations) db.exec(sql);
   const provider = mentionProvider(db, () => ({ instructions: '', omittedActiveCount: 0 }));
   db.close();
   assert.deepEqual(provider.search(query()), []);
@@ -69,13 +69,13 @@ test('mention context uses current SOP, bounded active memory, open titles and e
   for (let i = 0; i < 6; i++) inbox.run('item-' + i, 'dedupe-' + i, 'Карточка ' + i, 'open', i);
   inbox.run('done', 'dedupe-done', 'Закрытая карточка', 'resolved', 999);
 
-  assert.equal(mention.search(query('дозор'))[0].subtitle, 'L1 · Проверяет релизы');
+  assert.equal(mention.search(query('дозор'))[0].subtitle, 'L1 · Pal');
   const resolved = mention.resolve('pal');
   assert.deepEqual(Object.keys(resolved), ['context']);
-  assert.match(resolved.context, /^\[Pal «Дозор» \(bb-pals\)\]\nУровень автономности: L1\nОписание: Проверяет релизы\nИнструкции \(SOP\) и активная память:/);
+  assert.match(resolved.context, /^\[Pal «Дозор» \(bb-pals\)\]\nУровень автономности: L1\nИнструкции \(SOP\) и активная память:/);
   assert.match(resolved.context, /Действующий регламент[\s\S]*Закреплено/);
   assert.match(resolved.context, /Открытые карточки во «Входящих» \(6\):\n- Карточка 5\n- Карточка 4\n- Карточка 3\n- Карточка 2\n- Карточка 1$/);
-  assert.doesNotMatch(resolved.context, /ticket|nonce|Отключённая|Непринятая|бюджета|Карточка 0|Закрытая/);
+  assert.doesNotMatch(resolved.context, /Проверяет релизы|ticket|nonce|Отключённая|Непринятая|бюджета|Карточка 0|Закрытая/);
   assert.throws(() => mention.resolve('archive'), /Помощник не найден или находится в архиве/);
   assert.throws(() => mention.resolve('unknown'), /Помощник не найден или находится в архиве/);
 });

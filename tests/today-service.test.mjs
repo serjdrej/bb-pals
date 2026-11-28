@@ -62,6 +62,7 @@ function inbox(db, key, at, patch = {}) {
 
 test('todayGet joins pending approvals, urgent cards, active work, recent results, routine health and cached usage', async t => {
   const h = fixture(t);
+  await flush();
   const { db } = h;
   db.prepare(`UPDATE assistant_profiles SET autonomy_level='L3',push_timezone='Europe/Moscow' WHERE id=?`).run(assistantId);
   db.prepare(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,autonomy_level,
@@ -157,11 +158,13 @@ test('next runs follow the verified automation and lose their time when a bindin
     trigger: architectRitual.trigger, execution: { mode: 'script', script: 'true', timeoutMs: 1000, workingDirectory: { type: 'project' } },
     nextRunAt: now + 1000, lastRunAt: null, runCount: 0, lastRunStatus: null, lastRunThreadId: null,
     lastError: null, createdAt: 10, updatedAt: 10 };
-  const h = fixture(t, { rpcReplies: { 'automations/automations_list': [
+  let at = now;
+  const replies = { 'automations/automations_list': [
     { ...actual, id: 'auto_1', name: 'Scheduled' },
     { ...actual, id: 'auto_2', name: 'Disabled', enabled: false },
     { ...actual, id: 'auto_3', name: 'Awaiting scheduler', nextRunAt: null },
-  ] } });
+  ] };
+  const h = fixture(t, { rpcReplies: replies, observerOptions: { now: () => at } });
   for (const [i, state] of ['ready', 'ready', 'ready', 'detached', 'deleted'].entries()) {
     addRoutine(h.db, i + 1, state, { binding: state === 'ready' });
   }
@@ -169,6 +172,18 @@ test('next runs follow the verified automation and lose their time when a bindin
   const next = async () => (await h.rpc('todayGet')).upcomingRoutines.map(row => [row.name, row.scheduleState, row.nextRunAt]);
   assert.deepEqual(await next(), [['Scheduled', 'scheduled', now + 1000], ['Disabled', 'unscheduled', null],
     ['Awaiting scheduler', 'unknown', null]]);
+  const previous = await h.rpc('todayGet');
+  at += 5 * 60_000 + 1;
+  const pending = Promise.withResolvers();
+  const records = replies['automations/automations_list'];
+  replies['automations/automations_list'] = () => pending.promise;
+  const refresh = h.rpc('todayRefreshRoutines');
+  const during = await h.rpc('todayGet');
+  assert.equal(during.routinesHealth.checkedAt, now);
+  assert.deepEqual(during.upcomingRoutines, previous.upcomingRoutines);
+  pending.resolve(records.map(row => row.id === 'auto_1' ? { ...row, nextRunAt: at + 1000 } : row));
+  assert.equal((await refresh).checkedAt, at);
+  assert.deepEqual((await next())[0], ['Scheduled', 'scheduled', at + 1000]);
   h.db.exec("UPDATE assistant_routines SET revision=revision+1 WHERE automation_id='auto_1'");
   assert.deepEqual((await next())[0], ['Routine 1', 'unknown', null]);
 });

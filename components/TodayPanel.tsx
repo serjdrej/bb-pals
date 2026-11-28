@@ -3,7 +3,7 @@ import { experimental_useRpcQuery, useBbNavigate, useRpc } from '@get-bb/plugin-
 import { assistantsRpc, type AssistantProfile, type RpcData, type TodaySnapshot } from '../rpc.ts';
 import { fullTime, prChip, todayInputs, workOutcomeLabel, workOutcomeTone } from '../ui-logic.ts';
 import { useInboxWakeup } from '../use-visible-polling.ts';
-import { ActionApprovalCard } from './ActionApprovalCard.tsx';
+import { ActionApprovalCard, ActionApprovalTarget } from './ActionApprovalCard.tsx';
 import { EmergencyPauseBar } from './EmergencyPauseBar.tsx';
 import { TodayTeam } from './TodayTeam.tsx';
 import { TodaySchedule } from './TodaySchedule.tsx';
@@ -51,8 +51,9 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
     <div className="today-decision-copy">
       <small>ОДОБРЕНИЕ L3 · ДО {clockTime(row.expiresAt)}</small><h3>{row.title}</h3>
       <span>{row.assistantName}</span>
+      <ActionApprovalTarget payload={row.payload} />
       <details><summary>План и риск ↗</summary>
-        <ActionApprovalCard payload={row.payload} expiresAt={row.expiresAt}>
+        <ActionApprovalCard payload={row.payload} expiresAt={row.expiresAt} showTarget={false}>
           <span>Push · {pushStates[row.pushState]}</span><ThreadButton id={row.threadId} />
           <label>Заметка к решению
             <textarea rows={2} maxLength={1000} value={note} disabled={action.busy || closed} onChange={e => setNote(e.target.value)} />
@@ -130,13 +131,18 @@ export function TodayPanel({ profiles, statusOf, inboxCount, inboxStale, retryIn
   const [notice, setNotice] = useState('');
   useInboxWakeup(query.refetch, undefined, true, 60_000);
 
-  const warmed = useRef(false);
-  const check = () => void routines.run('routines', () => rpc.call('todayRefreshRoutines', todayInputs.routines()));
-  useEffect(() => {
-    if (warmed.current || !data) return;
-    warmed.current = true;
-    if (data.routinesHealth.checkedAt === null) check();
-  }, [data, check]);
+  const routineFreshnessMs = 5 * 60_000;
+  const lastRoutineRefresh = useRef(-Infinity);
+  async function check() {
+    lastRoutineRefresh.current = Date.now();
+    await routines.run('routines', () => rpc.call('todayRefreshRoutines', todayInputs.routines()));
+  }
+  const checkedAt = data?.routinesHealth.checkedAt;
+  useInboxWakeup(async () => {
+    const now = Date.now();
+    if (now - Math.max(checkedAt ?? -Infinity, lastRoutineRefresh.current) >= routineFreshnessMs) await check();
+  }, { serverNow: data?.asOf ?? 0, nextWakeAt: checkedAt == null ? 0 : checkedAt + routineFreshnessMs },
+    checkedAt !== undefined, 60_000);
 
   if (!data) return <div className="assistants-main-scroll assistants-console">
     {error ? <div role="alert">

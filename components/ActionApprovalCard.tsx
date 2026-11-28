@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { experimental_useRpcQuery, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
 import { approvalFormPayload, assistantsRpc, type ApprovalFormPayload, type ApprovalParameters, type RpcInput } from '../rpc.ts';
-import { approvalFormSubmission } from '../ui-logic.ts';
+import { approvalFormSubmission, approvalTargetDetails } from '../ui-logic.ts';
 
 const labels: Record<ApprovalParameters['kind'], string> = {
   git_commit: 'Создать коммит', git_push: 'Отправить изменения в Git', pr_create: 'Создать pull request',
@@ -9,16 +9,21 @@ const labels: Record<ApprovalParameters['kind'], string> = {
   file_edit: 'Изменить файлы', command: 'Выполнить команду',
 };
 
-export function ActionApprovalCard({ payload, expiresAt, children }: {
-  payload: ApprovalParameters; expiresAt: number; children?: ReactNode;
+export function ActionApprovalTarget({ payload }: { payload: ApprovalParameters }) {
+  const destination = approvalTargetDetails(payload);
+  return <div className="assistants-approval-target" aria-label="Цель">
+    {labels[payload.kind]}{destination && ' · ' + destination}
+  </div>;
+}
+
+export function ActionApprovalCard({ payload, expiresAt, showTarget = true, children }: {
+  payload: ApprovalParameters; expiresAt: number; showTarget?: boolean; children?: ReactNode;
 }) {
-  const { kind, title, plan, risk, files, diffExcerpt, target, rollback } = payload;
-  const destination = [target?.repo, target?.prNumber === undefined ? null : '#' + target.prNumber,
-    target?.ref, target?.headSha, kind === 'pr_merge' ? target?.mergeMethod ?? 'squash' : null].filter(Boolean);
+  const { title, plan, risk, files, diffExcerpt, rollback } = payload;
   const expires = new Date(expiresAt);
   return <section className="assistants-approval" aria-label="Запрос одобрения">
-    <header><strong>{title}</strong><span>{labels[kind]}</span></header>
-    {destination.length > 0 && <div className="assistants-approval-target" aria-label="Цель">{destination.join(' · ')}</div>}
+    <header><strong>{title}</strong></header>
+    {showTarget && <ActionApprovalTarget payload={payload} />}
     <div><strong>План</strong><ol>{plan.map((step, index) => <li key={index}>{step}</li>)}</ol></div>
     {!!files?.length && <details><summary>Затронутые файлы ({files.length})</summary>
       <ul>{files.map((file, index) => <li key={index}><code>{file}</code></li>)}</ul>

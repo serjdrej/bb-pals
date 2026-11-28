@@ -282,3 +282,64 @@ test('manual workStart reuses the card link when an autonomous reservation wins'
   assert.equal(result.threadId, accepted.threadId);
   assert.equal(h.threads.spawn.mock.callCount(), 1);
 });
+
+for (const stale of [false, true]) {
+  test(stale ? 'reservation expires during a sustained BB outage' : 'confirmed binding mismatch releases reservation immediately', async t => {
+    const h = await autonomyFixture(t, { maxParallel: 1 });
+    t.mock.method(h.threads, 'spawn', input => h.autoSpawn(input, { afterDispatch() { throw Error('lost ACK'); } }));
+    const result = await h.invokeTool(tools.launch, h.task);
+    assert.equal(result.status, 'uncertain');
+    const meta = h.threads.experimental_listPluginMetadata;
+    t.mock.method(h.threads, 'experimental_listPluginMetadata', async ({ threadIds }) => {
+      if (threadIds.some(id => id.startsWith('thr_auto_'))) throw Object.assign(Error('BB unavailable'), { status: 503 });
+      return meta({ threadIds });
+    });
+    await h.tick();
+    assert.equal(h.launchRow(result.decisionId).state, 'submitting');
+    assert.equal((await h.invokeTool(tools.status, {})).activeSlots, 1);
+    if (stale) h.advance(ticketTtlMs + 1);
+    else {
+      h.threads.experimental_listPluginMetadata = meta;
+      h.metadata.delete(h.rows.at(-1).id);
+    }
+    await h.tick();
+    const decision = await h.rpc('decisionGet', { decisionId: result.decisionId });
+    assert.equal(decision.outcome, 'expired');
+    assert.match(decision.reason, stale ? /Истёк срок сверки/ : /не подтвердил привязку/);
+    assert.equal(h.launchRow(result.decisionId).state, 'failed');
+    assert.equal(h.launchRow(result.decisionId).claim_ticket, null);
+    assert.equal((await h.invokeTool(tools.status, {})).activeSlots, 0);
+    assert.equal(h.threads.spawn.mock.callCount(), 1);
+  });
+}
+
+test('quota sweeps revisit preflight only for a changed observation, known reset or expired sample', async t => {
+  const h = await autonomyFixture(t);
+  const branches = t.mock.method(h.sdk.projects, 'branches');
+  const start = h.now();
+  h.db.prepare(`INSERT INTO assistant_quota_snapshots(resource_id,plugin_id,provider_id,host_id,status,remaining_pct,
+    observed_at,fetched_at,raw_json,resets_at) VALUES ('quota','provider','codex','host_test','ok',1,?,?,'[]',?)`)
+    .run(start, start, start + 3 * 60_000);
+  const result = await h.invokeTool(tools.launch, h.task);
+  assert.equal(result.status, 'deferred');
+  assert.equal(branches.mock.callCount(), 1);
+  h.advance(60_000);
+  await h.tick();
+  await h.tick();
+  assert.equal(branches.mock.callCount(), 1);
+  h.db.prepare('UPDATE assistant_quota_snapshots SET observed_at=?').run(h.now());
+  await h.tick();
+  assert.equal(branches.mock.callCount(), 2);
+  h.advance(2 * 60_000);
+  await h.tick();
+  assert.equal(branches.mock.callCount(), 3);
+  h.db.prepare('UPDATE assistant_quota_snapshots SET resets_at=?').run(h.now() + 60 * 60_000);
+  h.advance(60_000);
+  h.db.prepare('UPDATE assistant_quota_snapshots SET observed_at=?').run(h.now());
+  await h.tick();
+  assert.equal(branches.mock.callCount(), 4);
+  h.advance(15 * 60_000 + 1);
+  await h.tick();
+  assert.equal(branches.mock.callCount(), 5);
+  assert.equal(h.launchRow(result.decisionId).state, 'linked');
+});

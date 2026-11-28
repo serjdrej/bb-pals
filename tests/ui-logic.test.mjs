@@ -7,7 +7,7 @@ import { assistantsThreadTabRef } from '../handoff-target.ts';
 import { createHandoffChannel, newHandoffDraft, stashHandoffDraft, takeHandoffDraft } from '../handoff-store.ts';
 import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
 import {
-  appliedRoutineState, approvalFormSubmission, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
+  appliedRoutineState, approvalFormSubmission, approvalTargetDetails, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
   builderInputs, editBlueprintProfile, finishSidebarDrag, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
   prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
@@ -29,6 +29,19 @@ test('routine time distinguishes unchecked, disabled, same-day and later launche
   assert.equal(routineTime({ nextRunAt: null, scheduleState: 'unscheduled' }, at), 'Без расписания');
   assert.equal(routineTime({ nextRunAt: at, scheduleState: 'scheduled' }, at), '16:00');
   assert.match(routineTime({ nextRunAt: at + 86400000, scheduleState: 'scheduled' }, at), /28.*16:00/);
+});
+
+test('approval targets show the exact repository, PR, branch, SHA and applicable merge method', () => {
+  const scope = { title: 'Approve', plan: ['Check'], risk: 'Low',
+    target: { repo: 'acme/widgets', prNumber: 42, ref: 'refs/heads/fix', headSha: 'a'.repeat(40) } };
+  const destination = 'acme/widgets · #42 · refs/heads/fix · ' + scope.target.headSha;
+  assert.equal(approvalTargetDetails({ ...scope, kind: 'pr_merge' }), destination + ' · squash');
+  assert.equal(approvalTargetDetails({ ...scope, kind: 'pr_merge', target: { ...scope.target, mergeMethod: 'rebase' } }),
+    destination + ' · rebase');
+  assert.equal(approvalTargetDetails({ ...scope, kind: 'pr_ready' }), destination + ' · без слияния');
+  assert.equal(approvalTargetDetails({ ...scope, kind: 'git_commit', target: { ref: 'feature' } }), 'feature');
+  assert.equal(approvalTargetDetails({ ...scope, kind: 'pr_create', target: { repo: 'acme/widgets', ref: 'feature' } }),
+    'acme/widgets · feature');
 });
 
 test('today and decisions routes support the dashboard and a validated assistant filter', () => {

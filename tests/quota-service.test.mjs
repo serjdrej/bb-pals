@@ -71,7 +71,7 @@ test('quota discovers providers, namespaces source resource IDs, and caps the to
   assert.equal(new Set(first.items.map(row => row.resourceId)).size, 6);
   const local = first.items.find(row => row.providerId === 'codex' && row.hostId === 'host_test');
   assert.deepEqual([local.status, local.remainingPct, local.resetsAt, local.observedAt, local.fetchedAt],
-    ['ok', 26, at + 20_000, at, at]);
+    ['ok', 26, at + 60_000, at, at]);
   assert.equal(first.items.find(row => row.providerId === 'acp-antigravity-lm').remainingPct, 0);
   assert.equal(first.items.find(row => row.providerId === 'acp-antigravity-acp').hostId, null);
   assert.equal(first.items.find(row => row.providerId === 'acp-antigravity-failed').status, 'error');

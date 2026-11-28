@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { autonomyToolNames as tools, rootToolNames } from '../work-roles.ts';
-import { assistantId } from './fixtures.mjs';
+import { assistantId, composerRequest } from './fixtures.mjs';
 import { autonomyFixture, flush } from './server-fixture.mjs';
 
 async function fixture(t, options) {
@@ -49,7 +49,7 @@ test('root digest is the configured SOP, ordered memory and exact tool set at ev
       ...(level >= 'L2' ? [tools.launch] : [])]);
     assert.equal((await h.status()).preparedDigest, wanted.desiredDigest);
     await h.active();
-    assert.equal((await h.status()).status, level === 'L0' ? 'fresh' : 'stale');
+    assert.equal((await h.status()).status, 'stale');
     await h.idle();
   }
   const changed = await h.rpc('memoryPut', { assistantId, blockId: 'a', expectedRevision: 0, key: 'memory-a', title: 'a',
@@ -67,10 +67,14 @@ test('root digest is the configured SOP, ordered memory and exact tool set at ev
 
 test('the first configured turn of a new root confirms freshness', async t => {
   const h = await fixture(t);
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=NULL WHERE id=?').run(assistantId);
+  h.rows.splice(h.rows.indexOf(h.root), 1);
+  const { threadId } = await h.call('start', { id: assistantId, request: composerRequest });
+  const thread = h.rows.find(row => row.id === threadId);
   const before = await h.status();
   assert.deepEqual([before.status, before.confirmedDigest], ['unknown', null]);
-  h.configureRoot();
-  await h.active();
+  h.configure({ thread, pluginMetadata: h.metadata.get(thread.id) });
+  await h.emit('thread.active', { thread });
   const fresh = await h.status();
   assert.deepEqual([fresh.status, fresh.confirmedDigest, fresh.canRelease, fresh.presumedByIdleReaper],
     ['fresh', before.desiredDigest, false, false]);
@@ -79,6 +83,7 @@ test('the first configured turn of a new root confirms freshness', async t => {
 
 test('release is rejected and a normal configure leaves an existing root stale', async t => {
   const h = await fixture(t);
+  assert.ok((await h.apply((await h.status()).desiredDigest)).ok);
   h.configureRoot();
   await h.active();
   await h.idle();
@@ -89,7 +94,7 @@ test('release is rejected and a normal configure leaves an existing root stale',
   assert.equal(rejected.code, 'INVALID_CONFIG');
   assert.equal(rejected.message, 'На текущей версии BB обновление настроек требует сброса контекста.');
   assert.equal(h.threads.stop.mock.callCount(), 0);
-  assert.equal(h.threads.clearContext.mock.callCount(), 0);
+  assert.equal(h.threads.clearContext.mock.callCount(), 1);
   assert.equal(h.db.prepare('SELECT pending_apply_at FROM assistant_root_sessions').get().pending_apply_at, null);
   assert.deepEqual(await h.status(), before);
 
@@ -217,6 +222,7 @@ test('configure and active before an unacknowledged clear cannot confirm freshne
 test('idle reaper timeout does not confirm a new SOP or read the idle timeout setting', async t => {
   const h = await fixture(t);
   const config = t.mock.method(h.sdk.system, 'config', async () => ({ generalSettings: { idleProviderSessionTimeoutMinutes: 5 } }));
+  assert.ok((await h.apply((await h.status()).desiredDigest)).ok);
   h.configureRoot();
   await h.active();
   h.advance(61_000);
@@ -229,7 +235,7 @@ test('idle reaper timeout does not confirm a new SOP or read the idle timeout se
   await h.idle();
   const stale = await h.status();
   assert.deepEqual([stale.status, stale.presumedByIdleReaper], ['stale', false]);
-  assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, 'thread_start');
+  assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, 'clear');
   assert.equal(config.mock.callCount(), 0);
 });
 
@@ -277,4 +283,20 @@ test('a concurrent SOP edit invalidates the expected digest before any SDK mutat
   assert.equal((await request).code, 'CONFLICT');
   assert.equal(h.threads.clearContext.mock.callCount(), 0);
   assert.equal((await h.status()).status, 'stale');
+});
+
+test('a historical root with an old session stays unknown until clear is confirmed', async t => {
+  const h = await fixture(t);
+  h.db.exec('DELETE FROM assistant_root_sessions');
+  assert.equal(h.configureRoot().tools.includes(tools.status), true);
+  await h.active();
+  await h.idle();
+  assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, null);
+  const current = await h.status();
+  assert.deepEqual([current.status, current.canClear], ['unknown', true]);
+  assert.ok((await h.apply(current.desiredDigest)).ok);
+  h.configureRoot();
+  await h.active();
+  assert.equal((await h.status()).status, 'fresh');
+  assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, 'clear');
 });

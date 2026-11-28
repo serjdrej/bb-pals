@@ -119,7 +119,7 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
       const expiresAt = previous?.expires_at ?? (outcome === 'deferred' ? at + deferredTtlMs : null);
       const audit = { admission: {
         usedToday, dailyBudget: state.dailyBudget, localDayStart, timezone,
-        activeSlots, maxParallel: global.maxParallel, quota, quotaFloorPct: state.quotaFloorPct,
+        activeSlots, maxParallel: global.maxParallel, quota, providerId: target.model?.providerId ?? null, hostId: target.hostId, quotaFloorPct: state.quotaFloorPct,
       } };
       const taskAndAudit = { ...task, ...audit };
       const metadata = outcome === 'rejected' ? audit
@@ -250,21 +250,22 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
       .all() as { request_id: string; id: string; thread_id: string | null; outcome: string; created_at: number; assistant_id: string }[];
     for (const row of rows) {
       if (disposed || inFlight.get(row.id) === row.request_id) continue;
-      if (row.thread_id && row.outcome === 'allowed') {
-        const thread = await bb.sdk.threads.get({ threadId: row.thread_id, signal: AbortSignal.timeout(5000) })
-          .catch(error => (error as { status?: number })?.status === 404 ? 'gone' as const : null);
-        if (!thread) continue;
-        if (thread !== 'gone' && thread.deletedAt == null) {
-          await work.get({ requestId: row.request_id }).catch(() => {});
-          continue;
-        }
-      } else if (now() - row.created_at <= ticketTtlMs) continue;
+      const expiresAt = row.created_at + ticketTtlMs;
+      let reason: string | undefined;
+      const remaining = expiresAt - now();
+      if (remaining > 0 && row.thread_id && row.outcome === 'allowed') {
+        const signal = AbortSignal.timeout(Math.min(5000, remaining));
+        const result = await work.get({ requestId: row.request_id }, signal).catch(() => null);
+        if (result?.state === 'linked') continue;
+        if (result?.state === 'uncertain') reason = 'BB не подтвердил привязку треда к автономному запуску.';
+      }
+      if (!reason && now() < expiresAt) continue;
       if (disposed) return;
       const released = transaction(() => {
         if (!db.prepare(`UPDATE assistant_work_launches SET state='failed',claim_ticket=NULL,updated_at=?
           WHERE request_id=? AND state IN ('reserved','submitting')`).run(now(), row.request_id).changes) return;
         db.prepare(`UPDATE assistant_decisions SET outcome='expired',reason=?,ticket=NULL,claim_ticket=NULL,updated_at=?
-          WHERE id=? AND outcome IN ('allowed','pending')`).run('BB не подтвердил тред до истечения допуска.', now(), row.id);
+          WHERE id=? AND outcome IN ('allowed','pending')`).run(reason ?? 'Истёк срок сверки резерва автономного запуска с BB.', now(), row.id);
         return true;
       });
       if (released) notify(row.assistant_id, inboxTags);
@@ -294,7 +295,15 @@ export function autonomyGate(bb: BbPluginApi, db: Database, transaction: Transac
           });
           notify(row.assistant_id, inboxTags);
         } else if (!readGlobalAutonomy(db).paused) {
-          await requestAutonomousLaunch({ ...task, assistantId: row.assistant_id }, undefined, row.id, recheck || row.policy === 'quota');
+          const quotaDeferred = row.policy === 'quota';
+          if (quotaDeferred && !recheck && (row.deferred_until ?? Infinity) > at) {
+            const { admission } = JSON.parse(row.metadata_json) as { admission?: {
+              providerId?: string; hostId?: string; quota?: { observedAt: number };
+            } };
+            if (admission?.providerId && admission.hostId && admission.quota?.observedAt ===
+              readAdmissionQuota(db, admission.providerId, admission.hostId, at)?.observedAt) continue;
+          }
+          await requestAutonomousLaunch({ ...task, assistantId: row.assistant_id }, undefined, row.id, recheck || quotaDeferred);
         }
       } catch (error) {
         if (error instanceof WatchFault && (error.code === 'NOT_FOUND' || error.code === 'FORBIDDEN')) {

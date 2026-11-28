@@ -85,8 +85,9 @@ function expose<T>(value: T) {
 }
 
 export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, adapter: Adapter, invalidate: Invalidate, {
-  github = runWatchGh, now = Date.now, legacyBusy = (_id: string) => false, onWatcherCommit, confirmedRoots,
+  github = runWatchGh, now = Date.now, legacyBusy = (_id: string) => false, onWatcherCommit, onOperationFinished, confirmedRoots,
 }: { github?: typeof runWatchGh; now?: () => number; legacyBusy?: (id: string) => boolean; onWatcherCommit?: () => void;
+  onOperationFinished?: (assistantId: string) => void;
   confirmedRoots: (threads: Thread[]) => Promise<Map<string, Thread>> }) {
   const active = new Set<string>();
   const dry = new Map<string, DryJob>();
@@ -576,6 +577,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     } finally {
       active.delete(row.id);
       notify(row.assistant_id);
+      onOperationFinished?.(row.assistant_id);
     }
   }
 

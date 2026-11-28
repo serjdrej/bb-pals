@@ -1,5 +1,6 @@
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
+import { quotaFreshnessMs } from './autonomy-policy.ts';
 import { hashDto, type Database, type Invalidate, type Transaction } from './assistant-storage.ts';
 import { entityId, type RpcData } from './rpc.ts';
 
@@ -28,7 +29,6 @@ const measurement = z.object({
 type Snapshot = RpcData<'quotaList'>['items'][number];
 const fields = `resource_id AS resourceId,plugin_id AS pluginId,provider_id AS providerId,host_id AS hostId,
   status,remaining_pct AS remainingPct,resets_at AS resetsAt,observed_at AS observedAt,fetched_at AS fetchedAt`;
-const freshnessMs = 15 * 60_000;
 const refreshTimeoutMs = 45_000;
 
 export function readAdmissionQuota(db: Database, providerId: string, hostId: string, now: number) {
@@ -37,7 +37,7 @@ export function readAdmissionQuota(db: Database, providerId: string, hostId: str
     FROM assistant_quota_snapshots WHERE provider_id=? AND (host_id=? OR host_id IS NULL)
     AND status='ok' AND remaining_pct IS NOT NULL AND observed_at BETWEEN ? AND ?
     ORDER BY host_id IS NOT NULL DESC,remaining_pct,observed_at DESC,resource_id LIMIT 1`)
-    .get(providerId, hostId, now - freshnessMs, now) as
+    .get(providerId, hostId, now - quotaFreshnessMs, now) as
     Pick<Snapshot, 'remainingPct' | 'observedAt' | 'resetsAt'> | undefined ?? null;
 }
 
@@ -98,10 +98,11 @@ export function quotaService(bb: BbPluginApi, db: Database, transaction: Transac
       } catch { /* Report a failed resource independently of the rest of the source. */ }
       const fetchedAt = now(), usage = response?.usage;
       const windows = usage?.status === 'ok' ? usage.windows.filter(window => knownKinds.has(window.kind)) : [];
-      const resets = windows.map(window => window.resetsAt === null ? NaN : Date.parse(window.resetsAt))
-        .filter(reset => reset > fetchedAt);
+      const remainingPct = windows.length ? Math.max(0, 100 - Math.max(...windows.map(window => window.usedPercent))) : null;
+      const resets = windows.filter(window => Math.max(0, 100 - window.usedPercent) === remainingPct)
+        .map(window => window.resetsAt === null ? NaN : Date.parse(window.resetsAt)).filter(reset => reset > fetchedAt);
       return { pluginId, item, response, status: usage?.status === 'ok' && !windows.length ? 'unknown' : usage?.status ?? 'error',
-        remainingPct: windows.length ? Math.max(0, 100 - Math.max(...windows.map(window => window.usedPercent))) : null,
+        remainingPct,
         resetsAt: resets.length ? Math.min(...resets) : null, fetchedAt, windows };
     });
     if (lifetime.signal.aborted) return;
@@ -137,7 +138,7 @@ export function quotaService(bb: BbPluginApi, db: Database, transaction: Transac
   bb.onDispose(() => { clearTimeout(startup); lifetime.abort(); });
   function cached(at = now()): RpcData<'quotaList'> {
     const items = (read.all() as Snapshot[]).map(row => row.status === 'ok' &&
-      (row.observedAt === null || row.observedAt < at - freshnessMs || row.observedAt > at)
+      (row.observedAt === null || row.observedAt < at - quotaFreshnessMs || row.observedAt > at)
       ? { ...row, status: 'unknown' as const, remainingPct: null, resetsAt: null } : row);
     return { items };
   }

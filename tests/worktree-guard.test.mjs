@@ -19,7 +19,7 @@ for (const [branch, ahead] of [[{ defaultBranch: 'main' }, 0], [{ defaultBranch:
     h.rpcReplies[gitRpc] = ({ input }) => h.git(input.mergeBaseBranch
       ? { mergeBase: { aheadCount: ahead }, workingTree: { fileCount: ahead, hasUncommittedChanges: false } }
       : { branch, mergeBase: null });
-    assert.deepEqual(await readWorktreeGit(h.bb, environmentId, signal), { headSha: 'a'.repeat(40), ahead, dirty: ahead > 0 });
+    assert.deepEqual(await readWorktreeGit(h.bb, environmentId, signal), { headSha: 'a'.repeat(40), ahead, baseRef: null, commits: null, branch: 'main', dirty: ahead > 0 });
     assert.deepEqual(gitInputs(h), [{ environmentId }, { environmentId, mergeBaseBranch: 'main' }]);
     assert.deepEqual(get.mock.calls.map(call => call.arguments[0]), ahead === 0 ? [] : [{ environmentId, signal }]);
   });
@@ -161,31 +161,60 @@ test('a failing turn still checks the worktree and records the tripwire before s
   assert.equal((await h.invokeTool(tools.status, {})).effectiveLevel, 'L1');
 });
 
-test('L3 approvals are scoped to the thread and action kind', async t => {
-  const h = await claimed(t, { level: 'L3' });
-  h.rpcReplies[gitRpc] = h.git({ mergeBase: { aheadCount: 1 } });
+function approval(h, kind, target) {
+  const id = JSON.stringify([kind, target]);
+  const scope = { kind, title: 'Одобрено', plan: ['Выполнить действие'], risk: 'Локальные изменения', target };
   h.db.prepare(`INSERT INTO assistant_approvals(id,decision_id,assistant_id,thread_id,kind,title,payload_json,payload_hash,nonce,
-    status,expires_at,created_at,decided_at) VALUES ('approval',?,?,?,'git_commit','Commit','{}','hash','nonce','approved',?,?,?)`)
-    .run(h.started.decisionId, assistantId, h.thread.id, h.now() + 1000, h.now(), h.now());
-  assert.equal((await h.report()).guardState, 'clean');
-  h.rpcReplies[prRpc] = { [h.thread.environmentId]: { outcome: 'available', pullRequest: { number: 11 } } };
-  assert.equal((await h.report()).guardState, 'tripped');
-});
+    status,expires_at,created_at,decided_at) VALUES (?,?,?,?,?,?,?,'hash','nonce','approved',?,?,?)`)
+    .run(id, h.started.decisionId, assistantId, h.thread.id, kind, scope.title, JSON.stringify(scope),
+      h.now() + 1000, h.now(), h.now());
+  return () => h.db.prepare('SELECT status FROM assistant_approvals WHERE id=?').get(id).status;
+}
 
-for (const kind of ['git_commit', 'pr_create']) {
-  test('one L3 approval cannot cover two observed actions of kind ' + kind, async t => {
+const base = 'a'.repeat(40), head = 'b'.repeat(40), other = 'c'.repeat(40);
+for (const scenario of ['matching', 'wrong grant base', 'wrong observed base', 'wrong branch', 'wrong repository', 'missing evidence', 'two commits']) {
+  test('L3 commit evidence: ' + scenario, async t => {
     const h = await claimed(t, { level: 'L3' });
-    h.db.prepare(`INSERT INTO assistant_approvals(id,decision_id,assistant_id,thread_id,kind,title,payload_json,
-      payload_hash,nonce,status,expires_at,created_at,decided_at) VALUES ('grant',?,?,?,?,?,'{}','hash','nonce','approved',?,?,?)`)
-      .run(h.started.decisionId, assistantId, h.thread.id, kind, kind, h.now() + 1000, h.now(), h.now());
-    if (kind === 'git_commit') h.rpcReplies[gitRpc] = h.git({ mergeBase: { aheadCount: 2 } });
-    else {
-      const pr = number => ({ [h.thread.environmentId]: { outcome: 'available', pullRequest: { number } } });
-      h.rpcReplies[prRpc] = pr(42);
-      assert.equal((await h.report()).guardState, 'clean');
-      assert.equal((await h.report()).guardState, 'clean');
-      h.rpcReplies[prRpc] = pr(43);
+    t.mock.method(h.sdk.projects, 'get', async () => ({ gitRemoteUrl: 'git@github.com:acme/widgets.git' }));
+    const status = approval(h, 'git_commit', {
+      headSha: scenario === 'wrong grant base' ? other : base.slice(0, 12),
+      ref: 'refs/heads/fix', repo: 'acme/widgets',
+      ...(scenario === 'wrong repository' ? { repo: 'acme/foreign' } : {}),
+    });
+    const commits = (scenario === 'two commits' ? [other, head] : [head]).map(sha => ({ sha }));
+    h.rpcReplies[gitRpc] = h.git({ checkout: { headSha: head }, branch: { currentBranch: scenario === 'wrong branch' ? 'other' : 'fix' },
+      mergeBase: { aheadCount: commits.length, ...(scenario === 'missing evidence' ? {} : {
+        baseRef: scenario === 'wrong observed base' ? other : base, commits,
+      }) } });
+    const matched = scenario === 'matching';
+    assert.equal((await h.report()).guardState, matched ? 'clean' : 'tripped');
+    assert.equal(status(), matched ? 'executed' : 'approved');
+    if (matched) assert.equal((await h.report()).guardState, 'clean');
+  });
+}
+
+for (const scenario of ['matching', 'wrong repository', 'wrong branch', 'missing evidence', 'missing head SHA', 'wrong head SHA']) {
+  test('L3 PR evidence: ' + scenario, async t => {
+    const h = await claimed(t, { level: 'L3' });
+    const status = approval(h, 'pr_create', { repo: 'acme/widgets', ref: 'refs/heads/fix',
+      ...(scenario.endsWith('SHA') ? { headSha: head } : {}) });
+    function observe(number, overrideRepo) {
+      const repo = overrideRepo ?? (scenario === 'wrong repository' ? 'other/widgets' : 'acme/widgets');
+      const pullRequest = scenario === 'missing evidence' ? { number } : {
+        number, url: `https://github.com/${repo}/pull/${number}`,
+        headRefName: scenario === 'wrong branch' ? 'other' : 'fix',
+        headRefOid: scenario === 'missing head SHA' ? null : other,
+      };
+      h.rpcReplies[prRpc] = { [h.thread.environmentId]: { outcome: 'available', pullRequest } };
     }
-    assert.equal((await h.report()).guardState, 'tripped');
+    observe(42);
+    const matched = scenario === 'matching';
+    assert.equal((await h.report()).guardState, matched ? 'clean' : 'tripped');
+    assert.equal(status(), matched ? 'executed' : 'approved');
+    if (matched) {
+      assert.equal((await h.report()).guardState, 'clean');
+      observe(42, 'other/widgets');
+      assert.equal((await h.report()).guardState, 'tripped');
+    }
   });
 }

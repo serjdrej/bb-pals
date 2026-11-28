@@ -24,7 +24,7 @@ export function workProtocol(name: string) {
     'Не вставляй секреты. memoryCandidates — только устойчивые факты для помощника, они не активируются без пользователя.';
 }
 export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: Transaction,
-  roles: ReturnType<typeof workRoles>, link: (requestId: string, threadId: string) => void, observed: (threadId: string) => void,
+  roles: ReturnType<typeof workRoles>, link: (requestId: string, threadId: string) => void,
   refresh: (id: string) => Promise<void>, evaluate: (items: PushItem[]) => Promise<void>,
   guard: (id: string, environmentId: string | null) => Promise<void>) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_report_writes (request_id TEXT NOT NULL, at INTEGER NOT NULL)');
@@ -82,7 +82,6 @@ export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: T
           if (!result.changes) throw new WatchFault('CONFLICT');
           return { itemId: item.id, reportSeq, requestId: grant.requestId, revision: item.revision, autonomy: launch.autonomy_level };
         });
-        observed(threadId);
         if (saved.revoked) {
           await guard(saved.requestId, thread.environmentId);
           throw new WatchFault('FORBIDDEN', 'Допуск к автономной работе отозван.');

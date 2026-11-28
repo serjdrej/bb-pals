@@ -1,25 +1,30 @@
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const bundles = ['dist/app.css', 'dist/app.js', 'dist/server.js'];
+const pack = cwd => JSON.parse(execSync('npm pack --dry-run --ignore-scripts --json', { cwd, encoding: 'utf8' }))[0];
 
 test('package and both lockfile entries use the Pals name and version', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   for (const manifest of [pkg, lock, lock.packages['']]) {
     assert.equal(manifest.name, 'bb-plugin-bb-pals');
-    assert.equal(manifest.version, '0.6.4');
+    assert.equal(manifest.version, '0.6.5');
   }
   assert.equal(pkg.bb.name, 'Pals');
   assert.equal(Object.hasOwn(pkg.scripts, 'prebuild'), false);
 });
 
-test('npm packs the Pals bundles, evaluator and architect skill', t => {
+test('npm files rules include declared paths and exclude development files', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'bb-pals-pack-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const required = ['dist/server.js', 'dist/app.js', 'dist/app.css', 'skills/assistant-architect/SKILL.md',
+  const required = ['dist/sample.js', 'skills/assistant-architect/SKILL.md',
     'watch-evaluator.ts', 'mention-provider.ts'];
   const excluded = ['automation/bb-watch.mjs', 'automation/bb-watch.d.mts', 'scripts/check-watch-sha.mjs',
     'automation/bb-watch-memory.json', 'tests/data/bb-watch-v0.4.txt', 'tests/data/bb-watch-v0.5.0.txt',
@@ -30,10 +35,20 @@ test('npm packs the Pals bundles, evaluator and architect skill', t => {
     mkdirSync(dirname(join(cwd, file)), { recursive: true });
     writeFileSync(join(cwd, file), '');
   }
-  const [pack] = JSON.parse(execSync('npm pack --dry-run --ignore-scripts --json', { cwd, encoding: 'utf8' }));
-  assert.equal(pack.filename, 'bb-plugin-bb-pals-0.6.4.tgz');
-  const files = new Set(pack.files.map(file => file.path));
+  const result = pack(cwd);
+  assert.equal(result.filename, 'bb-plugin-bb-pals-0.6.5.tgz');
+  const files = new Set(result.files.map(file => file.path));
   for (const file of required) assert.ok(files.has(file), file);
   for (const file of excluded) assert.ok(!files.has(file), file);
-  assert.deepEqual([...files].filter(file => file.startsWith('dist/')).sort(), ['dist/app.css', 'dist/app.js', 'dist/server.js']);
+});
+
+test('real build artifacts are nonempty and pack without test files', { skip: !existsSync(join(root, 'dist')) && 'Run npm run build first' }, () => {
+  const result = pack(root);
+  assert.equal(result.filename, 'bb-plugin-bb-pals-0.6.5.tgz');
+  const files = result.files.map(file => file.path);
+  for (const file of bundles) {
+    assert.ok(files.includes(file), file);
+    assert.ok(statSync(join(root, file)).size > 0, file);
+  }
+  assert.ok(!files.some(file => /(?:^|\/)(?:tests?|__tests__)\/|\.(?:test|spec)\.[^.]+$/.test(file)));
 });

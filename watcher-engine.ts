@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { evaluateAlerts, type DryRunDependencies, type WatchEvent } from './watch-evaluator.ts';
 import { WatchFault } from './automations-adapter.ts';
-import { watchConfig, watchAlert, type WatchConfig } from './rpc.ts';
+import { watchConfig, githubSourceMatches, type WatchConfig } from './rpc.ts';
 
 const legacyRepo = 'get-bb/bb';
 const snapshotLimit = 4 * 1024 * 1024;
@@ -63,16 +63,6 @@ function pullTarget(ref: string) {
   return { repo: name, number };
 }
 
-function validUrl(url: string, repo: string, path: string) {
-  if (!watchAlert.safeParse({ kind: 'release', url, repo, text: '' }).success) return false;
-  const parsed = new URL(url);
-  try {
-    return !parsed.search && !parsed.hash && decodeURIComponent(parsed.pathname.split('/').slice(3).join('/')) === path;
-  } catch {
-    return false;
-  }
-}
-
 function lowerMap<T>(entries: [string, T][]) {
   return new Map(entries.map(([key, value]) => [key.toLowerCase(), value]));
 }
@@ -86,11 +76,11 @@ export function parseSnapshot(contents: string | Uint8Array | null) {
   const releases = Object.entries(value.releases ?? {});
   const pulls = Object.entries(value.pulls);
   if (lowerMap(releases).size !== releases.length || lowerMap(pulls).size !== pulls.length ||
-    (value.release && !validUrl(value.release.url, legacyRepo, 'releases/tag/' + value.release.tag)) ||
-    releases.some(([name, release]) => !validUrl(release.url, name, 'releases/tag/' + release.tag)) ||
+    (value.release && !githubSourceMatches(value.release.url, legacyRepo, 'releases/tag/' + value.release.tag)) ||
+    releases.some(([name, release]) => !githubSourceMatches(release.url, name, 'releases/tag/' + release.tag)) ||
     pulls.some(([ref, pull]) => {
       const target = pullTarget(ref);
-      return !validUrl(pull.url, target.repo, 'pull/' + target.number);
+      return !githubSourceMatches(pull.url, target.repo, 'pull/' + target.number);
     })) throw new WatchFault('INVALID_SNAPSHOT');
   return value;
 }
@@ -121,12 +111,12 @@ export async function collect(config: WatchConfig, runGh: DryRunDependencies['ru
   const jobs = [
     ...config.releases.map(name => async () => {
       const data = release.safeParse(await github(['api', `repos/${name}/releases/latest`, '--jq', releaseFields]));
-      if (!data.success || !validUrl(data.data.url, name, 'releases/tag/' + data.data.tag)) throw new WatchFault('GITHUB');
+      if (!data.success || !githubSourceMatches(data.data.url, name, 'releases/tag/' + data.data.tag)) throw new WatchFault('GITHUB');
       releases[name] = data.data;
     }),
     ...config.pulls.map(({ repo, number }) => async () => {
       const data = prResponse.safeParse(await github(['pr', 'view', String(number), '--repo', repo, '--json', prFields]));
-      if (!data.success || !validUrl(data.data.url, repo, 'pull/' + number)) throw new WatchFault('GITHUB');
+      if (!data.success || !githubSourceMatches(data.data.url, repo, 'pull/' + number)) throw new WatchFault('GITHUB');
       const pr = data.data;
       pulls[`${repo}#${number}`] = {
         state: pr.state, url: pr.url, head: pr.headRefOid, reviewDecision: pr.reviewDecision,

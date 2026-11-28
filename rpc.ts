@@ -323,18 +323,23 @@ const approvalDetail = approvalSummary.extend({
 export const approvalTags = ['approvals', 'attention', 'decisions'];
 export const autonomyTag = (assistantId: string) => 'autonomy:' + assistantId;
 const inboxStatus = z.enum(['open', 'snoozed', 'resolved']);
+export function githubSourceMatches(url: string, repo: string, path?: string) {
+  const match = /^https:\/\/github\.com(?::443)?\/([^/]+\/[^/]+)\/(?:pull\/([1-9]\d*)(#(?:discussion_r|issuecomment-|pullrequestreview-)\d+)?|releases\/tag\/([^?#]+))$/.exec(url);
+  if (!match || match[1].toLowerCase() !== repo.toLowerCase() || /[\s\\\p{Cc}]/u.test(url)) return false;
+  if (match[2]) return path === undefined || (!match[3] && path === 'pull/' + match[2]);
+  try {
+    const tag = decodeURIComponent(match[4]);
+    return tag !== '@' && !tag.endsWith('.') && !tag.includes('..') && !tag.includes('@{')
+      && !/[\s\\~^:?*\[\p{Cc}]/u.test(tag) && !/%(?:25)*(?:2e|2f|5c)/i.test(tag)
+      && tag.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))
+      && (path === undefined || path === 'releases/tag/' + tag);
+  } catch { return false; }
+}
+
 export const sourceRef = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('chat') }),
   z.strictObject({ kind: z.literal('github'), repo: githubRepo, url: z.string().max(2048) })
-    .refine(({ repo, url }) => {
-      const match = /^https:\/\/github\.com(?::443)?\/([^/]+\/[^/]+)\/(?:pull\/[1-9]\d*(?:#(?:discussion_r|issuecomment-|pullrequestreview-)\d+)?|releases\/tag\/([\w./%+-]+))$/.exec(url);
-      if (!match || match[1].toLowerCase() !== repo.toLowerCase() || /[\s\\\p{Cc}]/u.test(url)) return false;
-      if (!match[2]) return true;
-      try {
-        const tag = decodeURIComponent(match[2]);
-        return !/[\\?#%\p{Cc}]/u.test(tag) && tag.split('/').every(part => part && part !== '.' && part !== '..');
-      } catch { return false; }
-    }),
+    .refine(({ repo, url }) => githubSourceMatches(url, repo)),
 ]);
 export const workOutcome = z.enum(['done', 'blocked', 'needs_decision', 'needs_input', 'failed', 'settled']);
 const inboxItem = z.strictObject({

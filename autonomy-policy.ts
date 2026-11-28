@@ -3,7 +3,7 @@ import type { AutonomyPolicy } from './rpc.ts';
 const minuteMs = 60_000;
 const hourMs = 60 * minuteMs;
 const dayMs = 24 * hourMs;
-const quotaFreshnessMs = 15 * minuteMs;
+export const quotaFreshnessMs = 15 * minuteMs;
 
 export const autonomyRanks = { L0: 0, L1: 1, L2: 2, L3: 3 } as const;
 export type AutonomyLevel = keyof typeof autonomyRanks;

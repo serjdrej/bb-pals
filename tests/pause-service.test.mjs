@@ -5,7 +5,7 @@ import { recordDecision } from '../decision-log.ts';
 import { fingerprint } from '../routine-service.ts';
 import { watchPilotTarget } from '../watch-service.ts';
 import { autonomyToolNames as tools } from '../work-roles.ts';
-import { assistantId, composerRequest } from './fixtures.mjs';
+import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
 import { autonomyFixture, flush } from './server-fixture.mjs';
 
 function seedRoutines(h) {
@@ -162,4 +162,57 @@ test('resume refuses an archived root even when its paused automation matches th
   const { items } = await h.rpc('pauseResumeRoutines', { epoch: 1, requestId: randomUUID(), routineIds: [ids.pilot] });
   assert.equal(items[0].status, 'archived');
   assert.equal(pilot.enabled, false);
+});
+
+test('retry stops only failed routines in the same epoch and recovers a lost pause ACK', async t => {
+  const h = await autonomyFixture(t);
+  const { ids, records, changes } = seedRoutines(h);
+  const pause = h.rpcReplies['automations/automations_pause'];
+  h.rpcReplies['automations/automations_pause'] = args => {
+    if (args.input.automationId === 'auto_broken') {
+      records.get('auto_broken').enabled = false;
+      throw Error('lost pause ACK');
+    }
+    return pause(args);
+  };
+  const first = await h.rpc('pauseSet', { paused: true, expectedRevision: 0, requestId: randomUUID() });
+  assert.equal(first.routines.find(row => row.routineId === ids.broken).pauseResult, 'failed');
+  const count = changes.length;
+  const retry = { paused: true, expectedRevision: 1, requestId: randomUUID(), stopRunning: false };
+  assert.deepEqual(JSON.parse(JSON.stringify(retry)), retry);
+  const done = await h.rpc('pauseSet', retry);
+  assert.deepEqual(JSON.parse(JSON.stringify(done)), done);
+  assert.deepEqual([done.epoch, done.revision, done.pausedAt], [first.epoch, first.revision, first.pausedAt]);
+  assert.deepEqual(await h.rpc('pauseSet', retry), done);
+  assert.equal(changes.length, count);
+  const recovered = done.routines.find(row => row.routineId === ids.broken);
+  assert.deepEqual([recovered.pauseResult, recovered.wasEnabled], ['paused', true]);
+  assert.deepEqual(done.routines.filter(row => row.routineId !== ids.broken),
+    first.routines.filter(row => row.routineId !== ids.broken));
+});
+
+test('closing an active profile operation automatically retries its failed pause snapshots', async t => {
+  const h = await autonomyFixture(t);
+  const { ids, changes } = seedRoutines(h);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  h.threads.update.mock.mockImplementation(async () => {
+    entered.resolve();
+    await release.promise;
+    return h.root;
+  });
+  const save = h.call('save', { ...profileInput, name: 'Новое имя' });
+  try {
+    await Promise.race([entered.promise, save.then(result => assert.fail(JSON.stringify(result)))]);
+    const stopped = await h.rpc('pauseSet', { paused: true, expectedRevision: 0, requestId: randomUUID() });
+    assert.equal(stopped.routines.find(row => row.routineId === ids.ready).pauseResult, 'failed');
+    assert.equal(changes.length, 0);
+  } finally {
+    release.resolve();
+    await save;
+  }
+  await flush();
+  const resumed = await h.rpc('pauseGet', {});
+  assert.deepEqual([resumed.epoch, resumed.revision, resumed.paused], [1, 1, true]);
+  assert.equal(resumed.routines.find(row => row.routineId === ids.ready).pauseResult, 'paused');
+  assert.equal(changes.filter(row => row.id === 'auto_ready').length, 1);
 });

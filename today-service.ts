@@ -19,7 +19,6 @@ type External = { name: string; nextRunAt: number | null; hasSchedule: boolean; 
 type ActiveWork = TodaySnapshot['activeWork'][number];
 type Result = TodaySnapshot['recentResults'][number];
 const oneDayMs = 86_400_000;
-const routineFreshnessMs = 5 * 60_000;
 
 function bindingKey(row: Routine) {
   return JSON.stringify([row.projectId, row.automationId, row.revision]);
@@ -80,14 +79,13 @@ export function todayService(db: Database, {
   let cached: { at: number; entries: Map<string, { key: string; value: External }> } | undefined;
   let refreshing: Promise<RoutineHealth> | undefined;
 
-  function routineSnapshot(rows: Routine[], pauseState: ReturnType<typeof pause.localSnapshot>, at: number) {
+  function routineSnapshot(rows: Routine[], pauseState: ReturnType<typeof pause.localSnapshot>) {
     const upcomingRoutines: TodaySnapshot['upcomingRoutines'] = [];
-    const external = cached && at - cached.at < routineFreshnessMs ? cached : undefined;
     const snapshots = new Map(pauseState.routines.filter(row => row.resumedAt === null).map(row => [row.routineId, row]));
-    const health: RoutineHealth = { healthyCount: 0, uncheckedCount: 0, checkedAt: external?.at ?? null, issues: [] };
+    const health: RoutineHealth = { healthyCount: 0, uncheckedCount: 0, checkedAt: cached?.at ?? null, issues: [] };
     for (const row of rows) {
       const snapshot = snapshots.get(row.routineId);
-      const measured = external?.entries.get(row.routineId);
+      const measured = cached?.entries.get(row.routineId);
       const value = measured?.key === bindingKey(row) ? measured.value : undefined;
       let problem: RoutineHealth['issues'][number]['problem'] | undefined;
       if (row.state === 'uncertain' || row.uncertain) problem = 'uncertain';
@@ -133,7 +131,7 @@ export function todayService(db: Database, {
     const at = now();
     cached = { at, entries };
     invalidate(['today']);
-    return routineSnapshot(readRoutines(), pause.localSnapshot(0), at).routinesHealth;
+    return routineSnapshot(readRoutines(), pause.localSnapshot(0)).routinesHealth;
   }
 
   return {
@@ -181,7 +179,7 @@ export function todayService(db: Database, {
         team: owners.map(({ assistantId, level, trippedAt }) => ({
           assistantId, effectiveLevel: effectiveLevel(level, trippedAt), tripped: trippedAt !== null,
         })),
-        ...routineSnapshot(routineRows, pauseState, asOf),
+        ...routineSnapshot(routineRows, pauseState),
         budgetAndQuotas: {
           activeSlots: activeAutonomySlots(db), maxParallel, decisionRetentionDays, revision,
           budgets: owners.flatMap(({ assistantId, assistantName, level, dailyBudget, timezone: configured }) => {

@@ -131,7 +131,7 @@ test('v4 indexes scope dedupe by profile and keep a single active launch per ite
   block.run('second', otherId);
 });
 
-test('migration through v9 preserves the profile and all nine pinned SQL hashes', async t => {
+test('migration through v9 preserves the profile and all ten pinned SQL hashes', async t => {
   const { call, db, reload } = harness(t, { legacy: true });
   const expected = [{ ...profileInput, ...initialSop, ...initialProfile, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
   assert.deepEqual(await call('list'), expected);
@@ -146,11 +146,18 @@ test('migration through v9 preserves the profile and all nine pinned SQL hashes'
     autonomy_quota_action: 'wait', autonomy_respect_quiet: 1, autonomy_tripped_at: null, autonomy_tripped_reason: null,
     autonomy_revision: 0, summary: '', archived_at: null,
   });
+  const ledger = () => db.prepare('SELECT * FROM _bb_migrations ORDER BY id').all().map(row => ({ ...row }));
+  const applied064 = ledger();
+  const profile064 = db.prepare('SELECT * FROM assistant_profiles').all();
+  // Reopening a 0.6.4 database must consult the ledger without issuing any SQL migrations.
+  db.exec("UPDATE _bb_migrations SET applied_at=123");
   reload();
   assert.deepEqual(await call('list'), expected);
+  assert.deepEqual(ledger(), applied064.map(row => ({ ...row, applied_at: 123 })));
+  assert.deepEqual(db.prepare('SELECT * FROM assistant_profiles').all(), profile064);
   const hashes = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(r => r.statement_hash);
   assert.equal(hashes.length, 10);
-  assert.deepEqual(hashes.slice(0, 9), [
+  assert.deepEqual(hashes, [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
     '2c38e821433f0c3d7c36d66a3bd5db66d223a7a2f7c6907035fd3c5a182dc356',
@@ -160,6 +167,7 @@ test('migration through v9 preserves the profile and all nine pinned SQL hashes'
     '0d37b7e32556c07eddd8390b6160b90115ce8c8d88daca6fbf5ba70f2f13ac67',
     'cc65e40ac57aba589a002a470bbd73905829ccfee0d70a9555c1ce1407f814f4',
     'ce54a38d86dd9a768d10b44435568896196e1fdad6c2879506e2163f8168874c',
+    '48dffd4c088a99c9c5795e6d565fc8096eee4ba6c92a816f431a01c1871636e2',
   ]);
 });
 

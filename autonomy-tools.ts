@@ -18,6 +18,7 @@ export const diagnosticProtocol = claimProtocol + ' Автономная диа�
   'Не меняй файлы, Git и pull requests.';
 export const approvalProtocol = claimProtocol + ' Для любого изменения или внешнего действия сначала вызови ' +
   'bb_pals_request_approval с точным планом и дождись решения. Выполняй только одобренный объём (scope). ' +
+  'Для git_commit укажи текущий SHA до коммита в target.headSha, для pr_create укажи репозиторий и ветку в target.repo и target.ref. ' +
   'pr_ready и pr_merge выполняет сам плагин. После статуса uncertain запроси проверку результата у пользователя.';
 
 const launchParameters = z.strictObject({

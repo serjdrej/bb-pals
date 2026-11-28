@@ -5,7 +5,7 @@ import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, t
   type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
 import { assistantsRpc, ghPull, handoffExecution, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
-  type ApprovalFormPayload, type AutonomyPolicy, type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
+  type ApprovalFormPayload, type ApprovalParameters, type AutonomyPolicy, type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
 
 export function autonomySaveInput(assistantId: string, expectedRevision: number, requestId: string,
   policy: AutonomyPolicy, confirm: boolean): RpcInput<'autonomySave'> {
@@ -14,6 +14,12 @@ export function autonomySaveInput(assistantId: string, expectedRevision: number,
 
 export function sessionApplyInput(assistantId: string, expectedDigest: string, requestId: string): RpcInput<'sessionApply'> {
   return { assistantId, expectedDigest, mode: 'clear', requestId, confirm: true };
+}
+
+export function approvalTargetDetails({ kind, target }: ApprovalParameters) {
+  return [target?.repo, target?.prNumber === undefined ? null : '#' + target.prNumber, target?.ref, target?.headSha,
+    kind === 'pr_merge' ? target?.mergeMethod ?? 'squash' : kind === 'pr_ready' ? 'без слияния' : null]
+    .filter(Boolean).join(' · ');
 }
 
 export function approvalFormSubmission({ approvalId, nonce, hash }: ApprovalFormPayload,

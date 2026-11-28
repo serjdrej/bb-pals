@@ -70,7 +70,7 @@ test('pause, quota and session RPC schemas are strict and preserve JSON on the w
   ] } }).success, false);
 });
 
-test('Step 4 upgrades existing v8 data and preserves all nine pinned migration hashes', () => {
+test('Step 4 upgrades existing v8 data and preserves all ten pinned migration hashes', () => {
   const hashes = [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
@@ -81,6 +81,7 @@ test('Step 4 upgrades existing v8 data and preserves all nine pinned migration h
     '0d37b7e32556c07eddd8390b6160b90115ce8c8d88daca6fbf5ba70f2f13ac67',
     'cc65e40ac57aba589a002a470bbd73905829ccfee0d70a9555c1ce1407f814f4',
     'ce54a38d86dd9a768d10b44435568896196e1fdad6c2879506e2163f8168874c',
+    '48dffd4c088a99c9c5795e6d565fc8096eee4ba6c92a816f431a01c1871636e2',
   ];
   assert.deepEqual(storageMigrations.map(sql => createHash('sha256').update(sql).digest('hex')), hashes);
   const db = new DatabaseSync(':memory:');
@@ -576,7 +577,9 @@ test('v4 contracts enforce limits, conditional fields, safe source links and str
     { environment: { type: 'host' } }, { input: [{ type: 'localImage' }] }])
     reject('workStart', { ...launch, request: { ...composerRequest, ...patch } });
   for (const url of ['https://github.com/another/repo/pull/42', 'https://github.com/get-bb/bb/settings',
-    'https://x@github.com/get-bb/bb/pull/42', 'https://github.com/get-bb/bb/pull/42?token=x']) {
+    'https://x@github.com/get-bb/bb/pull/42', 'https://github.com/get-bb/bb/pull/42?token=x',
+    ...['../v1', '%2e%2e/v1', '%252e%252e/v1', 'pkg%2F..%2Fv1'].map(tag =>
+      'https://github.com/get-bb/bb/releases/tag/' + tag)]) {
     assert.equal(assistantsRpc.inboxGet.output.safeParse({ ok: true, data: { ...item, sourceRef: { ...item.sourceRef, url } } }).success, false);
   }
 });

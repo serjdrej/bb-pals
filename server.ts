@@ -13,7 +13,7 @@ import { pushService, type PushItem } from './push-service.ts';
 import { prEnrichment } from './pr-enrichment.ts';
 import { inboxService, inboxTags } from './inbox-service.ts';
 import { memoryService } from './memory-service.ts';
-import { mentionProfileMigration, mentionProvider } from './mention-provider.ts';
+import { mentionProvider } from './mention-provider.ts';
 import { spawnInputRejected, workLaunchService } from './work-launch-service.ts';
 import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
@@ -81,7 +81,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   });
   const db = bb.storage.database();
   db.exec('PRAGMA foreign_keys = ON');
-  bb.storage.migrate(db, [...storageMigrations, mentionProfileMigration]);
+  bb.storage.migrate(db, storageMigrations);
   // Until startup has checked a linked root, keep it out of mention context.
   db.exec('UPDATE assistant_profiles SET archived_at=0 WHERE root_thread_id IS NOT NULL AND archived_at IS NULL');
 
@@ -344,6 +344,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       } finally {
         operations.delete(id);
         keys.forEach(key => pairLocks.delete(key));
+        pause.retryAfterOperation(id);
       }
     });
   }
@@ -467,6 +468,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const routines = routineService(bb, db, transaction, adapter, invalidate, {
     github: options.routineGithub, legacyBusy: id => operations.has(id), confirmedRoots,
     onWatcherCommit: () => { void push.drainWatchQueue(); },
+    onOperationFinished: id => pause.retryAfterOperation(id),
   });
   bb.onDispose(routines.dispose);
   function resumeAfterBinding(id: string) {
@@ -567,11 +569,9 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     return row;
   }
   function observeAutonomousLink(id: string) {
-    observer.observe(id);
     void observer.reconcileThread(id);
   }
-  const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observer.observe,
-    observeAutonomousLink);
+  const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observeAutonomousLink);
   const roles = workRoles(db, bb.pluginId, message => bb.log.warn(message));
   const models = modelAdvisor(bb.sdk);
   const gate = autonomyGate(bb, db, transaction, models, work, roles, observeAutonomousLink, options.now);
@@ -581,7 +581,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   });
   const pause = pauseService(bb, db, transaction, adapter, invalidate, {
     abortSettledForms: approvals.abortSettledForms, recheck: gate.policyChanged,
-    checkRoot: confirmedRoot, withProfileOperation, now: options.now,
+    checkRoot: confirmedRoot, withProfileOperation: (id, action) => withProfileOperation(id, action, false), now: options.now,
   });
   const quotas = quotaService(bb, db, transaction, invalidate, options.now);
   const today = todayService(db, { approvals, pause, quotas, adapter, invalidate, now: options.now,
@@ -614,14 +614,18 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     return actual;
   }
 
-  async function withProfileOperation<T>(id: string, action: () => Promise<T>) {
+  async function withProfileOperation<T>(id: string, action: () => Promise<T>, retryPause = true) {
     if (operations.has(id)) throw new WatchFault('BUSY');
     operations.add(id);
     try { return await action(); }
-    finally { operations.delete(id); }
+    finally {
+      operations.delete(id);
+      if (retryPause) pause.retryAfterOperation(id);
+    }
   }
 
   // Callers hold the profile lock across the last binding check and initial dispatch.
+  const launchingRoots = new Set<string>();
   async function launchRoot(id: string, request: NewThreadRequest, handoff = false) {
     const row = profile(id);
     const startNonce = randomUUID();
@@ -631,6 +635,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     const offered = row.onboarding_state === 'offered';
     if (offered) invalidate(['assistants']);
     const pluginMetadata = { kind: 'assistant-root', assistantId: id, startNonce };
+    launchingRoots.add(startNonce);
     const thread = await bb.sdk.threads.spawn({ ...request, title: row.name, visibility: 'hidden', pluginMetadata })
       .catch((error: unknown) => {
         const fault = handoff ? handoffDeliveryError(error) : undefined;
@@ -640,10 +645,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           if (offered) invalidate(['assistants']);
         }
         throw fault ?? error;
-      });
+      }).finally(() => launchingRoots.delete(startNonce));
     try {
       const role = roleOf(thread, pluginMetadata, thread.originPluginId === bb.pluginId);
-      if (role.role === 'pending') bindRoot.run(thread.id, id, startNonce);
+      if (role.role === 'pending' && bindRoot.run(thread.id, id, startNonce).changes) sessions.newRoot(thread.id);
       if ((role.role !== 'root' && role.role !== 'pending') || profile(id).root_thread_id !== thread.id)
         throw new WatchFault('TARGET_CHANGED');
       refresh();
@@ -686,7 +691,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     start: (id, request) => launchRoot(id, request, true),
   });
   registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate);
-  registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, observer.observe, prRefresh, push.evaluate, guard);
+  registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, prRefresh, push.evaluate, guard);
   registerAutonomyTools(bb, db, gate, approvals, roles, roleOf, options.now);
   registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, async (id, binding, targeted) => {
     const row = profile(id);
@@ -731,6 +736,8 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         refresh();
         resumeAfterBinding(role.assistantId);
       }
+      if (ownOrigin && typeof pluginMetadata.startNonce === 'string' && launchingRoots.delete(pluginMetadata.startNonce))
+        sessions.newRoot(thread.id);
       const { configuration, digest } = sessions.desired(grant.assistantId);
       sessions.prepare(grant.assistantId, thread.id, digest);
       return configuration;
@@ -905,6 +912,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           bb.log.warn(`Не удалось обновить заголовок чата помощника ${id}: ${String(error)}`);
         } finally {
           operations.delete(id);
+          pause.retryAfterOperation(id);
         }
       }
       invalidateConfiguration(previous && (previous.name !== name || previous.instructions !== instructions)

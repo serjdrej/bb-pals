@@ -15,6 +15,7 @@
 .assistants-approval header, .assistants-approval label { display: grid; gap: 4px; }
 .assistants-approval header span, .assistants-approval small { color: var(--muted-foreground); }
 .assistants-approval-target, .assistants-approval pre { padding: 8px; background: var(--muted); }
+.assistants-approval-target { overflow-wrap: anywhere; }
 .assistants-approval pre { max-height: 12rem; overflow: auto; white-space: pre; }
 .assistants-approval p { margin: 2px 0 0; white-space: pre-wrap; }
 .assistants-approval ol, .assistants-approval ul { margin: 4px 0 0; padding-inline-start: 24px; }
@@ -1329,7 +1330,7 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-priority .assistants-console-approval, .today-section-head, .today-card-base, .today-name, .today-body footer {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
 }
-.today-decision-copy { flex: 1 1 220px; }
+.today-decision-copy { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
 .today-decision-copy > small { color: var(--assistants-watch-amber); font-size: 10px; letter-spacing: .1em; }
 .today-decision-copy > span, .today-decision-copy summary { font-size: 12px; color: var(--muted-foreground); }
 .today-decision-copy details:not([open]) { display: inline-block; margin-left: 10px; }
