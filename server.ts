@@ -20,7 +20,7 @@ import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { assistantAvatar, assistantsRpc, handoffSourceTag, preferences, sessionTag, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
 import { automaticAvatar, resolveAvatarDisplay } from './avatars.ts';
 import { automationsAdapter, failure, recipient, WatchFault, type Automation } from './automations-adapter.ts';
-import { acceptWatchBatch, inboxUpgradeReason, inspectInstallation, watchPilotTarget, watchService } from './watch-service.ts';
+import { acceptWatchBatch, inboxUpgradeReason, watchService } from './watch-service.ts';
 import { routineService } from './routine-service.ts';
 import { attentionService } from './attention-service.ts';
 import { handoffDeliveryError, handoffService } from './handoff-service.ts';
@@ -300,7 +300,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const updateBinding = db.prepare(`UPDATE assistant_profiles SET watch_project_id=?, watch_automation_id=?,
     watch_revision=watch_revision+1 WHERE id=? AND watch_revision=?`);
   const readWatchOwner = db.prepare('SELECT * FROM assistant_profiles WHERE watch_project_id=? AND watch_automation_id=?');
-  const watchOwner = () => readWatchOwner.get(watchPilotTarget.projectId, watchPilotTarget.automationId) as ProfileRow | undefined;
+  const watchOwner = (target: WatchTarget) => readWatchOwner.get(target.projectId, target.automationId) as ProfileRow | undefined;
   const pairLocks = new Set<string>();
   const observed = new Map<string, { revision: number; mode: string; recipient: string | undefined }>();
   const pairKey = (k: WatchTarget) => k.projectId + '/' + k.automationId;
@@ -385,7 +385,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }
   async function installation(id: string, revision: number, readThread: ReadRoot = requireThread) {
     const { k, a, thread } = await actionContext(id, revision, readThread);
-    const { version, reason } = inspectInstallation(a, thread.id, (await adapter.host(a)).id, service.pilotVersion);
+    const { version, reason } = service.inspectInstallation(a, thread.id, (await adapter.host(a)).id);
     checkRevision(profile(id), revision);
     if (!version) throw new WatchFault('UNSUPPORTED', reason ?? undefined);
     return { k, version };
@@ -404,7 +404,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       const a = await adapter.get(target);
       if ('problem' in a) return { ...base, state: 'invalid', message: 'Повреждена запись автоматизации.' };
       const host = await adapter.host(a);
-      const { version, reason } = inspectInstallation(a, thread?.id, host.id, service.pilotVersion);
+      const { version, reason } = service.inspectInstallation(a, thread?.id, host.id);
       const history = await adapter.history(target, !!service.pilotVersion(a));
       checkRevision(profile(id), row.watch_revision);
       const control = controlMatches(row, a, thread?.id);
@@ -467,6 +467,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   void push.drainWatchQueue();
   const routines = routineService(bb, db, transaction, adapter, invalidate, {
     github: options.routineGithub, legacyBusy: id => operations.has(id), confirmedRoots,
+    pilotVersion: service.pilotVersion,
     onWatcherCommit: () => { void push.drainWatchQueue(); },
     onOperationFinished: id => pause.retryAfterOperation(id),
   });
@@ -519,19 +520,21 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         options: { json: { type: 'boolean', description: 'Вывести ошибки в JSON.' } },
         async run(_input, { signal }) {
           try {
-            const owner = watchOwner();
+            const target = service.pilotTarget;
+            if (!target) throw new WatchFault('UNSUPPORTED', 'Пилот bb Watch не настроен.');
+            const owner = watchOwner(target);
             if (!owner) throw new WatchFault('UNBOUND');
             const [thread, system] = await Promise.all([requireThread(owner.id), bb.sdk.system.config()]);
-            const a = await validAutomation(watchPilotTarget);
-            const { version, reason } = inspectInstallation(a, thread.id, system.primaryHostId ?? null, service.pilotVersion);
+            const a = await validAutomation(target);
+            const { version, reason } = service.inspectInstallation(a, thread.id, system.primaryHostId ?? null);
             if (!version?.inboxDelivery) throw new WatchFault('UNSUPPORTED', version ? inboxUpgradeReason : reason ?? undefined);
             const batch = service.readInboxBatch();
-            if (batch.projectId !== watchPilotTarget.projectId || batch.automationId !== watchPilotTarget.automationId
+            if (batch.projectId !== target.projectId || batch.automationId !== target.automationId
               || batch.recipientThreadId !== recipient(a)) throw new WatchFault('TARGET_CHANGED');
             signal?.throwIfAborted();
             const writes: PushItem[] = [];
             const ack = transaction(() => {
-              const current = watchOwner();
+              const current = watchOwner(target);
               if (current?.id !== owner.id || current.watch_revision !== owner.watch_revision
                 || current.root_thread_id !== batch.recipientThreadId) throw new WatchFault('CONFLICT');
               return acceptWatchBatch(db, owner.id, batch, item => writes.push({ itemId: item.id, revision: item.revision }));

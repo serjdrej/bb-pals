@@ -27,15 +27,7 @@ import { sourceRef, type DryRunState, type WatchConfig, type WatchTarget } from 
 export const legacySha = '70af879f91d25bb88fd9a5d97c54b1ce2003d1bc0053636fb2090024ab041c08';
 export const configSha = 'b1e8668582fc38e59899a2e31a02d19194e0d2fc18060273526f06c8c1764585';
 export const currentSha = 'eadb28f8d0a052d025b416219fe64290150ba266bc2accf1a2e2636108ef4b9d';
-export const watchPilotTarget: Readonly<WatchTarget> = {
-  projectId: 'proj_nuwmz6hgd4',
-  automationId: 'auto_3izl3lqt7t4',
-};
-const pilot = {
-  host: 'host_hjkarb6d7g',
-  thread: 'thr_7bedxqe6rb',
-  directory: '/Users/dboxee/projects/bb/BB-настройка',
-};
+type WatchPilot = Readonly<WatchTarget & { host: string; thread: string; directory: string }>;
 const configName = 'bb-watch-config.json';
 const snapshotName = 'bb-watch-memory.json';
 const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
@@ -46,42 +38,6 @@ const installations = new Map([
 ]);
 type Installation = { configWrite: boolean; inboxDelivery: boolean };
 export const inboxUpgradeReason = 'Доставка во Входящие доступна после обновления сценария';
-
-export function pilotVersion(a: Automation, fingerprint = hash): Installation | null {
-  if (
-    a.projectId !== watchPilotTarget.projectId ||
-    a.id !== watchPilotTarget.automationId ||
-    a.execution.mode !== 'script' ||
-    a.execution.interpreter !== 'node'
-  )
-    return null;
-  return installations.get(fingerprint(a.execution.script ?? '')) ?? null;
-}
-
-export function inspectInstallation(a: Automation, threadId: string | undefined, hostId: string | null, classify = pilotVersion) {
-  const e = a.execution;
-  let version: Installation | null = null;
-  let reason: string | null = null;
-  if (
-    a.projectId !== watchPilotTarget.projectId ||
-    a.id !== watchPilotTarget.automationId ||
-    e.mode !== 'script' ||
-    e.interpreter !== 'node'
-  )
-    reason = 'Специальные функции доступны для сценария Node установленного пилота bb Watch.';
-  else if (threadId !== pilot.thread || e.env?.BB_WATCH_THREAD_ID !== pilot.thread)
-    reason = 'Получатель отличается от треда пилота.';
-  else if (hostId !== pilot.host) reason = 'Хост сервера отличается от хоста пилота.';
-  else if (e.env.BB_WATCH_MEMORY_PATH !== pilot.directory + '/' + snapshotName)
-    reason = 'Сценарий использует другой путь снимка.';
-  else {
-    version = classify(a);
-    if (version && !version.configWrite) {
-      reason = 'Установленный сценарий использует встроенные цели. Чтобы редактировать список, обновите сохранённую копию сценария в Automations.';
-    } else if (!version) reason = 'Хеш установленного сценария отличается от поддерживаемых версий.';
-  }
-  return { version, reason };
-}
 
 function trustedDirectory(directory: string) {
   const canonical = realpathSync.native(directory);
@@ -277,10 +233,43 @@ type Job = {
 };
 
 // Dependencies are fixed by the server at startup. Tests use an isolated directory and runner.
-export function watchService(directory = pilot.directory, github = runWatchGh, deadlineMs = 110000) {
+export function watchService(location: WatchPilot | string | null = null, github = runWatchGh, deadlineMs = 110000, fingerprint = hash) {
+  const pilot = typeof location === 'string' ? null : location;
+  const directory = typeof location === 'string' ? location : pilot?.directory;
   const jobs = new Map<string, Job>();
+  function requireDirectory() {
+    if (!directory) throw new WatchFault('UNSUPPORTED');
+    return directory;
+  }
+  function matchesPilot(pilot: WatchPilot, a: Automation): a is Automation & { execution: Extract<Automation['execution'], { mode: 'script' }> } {
+    return a.projectId === pilot.projectId && a.id === pilot.automationId &&
+      a.execution.mode === 'script' && a.execution.interpreter === 'node';
+  }
+  function pilotVersion(a: Automation): Installation | null {
+    if (!pilot || !matchesPilot(pilot, a)) return null;
+    return installations.get(fingerprint(a.execution.script ?? '')) ?? null;
+  }
+  function inspectInstallation(a: Automation, threadId: string | undefined, hostId: string | null) {
+    let version: Installation | null = null;
+    let reason: string | null = null;
+    if (!pilot) reason = 'Пилот bb Watch не настроен.';
+    else if (!matchesPilot(pilot, a))
+      reason = 'Специальные функции доступны для сценария Node установленного пилота bb Watch.';
+    else if (threadId !== pilot.thread || a.execution.env?.BB_WATCH_THREAD_ID !== pilot.thread)
+      reason = 'Получатель отличается от треда пилота.';
+    else if (hostId !== pilot.host) reason = 'Хост сервера отличается от хоста пилота.';
+    else if (a.execution.env?.BB_WATCH_MEMORY_PATH !== join(pilot.directory, snapshotName))
+      reason = 'Сценарий использует другой путь снимка.';
+    else {
+      version = pilotVersion(a);
+      if (version && !version.configWrite) {
+        reason = 'Установленный сценарий использует встроенные цели. Чтобы редактировать список, обновите сохранённую копию сценария в Automations.';
+      } else if (!version) reason = 'Хеш установленного сценария отличается от поддерживаемых версий.';
+    }
+    return { version, reason };
+  }
   function readConfig(version: Installation) {
-    return version.configWrite ? readOptional(directory, configName, 32 * 1024) : null;
+    return version.configWrite ? readOptional(requireDirectory(), configName, 32 * 1024) : null;
   }
   function configGet(version: Installation) {
     try {
@@ -298,7 +287,7 @@ export function watchService(directory = pilot.directory, github = runWatchGh, d
   }
   function configSave(version: Installation, config: WatchConfig, expectedEtag: string) {
     if (!version.configWrite) throw new WatchFault('UNSUPPORTED');
-    const path = join(trustedDirectory(directory), configName);
+    const path = join(trustedDirectory(requireDirectory()), configName);
     if (writers.has(path)) throw new WatchFault('BUSY');
     writers.add(path);
     const staged = path + '.' + randomUUID() + '.tmp';
@@ -328,6 +317,7 @@ export function watchService(directory = pilot.directory, github = runWatchGh, d
     }
   }
   function start(profile: string, revision: number, pair: string, requestId: string, version: Installation) {
+    const directory = requireDirectory();
     let active = 0;
     for (const job of jobs.values()) {
       if (job.expires <= Date.now()) {
@@ -380,14 +370,16 @@ export function watchService(directory = pilot.directory, github = runWatchGh, d
     return { jobId: job.jobId };
   }
   return {
+    pilotTarget: pilot && { projectId: pilot.projectId, automationId: pilot.automationId },
     pilotVersion,
+    inspectInstallation,
     start,
     configGet,
     configSave,
     readInboxBatch() {
       let bytes: Buffer | null;
       try {
-        bytes = readOptional(directory, snapshotName + watchStagingSuffix, watchStagingLimit, true);
+        bytes = readOptional(requireDirectory(), snapshotName + watchStagingSuffix, watchStagingLimit, true);
       } catch (error) {
         if (error instanceof WatchFault) throw error;
         throw new WatchFault('FORBIDDEN');

@@ -1,40 +1,51 @@
-# Pals 0.6.2
+# Pals
 
-Pals (`bb-pals`, пакет `bb-plugin-bb-pals`) — плагин для bb. Он добавляет постоянных именованных AI-помощников со своими ролями, регламентами работы (SOP), управляемой памятью, расписаниями, «Входящими» и контролируемой автономностью `L0–L3`.
+Pals gives you persistent, named AI assistants in BB. Each Pal has its own chat, standard operating procedure (SOP), curated memory, and scheduled routines. Open **Today** to see what is running, what needs a decision, and what finished.
 
-## Возможности
+![Studio on a calm day, with Pal cards and upcoming routines](docs/pals-studio-calm.png)
 
-1. **Раздел Pals.** У каждого помощника может быть свой скрытый корневой чат. В правом сайдбаре шириной 264 px можно менять ширину, сворачивать список до 58 px вручную или автоматически в узком окне или пользоваться им в мобильном режиме. Для аватаров доступны «Линзы» и Emoji. Закреплённая вкладка **Pals** в тредах позволяет открыть чат и передать контекст через `handoff`. В меню `@` выберите помощника в группе **Pals**. Нативный провайдер (`registerMentionProvider`) добавит в отправляемое сообщение актуальные инструкции, активную память и заголовки открытых карточек.
-2. **Конструктор.** Откройте `/new`, чтобы пройти интервью, создать профиль вручную или начать с одного из шести встроенных либо пользовательских шаблонов. Маршрут `/<id>/adapt` открывает адаптацию существующего профиля. Подбор модели опирается на `modelCatalog` и выбранное размещение. Маршруты раздела начинаются с `/plugins/bb-pals/pals/`.
-3. **SOP и память.** Профиль хранит до 32 заметок. В контекст попадают активные заметки, начиная с закреплённых. Бюджет памяти составляет 3 000 кодовых единиц UTF-16, а общий лимит собранных инструкций — 8 192. Чтобы применить изменения в текущем корневом чате, выберите «Применить в чистом контексте» (`clearContext`).
-4. **Рутины и наблюдатели.** Настройки и состояние хранятся в SQLite. В панели можно настроить расписание, изменить цели наблюдения за релизами и PR, выполнить тестовый прогон или запустить рутину сразу. По расписанию bb запускает наблюдатель через `bb pals watch run`. CLI `bb pals watch-ingest` принимает сохранённые партии от совместимого пилота Watch.
-5. **«Входящие» и работа.** Из карточки можно создать самостоятельный рабочий тред-оркестратор и открыть его итог (`WorkResult`). Pals дополняет карточки данными о PR и может присылать Push-уведомления с учётом настроек профиля.
-6. **Автономность.** L0 позволяет наблюдать и сохранять находки, L1 позволяет предлагать действия, L2 запускает ограниченную диагностику, а L3 добавляет явно согласованные действия. На L2 рабочий тред получает назначение через `bb_pals_diagnostic_claim` после проверки отдельного `git-worktree`. «Растяжка» (`worktree-guard`) отслеживает нарушения границ диагностики. На L3 форма согласования (`action-approval`) показывает объём конкретного действия `pr_ready` или `pr_merge`. В пульте «Сегодня» (`/today`) видны активные работы, согласования, рутины и кэш квот, а «Журнал решений» (`/decisions`) хранит историю. При включённом «Стоп-кране» ручные чаты остаются доступны.
-
-## Требования и установка
-
-Требуются bb 0.50.1 или новее и Plugin SDK 0.6.157 или новее. Для локальной сборки и тестов используйте Node.js 24.18. Наблюдателям требуется `gh` с доступом к выбранным репозиториям.
-
-Запустите команды из корня репозитория.
+## Install in BB
 
 ```sh
-npm ci
-npm run typecheck
-npm test
-bb plugin types --check
+bb plugin install git:https://github.com/serjdrej/bb-pals.git@semver:^0.7.0
+```
+
+Open **Pals** in BB, select **New Pal**, and start with a template or use the Assistant Constructor.
+
+### Build and install from a checkout
+
+Run these commands from the repository root.
+
+```sh
+npm ci --ignore-scripts
 npm run build
-npm pack --dry-run
 bb plugin install .
 ```
 
-У Pals собственное хранилище под ID `bb-pals`. При переходе с прежнего плагина создайте профили и их корневые чаты заново в Pals. Перед обновлением сделайте согласованную резервную копию базы плагина через SQLite Online Backup. [Документация SQLite](https://www.sqlite.org/backup.html)
+## Key capabilities
 
-## Структура репозитория
+- **Today Command Center.** Switch instantly between **Studio** for cards and pending decisions and **Pulse** for a team table and horizontal schedule.
+- **Persistent Pals.** Each Pal has a hidden root chat. Reach it from the right rail or the fixed **Pals** thread inspector tab. Hand off a message or thread with context, or use the native `@Pals` mention provider.
+- **Assistant Constructor.** Open `/new` to build a Pal or adapt a profile from one of six built-in templates or your own. The model advisor helps you choose an available provider and model.
+- **SOP and curated memory.** Curate up to 32 memory blocks. The injected memory budget is 3,000 UTF-16 code units, with 8,192 for the SOP and memory combined. Applying changes to an existing root chat can require a confirmed BB `clearContext` reset. Pals reports whether session freshness is confirmed.
+- **SQLite routines and watchers.** Schedule rituals or GitHub watchers, edit release and PR targets, and preview changes with a dry run. BB Automations invokes watcher runs through `bb pals watch run`. The legacy bb Watch pilot is disabled by default.
+- **Controlled autonomy.** L0 observes, L1 proposes, and L2 runs bounded diagnostics through a two-stage claim in an isolated `git-worktree`. The `worktree-guard` tripwire detects changes outside the permitted scope. L3 uses `action-approval` for scoped Git and PR actions, including commits. Emergency Pause leaves manual chats available, and the Decision Journal records autonomy decisions.
 
-- `server.ts`, `rpc.ts` и `storage-migrations.ts` содержат серверную регистрацию, RPC-контракты и миграции 0–8.
-- `app.tsx` и `components/` реализуют раздел, вкладку и формы Pals.
-- `mention-provider.ts` реализует поиск и сбор контекста для `@`.
-- `routine-service.ts`, `watcher-engine.ts`, `watch-service.ts` и `watch-evaluator.ts` отвечают за рутины, сравнение снимков и совместимость с пилотом Watch.
-- `skills/assistant-architect/` описывает протокол интервью, а `tests/` содержит проверки сервисов, контрактов и пакета.
+![Studio showing an L3 approval with a PR and head SHA, an active L2 diagnostic, and a completed result with a PR](docs/pals-studio-active.png)
 
-История разработки и приёмки версий приведена в [PRODUCT-LOG.md](PRODUCT-LOG.md).
+![Pulse showing active Pals, decision counts, and a horizontal routine schedule](docs/pals-pulse-active.png)
+
+*Note: the in-app UI copy is currently in Russian.*
+
+## Requirements
+
+- BB 0.50.1 or newer
+- `@get-bb/plugin-sdk` 0.6.157 or newer
+- Node.js 24 or newer for local development
+- GitHub CLI (`gh`) with access to the relevant repositories for GitHub watchers and PR actions
+
+Before upgrading, make a consistent copy of the plugin database using the [SQLite Online Backup API](https://www.sqlite.org/backup.html).
+
+## License and release history
+
+[MIT](LICENSE) · [Changelog](CHANGELOG.md)

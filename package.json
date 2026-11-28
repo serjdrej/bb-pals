@@ -1,10 +1,24 @@
 {
   "name": "bb-plugin-bb-pals",
-  "version": "0.6.5",
+  "version": "0.7.0",
   "private": true,
+  "description": "Pals — persistent named AI assistants with SOP, curated memory, SQLite routines, and L0–L3 controlled autonomy for BB.",
+  "license": "MIT",
+  "author": "serjdrej",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/serjdrej/bb-pals.git"
+  },
+  "homepage": "https://github.com/serjdrej/bb-pals#readme",
+  "bugs": { "url": "https://github.com/serjdrej/bb-pals/issues" },
+  "keywords": ["bb", "bb-plugin", "pals", "ai-assistants", "ai-agents", "autonomy", "codex", "claude-code"],
   "type": "module",
   "files": [
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md",
     "dist/",
+    "!dist/*.map",
     "*.ts",
     "*.tsx",
     "components/",

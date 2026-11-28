@@ -944,7 +944,7 @@ test('run durations cover unfinished runs and elapsed units', () => {
 
 test('Automation card routes are same-origin and encode each ID independently', () => {
   for (const [projectId, automationId, suffix] of [
-    ['proj_nuwmz6hgd4', 'auto_3izl3lqt7t4', 'proj_nuwmz6hgd4/auto_3izl3lqt7t4'],
+    ['proj_example', 'auto_example', 'proj_example/auto_example'],
     ['proj/a?b', 'auto%#в', 'proj%2Fa%3Fb/auto%25%23%D0%B2'],
   ]) {
     assert.equal(automationUrl({ projectId, automationId }), '/plugins/automations/automations/' + suffix);

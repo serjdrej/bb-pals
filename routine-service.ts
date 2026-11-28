@@ -14,7 +14,7 @@ import { readGlobalAutonomy } from './autonomy-service.ts';
 import { routineId, routineSpec, routineTrigger, watchTarget,
   type RoutineSpec, type RoutineView, type RpcData, type RpcFailure, type RpcInput, type WatchConfig, type WatchTarget } from './rpc.ts';
 import { collect, compare, parseConfig, parseSnapshot, snapshotReleases } from './watcher-engine.ts';
-import { pilotVersion, runWatchGh, watchInboxEvent } from './watch-service.ts';
+import { runWatchGh, watchInboxEvent, type watchService } from './watch-service.ts';
 
 type Adapter = ReturnType<typeof automationsAdapter>;
 type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>;
@@ -85,9 +85,10 @@ function expose<T>(value: T) {
 }
 
 export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, adapter: Adapter, invalidate: Invalidate, {
-  github = runWatchGh, now = Date.now, legacyBusy = (_id: string) => false, onWatcherCommit, onOperationFinished, confirmedRoots,
+  github = runWatchGh, now = Date.now, legacyBusy = (_id: string) => false, onWatcherCommit, onOperationFinished, confirmedRoots, pilotVersion,
 }: { github?: typeof runWatchGh; now?: () => number; legacyBusy?: (id: string) => boolean; onWatcherCommit?: () => void;
   onOperationFinished?: (assistantId: string) => void;
+  pilotVersion: ReturnType<typeof watchService>['pilotVersion'];
   confirmedRoots: (threads: Thread[]) => Promise<Map<string, Thread>> }) {
   const active = new Set<string>();
   const dry = new Map<string, DryJob>();

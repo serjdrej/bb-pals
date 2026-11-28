@@ -3,10 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { recordDecision } from '../decision-log.ts';
 import { fingerprint } from '../routine-service.ts';
-import { watchPilotTarget } from '../watch-service.ts';
 import { autonomyToolNames as tools } from '../work-roles.ts';
 import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
 import { autonomyFixture, flush } from './server-fixture.mjs';
+
+const watchPilotTarget = { projectId: 'proj_example', automationId: 'auto_example' };
 
 function seedRoutines(h) {
   const records = new Map();

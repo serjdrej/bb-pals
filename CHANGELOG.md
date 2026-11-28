@@ -1,0 +1,86 @@
+# Changelog
+
+All notable changes to Pals are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.7.0] - 2026-11-28
+
+First public release of Pals for BB.
+
+### Added
+
+- MIT license, English documentation, Studio and Pulse screenshots, and Node.js 24 CI.
+
+### Changed
+
+- The legacy bb Watch pilot requires explicit configuration. SQLite-backed watchers remain available from Routines.
+
+## [0.6.5] - 2026-11-28
+
+### Fixed
+
+- Addressed audit findings in mention visibility, session freshness, autonomy admission, approval handling, dispatch, and routines.
+
+## [0.6.4] - 2026-11-27
+
+### Fixed
+
+- Corrected Today card navigation and the narrow-screen Pulse layout.
+
+## [0.6.3] - 2026-11-27
+
+### Added
+
+- Redesigned Today with Studio cards and a Pulse dashboard with a horizontal routine timeline.
+
+## [0.6.2] - 2026-11-27
+
+### Added
+
+- Native `@Pals` mentions with scoped context injection.
+
+### Changed
+
+- Renamed Assistants to Pals.
+
+## [0.6.0] - 2026-11-27
+
+### Added
+
+- Introduced L0–L3 controlled autonomy, isolated diagnostic worktrees, action approvals, Emergency Pause, and a Decision Journal.
+
+## [0.5.5] - 2026-11-26
+
+### Added
+
+- Right rail, dedicated thread inspector tab, and message or thread handoff.
+
+## [0.5.4] - 2026-11-26
+
+### Added
+
+- Built-in and custom templates, profile adaptation, and a model advisor.
+
+## [0.5.3] - 2026-11-26
+
+### Added
+
+- The Assistant Constructor and SQLite-backed routines for rituals and GitHub watchers.
+
+## [0.5.2] - 2026-11-26
+
+### Added
+
+- WorkResult reports with PR links and optional Push notifications.
+
+## [0.5.1] - 2026-11-25
+
+### Added
+
+- Shared Inbox, work proposals, editable SOP, and curated memory.
+
+## [0.5.0] - 2026-11-25
+
+### Added
+
+- Watch panel with automation binding, run history, dry runs, and a GitHub release and PR target editor.

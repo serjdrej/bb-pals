@@ -20,7 +20,7 @@ import { z } from 'zod';
 import { assistantsRpc } from '../rpc.ts';
 import { runView } from '../automations-adapter.ts';
 import { watchStagingSuffix } from '../watch-evaluator.ts';
-import { configSha, currentSha, legacySha, pilotVersion, watchService } from '../watch-service.ts';
+import { configSha, currentSha, legacySha, watchService } from '../watch-service.ts';
 import { harness, makeThread } from './server-fixture.mjs';
 import { assistantId, profileInput } from './fixtures.mjs';
 
@@ -28,15 +28,18 @@ const script = '// Fixture for the pilot with Inbox delivery';
 const legacy = '// Fixture for the pilot with embedded targets';
 const configScript = '// Fixture for the pilot with editable targets';
 const fingerprints = new Map([[legacy, legacySha], [configScript, configSha], [script, currentSha]]);
-const classifyPilot = automation => pilotVersion(automation, source => fingerprints.get(source) ?? hash('sha256', source));
-const target = { projectId: 'proj_nuwmz6hgd4', automationId: 'auto_3izl3lqt7t4' };
-const hostId = 'host_hjkarb6d7g';
-const id = 'thr_7bedxqe6rb';
-const memoryPath = '/Users/dboxee/projects/bb/BB-настройка/bb-watch-memory.json';
+const target = { projectId: 'proj_example', automationId: 'auto_example' };
+const hostId = 'host_example';
+const id = 'thr_example';
+const pilotConfig = { ...target, host: hostId, thread: id, directory: '/tmp/example-watch' };
+const memoryPath = join(pilotConfig.directory, 'bb-watch-memory.json');
+const pilotService = (directory = pilotConfig.directory, github) => watchService(
+  { ...pilotConfig, directory }, github, undefined, source => fingerprints.get(source) ?? hash('sha256', source),
+);
 const bound = { id, expectedRevision: 1 };
 const key = randomUUID();
 const run = {
-  id: 'arun_xxuq9mzduzu',
+  id: 'arun_example_1',
   automationId: target.automationId,
   runMode: 'script',
   threadId: null,
@@ -50,7 +53,7 @@ const run = {
   startedAt: 100,
   finishedAt: 101,
 };
-const history = [run, { ...run, id: 'arun_-pclxk0d6lk' }, { ...run, id: 'arun_t0bw4hqolfq' }];
+const history = [run, { ...run, id: 'arun_example_2' }, { ...run, id: 'arun_example_3' }];
 const http = (status, code) => Object.assign(new Error('private token in external error'), { status, code });
 function pilot() {
   return {
@@ -83,7 +86,7 @@ function pilot() {
 function installation(source) {
   const a = pilot();
   a.execution.script = source;
-  const version = classifyPilot(a);
+  const version = pilotService().pilotVersion(a);
   assert.ok(version);
   return version;
 }
@@ -93,13 +96,14 @@ const currentInstallation = installation(script);
 
 async function setup(t, options = {}) {
   const a = pilot();
+  if (options.directory) a.execution.env.BB_WATCH_MEMORY_PATH = join(options.directory, 'bb-watch-memory.json');
   const thread = makeThread(id, { projectId: target.projectId, originPluginId: null });
   const calls = [];
   const handlers = {
     automations_list: input => (input.targetThreadId ? [] : [a]),
     automations_get: () => ({
       ...a,
-      execution: { ...a.execution, resolvedWorkingDirectory: '/Users/dboxee/projects/bb' },
+      execution: { ...a.execution, resolvedWorkingDirectory: pilotConfig.directory },
     }),
     automations_runs: () => ({ runs: history, nextCursor: null }),
     automations_pause: () => {
@@ -129,8 +133,7 @@ async function setup(t, options = {}) {
       },
     },
   };
-  const service = options.service ?? watchService();
-  t.mock.method(service, 'pilotVersion', classifyPilot);
+  const service = options.service ?? pilotService(options.directory);
   const h = harness(t, {
     rows: [thread, ...(options.rows ?? [])],
     legacy: options.legacy,
@@ -146,11 +149,21 @@ async function setup(t, options = {}) {
 }
 
 test('the production pilot classifier rejects unknown scripts at the expected target', () => {
+  const service = watchService(pilotConfig);
   for (const source of fingerprints.keys()) {
     const a = pilot();
     a.execution.script = source;
-    assert.equal(pilotVersion(a), null);
+    assert.equal(service.pilotVersion(a), null);
   }
+});
+
+test('the default installation allows automation control and disables pilot-only features', async t => {
+  const h = await setup(t, { service: watchService() });
+  h.a.execution.script = script;
+  const view = (await h.call('watchGet', { id })).data;
+  assert.deepEqual(view.capabilities, { control: true, dryRun: false, configRead: false, configWrite: false, inboxDelivery: false });
+  assert.equal((await h.call('watchConfigGet', bound)).code, 'UNSUPPORTED');
+  assert.equal(JSON.parse((await h.runCli(['watch-ingest', '--json'])).stdout).error.code, 'UNSUPPORTED');
 });
 
 test('pilot discovery, binding CAS, three quiet runs at zero count and legacy targets', async t => {
@@ -606,7 +619,7 @@ const stage = (events, batchId = randomUUID()) => ({
 
 const ingestArgs = ['watch-ingest', '--json'];
 async function ingress(t, fixture = files(t)) {
-  const h = await setup(t, { service: watchService(fixture.directory) });
+  const h = await setup(t, { directory: fixture.directory });
   h.a.execution.script = script;
   const staging = fixture.staging ?? fixture.stagingPath;
   return {
@@ -764,7 +777,7 @@ test('CLI rejects malformed, oversized, misplaced and symlinked staging without 
   h.write(value);
   h.a.execution.env.BB_WATCH_MEMORY_PATH = other;
   assert.equal((await h.ingest()).error.code, 'UNSUPPORTED');
-  h.a.execution.env.BB_WATCH_MEMORY_PATH = memoryPath;
+  h.a.execution.env.BB_WATCH_MEMORY_PATH = h.memory;
   delete h.a.execution.env.BB_WATCH_THREAD_ID;
   assert.equal((await h.ingest()).error.code, 'UNSUPPORTED');
   assert.deepEqual(h.receipts(), []);
@@ -998,11 +1011,11 @@ test('deadline and unload cancel all in-flight GitHub requests', async t => {
 test('registered config and dry-run RPCs round trip through the bound pilot and isolate the background job', async t => {
   const f = files(t);
   const release = Promise.withResolvers();
-  const service = watchService(f.directory, async args => {
+  const service = pilotService(f.directory, async args => {
     await release.promise;
     return fakeGh(args);
   });
-  const h = await setup(t, { service });
+  const h = await setup(t, { directory: f.directory, service });
   h.a.execution.script = script;
   const first = (await h.call('watchConfigGet', bound)).data;
   assert.deepEqual([first.etag, first.editable], ['default', true]);

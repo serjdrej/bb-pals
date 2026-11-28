@@ -40,14 +40,14 @@ test('server registers @Pals and mirrors the root archive lifecycle for mentions
 });
 
 test('v3 migration preserves the imported bb Watch binding, preferences and draft across reload', async t => {
-  const id = 'thr_7bedxqe6rb';
+  const id = 'thr_example';
   const prefs = { ...profileInput.preferences, hostId: 'host_pilot' };
   const h = harness(t, {
     rows: [makeThread(id, { originPluginId: null, archivedAt: 500 })],
     initV3(db) {
       const insert = db.prepare('INSERT INTO assistant_profiles VALUES (?,?,?,?,?,?,?,?,?,?)');
       insert.run(id, 'bb Watch', 'pilot', JSON.stringify(prefs), 123, JSON.stringify(avatar), 456,
-        'proj_nuwmz6hgd4', 'auto_3izl3lqt7t4', 7);
+        'proj_example', 'auto_example', 7);
       insert.run(otherId, 'Draft', '', JSON.stringify(prefs), 124, null, null, null, null, 0);
     },
   });
@@ -62,8 +62,8 @@ test('v3 migration preserves the imported bb Watch binding, preferences and draf
   assert.deepEqual(await h.call('list'), expected);
   const watch = h.db.prepare('SELECT root_thread_id,watch_automation_id,watch_project_id,watch_revision FROM assistant_profiles WHERE id=?');
   await h.call('save', { ...expected[0], expectedInstructionsRevision: 0 });
-  assert.deepEqual({ ...watch.get(id) }, { root_thread_id: id, watch_automation_id: 'auto_3izl3lqt7t4',
-    watch_project_id: 'proj_nuwmz6hgd4', watch_revision: 7 });
+  assert.deepEqual({ ...watch.get(id) }, { root_thread_id: id, watch_automation_id: 'auto_example',
+    watch_project_id: 'proj_example', watch_revision: 7 });
 });
 
 test('save checks SOP revision atomically, including unchanged text and legacy writers', async t => {

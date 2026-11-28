@@ -377,7 +377,7 @@ test('handoffEligibility accepts only a bounded JSON batch and returns strict pe
 });
 
 const id = 'thr_bb-watch';
-const target = { projectId: 'proj_nuwmz6hgd4', automationId: 'auto_3izl3lqt7t4' };
+const target = { projectId: 'proj_example', automationId: 'auto_example' };
 const watchBase = { id, revision: 0, target };
 const bound = { id, expectedRevision: 0 };
 const uuid = '86ad98cd-9d69-4553-9a85-062445b97bf7';
