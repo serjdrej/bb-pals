@@ -16,7 +16,7 @@ import {
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
   assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, firstHandoffSubmission, handoffFocusedThread, handoffMenuPanel, handoffMessageSource,
   decisionDetailInput, decisionListInput, handoffSourceAllowed, handoffTabVisible, rootAttention, setAssistantsTabScreen,
-  routineTime, todayInputs,
+  routineTime, todayChatAttention, todayInputs,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
@@ -29,6 +29,28 @@ test('routine time distinguishes unchecked, disabled, same-day and later launche
   assert.equal(routineTime({ nextRunAt: null, scheduleState: 'unscheduled' }, at), 'Без расписания');
   assert.equal(routineTime({ nextRunAt: at, scheduleState: 'scheduled' }, at), '16:00');
   assert.match(routineTime({ nextRunAt: at + 86400000, scheduleState: 'scheduled' }, at), /28.*16:00/);
+});
+
+test('Today groups chats that need attention by active Pal, with waiting chats first', () => {
+  const waiting = { id: 'thr_waiting', archived: false };
+  const unread = { id: 'thr_unread', archived: false };
+  const archived = { id: 'thr_archived', archived: true };
+  const quiet = { id: 'thr_quiet', archived: false };
+  const profiles = [unread, archived, waiting, quiet];
+  const attention = { pendingRoots: 1, unreadRoots: 1, byAssistant: {
+    [waiting.id]: { pendingRoots: 1, unreadRoots: 0 },
+    [unread.id]: { pendingRoots: 0, unreadRoots: 1 },
+    [archived.id]: { pendingRoots: 1, unreadRoots: 0 },
+  } };
+  const groups = [
+    { tone: 'warning', label: 'todayWaitingForReply', profiles: [waiting] },
+    { tone: 'unread', label: 'todayUnreadChats', profiles: [unread] },
+  ];
+  assert.deepEqual(todayChatAttention(profiles, attention), groups);
+  assert.deepEqual(todayChatAttention(profiles, { ...attention, pendingRoots: 0 }), [groups[1]]);
+  assert.deepEqual(todayChatAttention([], attention), groups.map(group => ({ ...group, profiles: [] })));
+  assert.deepEqual(todayChatAttention(profiles, { ...attention, pendingRoots: 0, unreadRoots: 0 }), []);
+  assert.deepEqual(todayChatAttention(profiles), []);
 });
 
 test('approval targets show the exact repository, PR, branch, SHA and applicable merge method', () => {

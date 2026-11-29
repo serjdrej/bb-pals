@@ -513,6 +513,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   } else if (route.kind === 'today') {
     body = <>
       <TodayPanel profiles={ordered} statusOf={statusOf} inboxCount={inboxCounts.data?.open}
+        attention={attention.data} onAssistantInbox={id => openInbox(id)}
         inboxStale={inboxCounts.error} retryInbox={inboxCounts.refetch}
         listLoading={loading} listError={!!list.error} retryList={retry} onNew={openNew} onInbox={() => openInbox()} onOpen={path => {
         if (path.endsWith('/edit')) editorOpener.current = { path: 'today', focus: 'heading' };

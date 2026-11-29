@@ -1,7 +1,7 @@
 import { formatDate, t, type Locale, type MessageKey } from './i18n.ts';
 import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { fitsCodePoints, handoffComment, handoffLimits } from './handoff-text.ts';
-import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type InboxItem, type RoutineSpec,
+import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type AttentionSummary, type InboxItem, type RoutineSpec,
   type Blueprint, type BlueprintApplyResult, type HandoffSource, type Result, type RoutineView, type RpcData, type RpcInput, type RunView, type TodaySnapshot,
   type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
@@ -668,6 +668,19 @@ export function attentionBadge(data?: AttentionCounts, stale = false, locale: Lo
 export function rootAttention(data?: Pick<AttentionCounts, 'pendingRoots' | 'unreadRoots'>, locale: Locale = 'ru') {
   if (data?.pendingRoots) return { tone: 'warning', label: t(locale, 'chatWaitingForReply') };
   if (data?.unreadRoots) return { tone: 'neutral', label: t(locale, 'unreadChat') };
+}
+
+export function todayChatAttention(profiles: AssistantProfile[], attention?: AttentionSummary) {
+  if (!attention?.pendingRoots && !attention?.unreadRoots) return [];
+  const active = profiles.filter(p => !p.archived);
+  return ([
+    { count: 'pendingRoots', tone: 'warning', label: 'todayWaitingForReply' },
+    { count: 'unreadRoots', tone: 'unread', label: 'todayUnreadChats' },
+  ] as const).filter(group => attention[group.count] > 0).map(group => ({
+    tone: group.tone,
+    label: group.label,
+    profiles: active.filter(p => (attention.byAssistant[p.id]?.[group.count] ?? 0) > 0),
+  }));
 }
 
 function routineKey({ assistantId, routineId }: RoutineView): RpcInput<'routineGet'> {

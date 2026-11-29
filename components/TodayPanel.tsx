@@ -1,9 +1,9 @@
 import { LocaleSwitcher, useLocale } from './LocaleContext.tsx';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
-import { assistantsRpc, type AssistantProfile, type RpcData, type TodaySnapshot } from '../rpc.ts';
+import { assistantsRpc, type AssistantProfile, type AttentionSummary, type RpcData, type TodaySnapshot } from '../rpc.ts';
 import { formatClock, formatDay, type MessageKey } from '../i18n.ts';
-import { fullTime, prChip, todayInputs, workOutcomeLabel, workOutcomeTone } from '../ui-logic.ts';
+import { fullTime, prChip, todayChatAttention, todayInputs, workOutcomeLabel, workOutcomeTone, type profileStatus } from '../ui-logic.ts';
 import { useInboxWakeup } from '../use-visible-polling.ts';
 import { ActionApprovalCard, ActionApprovalTarget } from './ActionApprovalCard.tsx';
 import { EmergencyPauseBar } from './EmergencyPauseBar.tsx';
@@ -119,10 +119,12 @@ function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budget
 
 const viewKey = 'bb-pals.today.view';
 
-export function TodayPanel({ profiles, statusOf, inboxCount, inboxStale, retryInbox, listLoading, listError, retryList, onNew, onInbox, onOpen, onItem }: {
-  profiles: AssistantProfile[]; statusOf(profile: AssistantProfile): { label: string }; inboxCount?: number;
+export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxStale, retryInbox, listLoading, listError, retryList,
+  onNew, onInbox, onAssistantInbox, onOpen, onItem }: {
+  profiles: AssistantProfile[]; statusOf(profile: AssistantProfile): ReturnType<typeof profileStatus>;
+  attention?: AttentionSummary; inboxCount?: number;
   inboxStale: boolean; retryInbox(): void; listLoading: boolean; listError: boolean; retryList(): void;
-  onNew(): void; onInbox(): void; onOpen(path: string): void; onItem(id: string): void;
+  onNew(): void; onInbox(): void; onAssistantInbox(id: string): void; onOpen(path: string): void; onItem(id: string): void;
 }) {
   const { locale, t } = useLocale();
   const [view, setView] = useState<'studio' | 'pulse'>(() => {
@@ -163,7 +165,8 @@ export function TodayPanel({ profiles, statusOf, inboxCount, inboxStale, retryIn
   }
 
   const jobs = activeWork.filter(row => row.status !== 'waiting_approval');
-  const attention = approvals.length + urgent.trips.length + urgent.items.length;
+  const priorityCount = approvals.length + urgent.trips.length + urgent.items.length;
+  const chatAttention = todayChatAttention(profiles, attention);
   const newPal = <button type="button" className="assistants-button" onClick={onNew}><PanelIcon name="plus" />{t('newPal')}</button>;
   return <div className="assistants-main-scroll today-scroll">
     <div className="today-shell" data-view={view} data-paused={pause.paused}>
@@ -190,7 +193,7 @@ export function TodayPanel({ profiles, statusOf, inboxCount, inboxStale, retryIn
           [t('l3Approvals'), approvals.length], [t('working'), jobs.length], [t('results24hShort'), recentResults.length],
           [t('healthyRoutines'), routinesHealth.healthyCount],
         ].map(([label, n]) => <div key={label}><b>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
-        {attention > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
+        {priorityCount > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
           {approvals.length > 0 && <ul className="assistants-console-list">
             {approvals.map(row => <TodayApproval key={row.approvalId} row={row} blocked={pause.paused || !!error}
               refetch={query.refetch} onDecision={setNotice} />)}
@@ -211,7 +214,12 @@ export function TodayPanel({ profiles, statusOf, inboxCount, inboxStale, retryIn
               <p className="assistants-console-excerpt">{row.evidence}</p>
             </li>)}
           </ul>}
-        </section> : !error && !pause.paused && <div className="today-clear">
+        </section> : !error && !jobs.length && chatAttention.length > 0 ? <div className="today-clear" data-attention={chatAttention[0].tone}>
+          {chatAttention.map(group => <div key={group.tone} className="today-chat-group" data-attention={group.tone}>
+            <strong>{t(group.label)}</strong>
+            {group.profiles.map(p => <PanelLink key={p.id} subPath={p.id} onNavigate={() => onOpen(p.id)}>{p.name}</PanelLink>)}
+          </div>)}
+        </div> : !error && !pause.paused && (jobs.length > 0 || attention) && <div className="today-clear">
           <strong>{jobs.length ? t('workingCount', { count: jobs.length }) : t('allClear')}</strong>
           <span>{jobs.length ? t('noUrgentOrApprovals') : t('nothingActive')}</span>
         </div>}
@@ -220,7 +228,8 @@ export function TodayPanel({ profiles, statusOf, inboxCount, inboxStale, retryIn
           {listLoading && <p role="status">{t('loadingPals')}</p>}
           {listError && <p role="alert">{t('listRefreshFailed')} <button onClick={retryList}>{t('retry')}</button></p>}
           {!listLoading && !listError && !profiles.some(p => !p.archived) && <p>{t('noActivePals')}</p>}
-          <TodayTeam profiles={profiles} statusOf={statusOf} onOpen={onOpen} data={data} pulse={pulse} />
+          <TodayTeam profiles={profiles} statusOf={statusOf} attention={attention} onOpen={onOpen}
+            onAssistantInbox={onAssistantInbox} data={data} pulse={pulse} />
         </section>
         <div className="today-lower" data-results={recentResults.length > 0}>
           <TodaySchedule data={data} pulse={pulse} onOpen={onOpen} check={check} busy={routines.busy} error={routines.error} />

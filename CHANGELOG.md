@@ -3,6 +3,16 @@
 All notable changes to Pals are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.1] - 2026-11-29
+
+### Added
+
+- Studio cards and Pulse rows show chats waiting for a reply, unread replies, live activity, and links to each Pal’s open Inbox items in English and Russian.
+
+### Fixed
+
+- Today’s status strip links to chats that need attention when no approvals, urgent items, tripwires, or active work take priority.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

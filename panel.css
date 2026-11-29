@@ -1351,6 +1351,12 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-body { grid-area: body; min-width: 0; align-self: start; display: grid; gap: clamp(16px, 2cqw, 32px); margin-top: 14px; }
 .today-clear { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 14px 18px; background: color-mix(in srgb, var(--assistants-watch-jade) 6%, var(--background)); border: var(--today-line); border-radius: 7px; }
 .today-clear strong { color: var(--assistants-watch-jade); display: flex; gap: 8px; align-items: center; }
+.today-shell [data-attention="warning"] { --today-attention: var(--assistants-watch-amber); }
+.today-shell [data-attention="unread"] { --today-attention: var(--assistants-watch-jade); }
+.today-clear[data-attention] { gap: 8px 22px; border-color: color-mix(in srgb, var(--today-attention) 45%, var(--border)); background: color-mix(in srgb, var(--today-attention) 9%, var(--background)); }
+.today-chat-group { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.today-chat-group strong { color: var(--today-attention); }
+.today-chat-group a { text-decoration: underline; text-underline-offset: 3px; }
 .today-clear span, .today-status, .today-archive, .today-run small, .today-table small, .today-legend { color: var(--muted-foreground); font-size: 12px; }
 .today-priority { padding: 15px 19px; border: 1px solid color-mix(in srgb, var(--assistants-watch-amber) 32%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--assistants-watch-amber) 8%, var(--background)); }
 .today-priority .assistants-console-approval, .today-section-head, .today-card-base, .today-name, .today-body footer {
@@ -1369,22 +1375,29 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-section-head { margin-bottom: 14px; }
 .today-cards article { position: relative; cursor: pointer; overflow: hidden; background: var(--card); border: var(--today-line); border-radius: 9px; transition: border-color 140ms ease; }
 .today-cards article:hover { border-color: color-mix(in srgb, var(--pal-color) 55%, var(--border)); }
+.today-cards article[data-attention] { border-color: color-mix(in srgb, var(--today-attention) 65%, var(--border)); }
 .today-cards article:hover h3 { color: color-mix(in srgb, var(--pal-color) 40%, var(--foreground)); }
 .today-cards article:hover .today-chat { background: var(--accent); text-decoration: none; }
 .today-cards .today-chat::after, .today-person-link::after { content: ""; position: absolute; inset: 0; z-index: 1; }
 .today-cards .today-shortcuts, .today-cards .today-status button, .today-person .today-status button { position: relative; z-index: 2; }
 .today-portrait { position: relative; isolation: isolate; display: flex; align-items: center; padding: 16px 24px; min-height: 110px; background: linear-gradient(120deg, color-mix(in srgb, var(--pal-color) 21%, var(--card)), color-mix(in srgb, var(--pal-color) 11%, var(--background))); }
 .today-waves { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; fill: none; stroke: var(--pal-color); stroke-width: .85; opacity: .57; }
+.today-avatar { display: inline-flex; flex: none; position: relative; }
+[data-attention] .today-avatar::after { content: ""; position: absolute; inset: 0 0 auto auto; width: 8px; height: 8px; border-radius: 50%; background: var(--today-attention); box-shadow: 0 0 0 2px var(--card); }
 .today-level { display: inline-flex; align-items: center; padding: 1px 6px; border: var(--today-line); border-radius: 4px; }
 .today-portrait .today-level { position: absolute; top: 12px; right: 12px; background: var(--background); }
 .today-bio { padding: 13px 18px; }
 .today-name { flex-wrap: nowrap; }
 .today-shortcuts { gap: 2px; }
+.today-shortcuts .today-inbox-count { display: inline-flex; align-items: center; gap: 3px; padding: 2px 4px; border: var(--today-line); border-radius: 5px; color: var(--muted-foreground); font: 11px/1.4 var(--today-mono); white-space: nowrap; }
+.today-shortcuts .today-inbox-count[data-urgent="true"] { color: var(--assistants-watch-amber); border-color: currentColor; }
 .today-icon { display: inline-flex; padding: 4px; color: var(--muted-foreground); }
 .today-chat { display: inline-flex; flex: none; }
 .today-card-base { margin-top: 7px; }
 .today-status { display: grid; gap: 3px; }
 .today-status button { text-align: start; }
+.today-root-status { display: flex; align-items: center; gap: 4px; }
+.today-chat-badge { justify-self: start; padding: 1px 6px; border-radius: 5px; color: var(--today-attention); background: color-mix(in srgb, var(--today-attention) 12%, var(--card)); font-weight: 600; }
 .today-wait { color: var(--assistants-watch-amber); }
 .today-archive { margin-top: 12px; }
 .today-archive a { display: block; padding: 4px; }
@@ -1404,13 +1417,14 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-numbers small { color: var(--muted-foreground); }
 .today-table { width: 100%; border-collapse: collapse; }
 .today-table :is(td,th) { text-align: start; padding: 10px 6px; border-bottom: var(--today-line); }
+.today-table tr[data-attention] td { background: color-mix(in srgb, var(--today-attention) 7%, var(--background)); }
+.today-table tr[data-attention] td:first-child { box-shadow: inset 2px 0 var(--today-attention); }
 .today-table th { border-top: var(--today-line); font: 10px var(--today-mono); text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground); }
 .today-person { position: relative; display: flex; gap: 9px; align-items: center; }
-.today-person > svg { flex: none; }
 .today-table small { display: block; }
 .today-table .today-shortcuts { display: inline-flex; }
 .today-shell[data-view="pulse"] .today-body { gap: 14px; }
-.today-shell[data-view="pulse"] .today-clear { padding: 0 0 10px; border: 0; border-bottom: var(--today-line); border-radius: 0; background: transparent; }
+.today-shell[data-view="pulse"] .today-clear:not([data-attention]) { padding: 0 0 10px; border: 0; border-bottom: var(--today-line); border-radius: 0; background: transparent; }
 .today-shell[data-view="pulse"] .today-results { order: -1; }
 .today-shell[data-view="pulse"] .today-results :is(h2,ul,li) { display: inline-flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .today-shell[data-view="pulse"] .today-results h2 { font: 11px var(--today-mono); margin-right: 12px; text-transform: uppercase; }
@@ -1451,7 +1465,6 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
   .today-shell[data-view="studio"] .today-section-head { margin-bottom: 6px; }
   .today-shell[data-view="studio"] .today-run small { display: none; }
   .today-shell .today-run:has(small[data-problem="true"]) small { display: block; }
-  .today-table .today-shortcuts a:first-child { display: none; }
   .today-nav :is(button,a,[aria-current]) { padding: 4px; font-size: 12px; }
   .today-shell .assistants-emergency { justify-self: stretch; }
   .today-body { margin-top: 4px; gap: 16px; }
@@ -1460,7 +1473,7 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
   .today-cards { grid-template-columns: 1fr; gap: 8px; }
   .today-cards article { display: grid; grid-template-columns: 62px minmax(0,1fr); }
   .today-portrait { padding: 3px 3px 17px; min-height: 65px; justify-content: center; }
-  .today-portrait > :not(.today-waves,.today-level) { max-width: 100%; max-height: 54px; }
+  .today-portrait .today-avatar > * { max-width: 54px; max-height: 54px; }
   .today-portrait .today-level { top: auto; bottom: 4px; right: auto; font-size: 10px; }
   .today-bio { padding: 7px 9px; }
   .today-name { gap: 2px; }
@@ -1476,9 +1489,9 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
   .today-table :is(td,th) { padding: 7px 2px; }
   .today-table th:first-child { width: 42%; }
   .today-table th:nth-child(2) { width: 18%; white-space: nowrap; }
-  .today-table th:last-child { width: 12%; }
+  .today-table th:last-child { width: 16%; }
   .today-table .today-shortcuts { display: flex; flex-wrap: wrap; }
   .today-icon { padding: 2px; }
   .today-person { align-items: start; gap: 4px; }
-  .today-person > svg { width: 26px; height: 26px; }
+  .today-person .today-avatar > * { max-width: 26px; max-height: 26px; }
 }

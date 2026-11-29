@@ -129,6 +129,18 @@ test('Today and UI date utilities format both locales and preserve the Russian d
   assert.equal(routineTime({ nextRunAt: null, scheduleState: 'unknown' }, friday), 'Время уточняется');
 });
 
+test('Today chat badges and status strip have explicit English and Russian labels', () => {
+  for (const [key, english, russian] of [
+    ['todayChatWaiting', 'Waiting for reply', 'Чат ждёт ответа'],
+    ['todayUnreadReply', 'Unread reply', 'Есть непрочитанное'],
+    ['todayWaitingForReply', 'Waiting for reply', 'Ждёт ответа в чате'],
+    ['todayUnreadChats', 'Unread chat messages', 'Есть непрочитанные сообщения'],
+  ]) {
+    assert.equal(t('en', key), english);
+    assert.equal(t('ru', key), russian);
+  }
+});
+
 test('profile, work and routine statuses and attention badges follow the selected locale', () => {
   const profile = { ...profileInput, threadId: 'thr_test', archived: false };
   const thread = makeThread('thr_test', { indicator: 'waiting-for-input', indicatorLabel: 'Ждёт ответа' });
