@@ -91,13 +91,30 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
   const localized = <T extends ProfileState>(state: T): T => ({ ...state,
     trippedReason: state.trippedReason === null ? null : guardText(getLocale(), state.trippedReason),
   });
-  function normalizeLegacyProfileReceipt<T extends object>(receipt: T): T {
-    return 'level' in receipt && (receipt as { allowedTellThreads?: unknown }).allowedTellThreads === undefined
-      ? { ...receipt, allowedTellThreads: [] } as T : receipt;
+  function isLegacyProfileReceipt(receipt: object) {
+    return 'level' in receipt && (receipt as { allowedTellThreads?: unknown }).allowedTellThreads === undefined;
   }
-  function saveOnce<T extends object>(requestId: string, hash: string, action: (at: number) => T) {
+  function normalizeLegacyProfileReceipt<T extends object>(receipt: T): T {
+    return isLegacyProfileReceipt(receipt) ? { ...receipt, allowedTellThreads: [] } as T : receipt;
+  }
+  function legacyAutonomySaveHash(input: RpcInput<'autonomySave'>) {
+    const { allowedTellThreads: _allowedTellThreads, ...legacyInput } = input;
+    return hashDto({ method: 'autonomySave', input: legacyInput });
+  }
+  function readAutonomySaveReceipt(requestId: string, hash: string, legacyHash: string | null) {
+    try {
+      return readAutonomyReceipt<ProfileState>(db, requestId, hash);
+    } catch (error) {
+      if (!legacyHash || !(error instanceof WatchFault) || error.code !== 'CONFLICT') throw error;
+      const receipt = readAutonomyReceipt<ProfileState>(db, requestId, legacyHash);
+      if (!receipt || !isLegacyProfileReceipt(receipt)) throw error;
+      return receipt;
+    }
+  }
+  function saveOnce<T extends object>(requestId: string, hash: string, action: (at: number) => T,
+    readReceipt: () => T | undefined = () => readAutonomyReceipt<T>(db, requestId, hash)) {
     return transaction(() => {
-      const receipt = readAutonomyReceipt<T>(db, requestId, hash);
+      const receipt = readReceipt();
       if (receipt) return { changed: false, data: normalizeLegacyProfileReceipt(receipt) };
       const at = now();
       const data = action(at);
@@ -124,7 +141,9 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
         throw new WatchFault('INVALID_CONFIG', 'Разрешённые цели отправки должны быть идентификаторами тредов вида thr_.');
       const policy = { ...rawPolicy, allowedTellThreads };
       const hash = hashDto({ method: 'autonomySave', input });
-      const receipt = readAutonomyReceipt<ProfileState>(db, requestId, hash);
+      const legacyHash = allowedTellThreads.length === 0 ? legacyAutonomySaveHash(input) : null;
+      const readReceipt = () => readAutonomySaveReceipt(requestId, hash, legacyHash);
+      const receipt = readReceipt();
       if (receipt) return localized(normalizeLegacyProfileReceipt(receipt));
       const placement = readAutonomy(db, assistantId);
       checkRevision(placement.state.autonomyRevision, expectedRevision);
@@ -148,7 +167,7 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
           policy: 'autonomy_settings', outcome: 'allowed', reason: 'Изменены настройки автономности.',
           metadata: { before: previousPolicy, after: policy } }, at);
         return { ...policy, autonomyRevision: autonomyRevision + 1, trippedAt, trippedReason };
-      });
+      }, readReceipt);
       if (saved.changed && saved.data.autonomyRevision !== expectedRevision) {
         invalidate([autonomyTag(assistantId), 'decisions', 'approvals']);
         onPolicyChanged();

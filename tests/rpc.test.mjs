@@ -208,6 +208,46 @@ test('legacy autonomyResetTrip receipts are normalized before output schema vali
   assert.deepEqual(reply.data, { ...legacy, allowedTellThreads: [] });
 });
 
+test('legacy autonomySave receipts accept replay with an empty allowed target list', async t => {
+  const h = harness(t, { legacy: true });
+  const legacyInput = { assistantId, requestId: 'a931020b-9872-45ac-a8ca-00669fa640a7', expectedRevision: 0,
+    level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true,
+    confirm: true };
+  const input = { ...legacyInput, allowedTellThreads: [] };
+  const legacy = { level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait',
+    respectQuiet: true, autonomyRevision: 1, trippedAt: null, trippedReason: null };
+  h.db.prepare('INSERT INTO assistant_autonomy_receipts(request_id,request_hash,result_json,created_at) VALUES (?,?,?,?)')
+    .run(input.requestId, hashDto({ method: 'autonomySave', input: legacyInput }), JSON.stringify(legacy), 123);
+  const reply = await h.call('autonomySave', input);
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.deepEqual(assistantsRpc.autonomySave.output.parse(reply), reply);
+  assert.deepEqual(reply.data, { ...legacy, allowedTellThreads: [] });
+});
+
+test('legacy autonomySave hash fallback rejects modern receipts and non-empty target lists', async t => {
+  const h = harness(t, { legacy: true });
+  const legacyInput = { assistantId, requestId: 'a931020b-9872-45ac-a8ca-00669fa640a7', expectedRevision: 0,
+    level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true,
+    confirm: true };
+  const legacy = { level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait',
+    respectQuiet: true, autonomyRevision: 1, trippedAt: null, trippedReason: null };
+  const seed = (requestId, receipt) => {
+    h.db.prepare('INSERT INTO assistant_autonomy_receipts(request_id,request_hash,result_json,created_at) VALUES (?,?,?,?)')
+      .run(requestId, hashDto({ method: 'autonomySave', input: { ...legacyInput, requestId } }), JSON.stringify(receipt), 123);
+  };
+  const modernRequestId = '0b98dd57-3700-45ba-9d78-187876022c35';
+  seed(modernRequestId, { ...legacy, allowedTellThreads: [] });
+  const modernReplay = await h.call('autonomySave', { ...legacyInput, requestId: modernRequestId, allowedTellThreads: [] });
+  assert.equal(modernReplay.ok, false);
+  assert.equal(modernReplay.code, 'CONFLICT');
+  const nonEmptyRequestId = '47b50d59-9ea1-4e42-a1a2-4bbc25f0cf0e';
+  seed(nonEmptyRequestId, legacy);
+  const nonEmptyReplay = await h.call('autonomySave', { ...legacyInput, requestId: nonEmptyRequestId,
+    allowedTellThreads: ['thr_orchestrator'] });
+  assert.equal(nonEmptyReplay.ok, false);
+  assert.equal(nonEmptyReplay.code, 'CONFLICT');
+});
+
 test('approval RPCs round-trip strict JSON and keep native form proof private', () => {
   const approvalId = 'a931020b-9872-45ac-a8ca-00669fa640a7';
   const decisionId = '0b98dd57-3700-45ba-9d78-187876022c35';
