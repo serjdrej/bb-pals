@@ -147,6 +147,37 @@ test('L1 tells only allowlisted target threads while pause, L0 and L2 keep their
   assert.ok(items.every(item => item.metadata.senderThreadId === h.root.id));
 });
 
+test('tripped root senders cannot use thread tells even when the target is allowlisted', async t => {
+  const h = await fixture(t);
+  const tell = { initiator: 'agent', senderThreadId: h.root.id, experimental_submission: null, originPluginId: null };
+  h.db.prepare('UPDATE assistant_profiles SET allowed_tell_threads_json=?').run(JSON.stringify([target.id]));
+  for (const level of ['L1', 'L2', 'L3']) {
+    h.db.prepare('UPDATE assistant_profiles SET autonomy_level=?,autonomy_tripped_at=?,autonomy_tripped_reason=?')
+      .run(level, 10, 'Commit detected');
+    assert.equal(h.answer(tell), 'reject');
+  }
+  const { items } = await h.rpc('decisionList', { action: 'egress', policy: 'tripwire' });
+  assert.equal(items.length, 3);
+  assert.ok(items.every(item => item.outcome === 'rejected' && item.threadId === target.id &&
+    item.reason === 'Autonomy was restricted after a worktree check.'));
+});
+
+test('tripped work-launch senders cannot use thread tells even when the target is allowlisted', async t => {
+  const h = await fixture(t), id = h.seed();
+  const tell = { initiator: 'agent', senderThreadId: 'thr_work', experimental_submission: null, originPluginId: null };
+  h.db.prepare('UPDATE assistant_profiles SET allowed_tell_threads_json=?').run(JSON.stringify([target.id]));
+  for (const level of ['L2', 'L3']) {
+    h.db.prepare('UPDATE assistant_profiles SET autonomy_level=?').run(level);
+    h.db.prepare(`UPDATE assistant_work_launches SET state='linked',observe_state='working',thread_id='thr_work',
+      autonomy_level=?,guard_state='tripped',guard_checked_at=? WHERE decision_id=?`).run(level, 20, id);
+    assert.equal(h.answer(tell), 'reject');
+  }
+  const { items } = await h.rpc('decisionList', { action: 'egress', policy: 'tripwire' });
+  assert.equal(items.length, 2);
+  assert.ok(items.every(item => item.outcome === 'rejected' && item.threadId === target.id &&
+    item.metadata.senderThreadId === 'thr_work'));
+});
+
 test('hook is synchronous and fails open for ordinary traffic, closed for its own submission', async t => {
   const h = await fixture(t);
   const db = { prepare: () => ({ get: () => { throw Error('db failed'); } }) };

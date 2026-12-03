@@ -15,6 +15,7 @@ import { builtinTemplates } from '../builtin-templates.ts';
 import { architectBlueprint, architectWatcher, assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
 import { harness, migrate } from './server-fixture.mjs';
 import { storageMigrations } from '../storage-migrations.ts';
+import { hashDto } from '../assistant-storage.ts';
 
 const save = assistantsRpc.save.input;
 const list = assistantsRpc.list.output;
@@ -192,6 +193,19 @@ test('all autonomy and decision RPC contracts have strict JSON inputs and result
   for (const [method, input] of invalid) assert.equal(assistantsRpc[method].input.safeParse(input).success, false, method);
   assert.equal(assistantsRpc.decisionGet.output.safeParse({ ok: true, data: { ...decision, ticket: 'secret' } }).success, false);
   assert.equal(assistantsRpc.decisionList.output.safeParse({ ok: true, data: { items: [{ ...decision, claimTicket: 'secret' }], nextCursor: null } }).success, false);
+});
+
+test('legacy autonomyResetTrip receipts are normalized before output schema validation', async t => {
+  const h = harness(t, { legacy: true });
+  const input = { assistantId, requestId: 'a931020b-9872-45ac-a8ca-00669fa640a7', expectedRevision: 0 };
+  const legacy = { level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait',
+    respectQuiet: true, autonomyRevision: 1, trippedAt: null, trippedReason: null };
+  h.db.prepare('INSERT INTO assistant_autonomy_receipts(request_id,request_hash,result_json,created_at) VALUES (?,?,?,?)')
+    .run(input.requestId, hashDto({ method: 'autonomyResetTrip', input }), JSON.stringify(legacy), 123);
+  const reply = await h.call('autonomyResetTrip', input);
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.deepEqual(assistantsRpc.autonomyResetTrip.output.parse(reply), reply);
+  assert.deepEqual(reply.data, { ...legacy, allowedTellThreads: [] });
 });
 
 test('approval RPCs round-trip strict JSON and keep native form proof private', () => {

@@ -91,10 +91,14 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
   const localized = <T extends ProfileState>(state: T): T => ({ ...state,
     trippedReason: state.trippedReason === null ? null : guardText(getLocale(), state.trippedReason),
   });
+  function normalizeLegacyProfileReceipt<T extends object>(receipt: T): T {
+    return 'level' in receipt && (receipt as { allowedTellThreads?: unknown }).allowedTellThreads === undefined
+      ? { ...receipt, allowedTellThreads: [] } as T : receipt;
+  }
   function saveOnce<T extends object>(requestId: string, hash: string, action: (at: number) => T) {
     return transaction(() => {
       const receipt = readAutonomyReceipt<T>(db, requestId, hash);
-      if (receipt) return { changed: false, data: receipt };
+      if (receipt) return { changed: false, data: normalizeLegacyProfileReceipt(receipt) };
       const at = now();
       const data = action(at);
       writeAutonomyReceipt(db, requestId, hash, data, at);
@@ -121,7 +125,7 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
       const policy = { ...rawPolicy, allowedTellThreads };
       const hash = hashDto({ method: 'autonomySave', input });
       const receipt = readAutonomyReceipt<ProfileState>(db, requestId, hash);
-      if (receipt) return localized(receipt);
+      if (receipt) return localized(normalizeLegacyProfileReceipt(receipt));
       const placement = readAutonomy(db, assistantId);
       checkRevision(placement.state.autonomyRevision, expectedRevision);
       const promotion = promotes(placement.state, policy.level);

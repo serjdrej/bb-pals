@@ -54,15 +54,17 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, tr
     if (initiator === 'agent' && senderThreadId && senderThreadId !== threadId) {
       const sender = findBinding(senderThreadId);
       if (sender) {
+        const tripped = sender.trippedAt !== null;
         const level = effectiveLevel(sender.level, sender.trippedAt);
         const elevated = autonomyRanks[level] >= 2;
-        const allowlisted = level === 'L1' && sender.allowedTellThreads.includes(threadId);
-        const allowed = !paused && (elevated || allowlisted);
+        const allowlisted = !tripped && level === 'L1' && sender.allowedTellThreads.includes(threadId);
+        const allowed = !paused && !tripped && (elevated || allowlisted);
         const reason = allowed
           ? allowlisted ? 'Отправка в тред из списка разрешённых целей разрешена.' : 'Отправка из автономного треда разрешена.'
-          : paused ? pausedMessage : 'Для отправки в другой тред нужен уровень L2 или L3.';
+          : paused ? pausedMessage : tripped ? 'Автономность ограничена после проверки worktree.'
+            : 'Для отправки в другой тред нужен уровень L2 или L3.';
         recordDecision(db, { epoch, assistantId: sender.id, level, action: 'egress',
-          policy: paused ? 'global_pause' : allowlisted ? 'thread_tell_allowlist' : 'thread_tell',
+          policy: paused ? 'global_pause' : tripped ? 'tripwire' : allowlisted ? 'thread_tell_allowlist' : 'thread_tell',
           outcome: allowed ? 'allowed' : 'rejected', reason,
           threadId, metadata: { senderThreadId } }, now());
         return allowed ? proceed : reject(reason);
