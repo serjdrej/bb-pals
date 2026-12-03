@@ -148,7 +148,7 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
     const root = await confirmedRoot(id);
     if (!root) throw new WatchFault('NO_THREAD');
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]);
-    const rows = await bb.sdk.threads.list({ threadIds: [root.id], archived: false, includeHidden: true, signal });
+    const rows = await bb.sdk.threads.list({ threadIds: [root.id], archived: false, includeHidden: true, limit: 1, signal });
     const live = rows.find(row => row.id === root.id && row.archivedAt == null && row.deletedAt == null);
     if (!live || rootId(id) !== root.id) throw new WatchFault('TARGET_CHANGED', 'Корневой чат изменился.');
     return { ...live, queuedMessageCount: root.queuedMessageCount };

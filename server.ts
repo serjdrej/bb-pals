@@ -1,6 +1,6 @@
 import { storageMigrations } from './storage-migrations.ts';
 import { randomUUID } from 'node:crypto';
-import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
+import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { immediateTransaction, type StoredProfile } from './assistant-storage.ts';
 import { registerAssistantTools } from './assistant-tools.ts';
 import { architectToolNames, autonomyToolNames, workRoles, workToolNames } from './work-roles.ts';
@@ -40,6 +40,7 @@ import { pauseService } from './pause-service.ts';
 import { quotaService } from './quota-service.ts';
 import { todayService } from './today-service.ts';
 import { sessionFreshness } from './session-freshness.ts';
+import { registerPalsCli, type PalsCliProfile } from './pals-cli.ts';
 
 async function readLocale(bb: BbPluginApi) {
   const stored = localeState.safeParse(await bb.storage.kv.get(localeStorageKey));
@@ -508,65 +509,6 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       if (thread && thread.archivedAt === null) await routines.resumeWaiting(assistant_id);
     }
   }).catch(() => bb.log.warn('Не удалось восстановить ожидающие ритуалы.'));
-  bb.cli.register(defineCli({
-    name: 'pals',
-    summary: text('Pals — помощники BB'),
-    commands: {
-      'watch run': cliCommand({
-        summary: text('Выполнить зарегистрированный запуск наблюдателя.'),
-        positionals: [{ name: 'routineId', required: true, description: text('ID рутины.') }],
-        options: {
-          project: { type: 'string', required: true, description: text('ID проекта.') },
-          automation: { type: 'string', required: true, description: text('ID автоматизации.') },
-          run: { type: 'string', required: true, description: text('ID запуска.') },
-        },
-        async run({ positionals, options }, { signal }) {
-          try {
-            const tick = await routines.executeWatcherTick(positionals.routineId, {
-              projectId: options.project, automationId: options.automation,
-            }, options.run, signal);
-            return { exitCode: 0, stdout: tick.count ? `bb watch: ${tick.count} actionable changes\n` : '' };
-          } catch (error) {
-            const { code, message } = failure(error, locale);
-            throw new PluginCliError(message, { code });
-          }
-        },
-      }),
-      'watch-ingest': cliCommand({
-        summary: text('Прочитать сохранённую партию bb Watch и подтвердить запись во Входящие.'),
-        options: { json: { type: 'boolean', description: text('Вывести ошибки в JSON.') } },
-        async run(_input, { signal }) {
-          try {
-            const target = service.pilotTarget;
-            if (!target) throw new WatchFault('UNSUPPORTED', 'Пилот bb Watch не настроен.');
-            const owner = watchOwner(target);
-            if (!owner) throw new WatchFault('UNBOUND');
-            const [thread, system] = await Promise.all([requireThread(owner.id), bb.sdk.system.config()]);
-            const a = await validAutomation(target);
-            const { version, reason } = service.inspectInstallation(a, thread.id, system.primaryHostId ?? null, locale);
-            if (!version?.inboxDelivery) throw new WatchFault('UNSUPPORTED', version ? inboxUpgradeReason : reason ?? undefined);
-            const batch = service.readInboxBatch();
-            if (batch.projectId !== target.projectId || batch.automationId !== target.automationId
-              || batch.recipientThreadId !== recipient(a)) throw new WatchFault('TARGET_CHANGED');
-            signal?.throwIfAborted();
-            const writes: PushItem[] = [];
-            const ack = transaction(() => {
-              const current = watchOwner(target);
-              if (current?.id !== owner.id || current.watch_revision !== owner.watch_revision
-                || current.root_thread_id !== batch.recipientThreadId) throw new WatchFault('CONFLICT');
-              return acceptWatchBatch(db, owner.id, batch, item => writes.push({ itemId: item.id, revision: item.revision }), locale);
-            });
-            invalidate(inboxTags);
-            void push.evaluate(writes);
-            return { exitCode: 0, stdout: JSON.stringify(ack) + '\n' };
-          } catch (error) {
-            const { code, message } = failure(error, locale);
-            throw new PluginCliError(message, { code });
-          }
-        },
-      }),
-    },
-  }));
   const inbox = inboxService(db, transaction, invalidate);
   async function confirmedRoots<T extends ThreadRoleInput['thread'] & { originPluginId: string | null }>(page: T[]) {
     const roots = new Map<string, T>();
@@ -678,6 +620,22 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     }
   }
 
+  async function startProfile(id: string, request: NewThreadRequest) {
+    try {
+      return await withProfileOperation(id, async () => {
+        if (!readProfile.get(id)) throw new Error(text('Профиль помощника не найден.'));
+        const { threads, conflicts } = await scan();
+        if (conflicts.has(id)) throw new WatchFault('CONFLICT');
+        const attached = threads.get(id);
+        if (attached) return { threadId: attached.id };
+        return launchRoot(id, request);
+      });
+    } finally {
+      if ((readProfile.get(id) as ProfileRow | undefined)?.root_thread_id)
+        resumeAfterBinding(id);
+    }
+  }
+
   const architect = architectService(bb, db, transaction, invalidateConfiguration, {
     hasRoleConflict: id => !!rootOwner.get(id) || knownWork(id),
     saveProfile: saveBlueprintProfile, activeAssistant, profile, push, memory, routines, models,
@@ -725,6 +683,43 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       return service.configGet((await installation(id, row.watch_revision, readRoot)).version).config;
     } catch { return undefined; }
   }, getLocale);
+
+  registerPalsCli(bb, {
+    service, routines, memory, models, transaction,
+    readProfile: id => readProfile.get(id) as PalsCliProfile | undefined,
+    readProfiles: () => readProfiles.all() as PalsCliProfile[],
+    routineCount: id => (db.prepare("SELECT count(*) AS count FROM assistant_routines WHERE assistant_id=? AND state NOT IN ('detached','deleted')")
+      .get(id) as { count: number }).count,
+    writeProfile,
+    scan,
+    startProfile,
+    ingestWatch: async signal => {
+      const target = service.pilotTarget;
+      if (!target) throw new WatchFault('UNSUPPORTED', 'Пилот bb Watch не настроен.');
+      const owner = watchOwner(target);
+      if (!owner) throw new WatchFault('UNBOUND');
+      const [thread, system] = await Promise.all([requireThread(owner.id), bb.sdk.system.config()]);
+      const a = await validAutomation(target);
+      const { version, reason } = service.inspectInstallation(a, thread.id, system.primaryHostId ?? null, locale);
+      if (!version?.inboxDelivery) throw new WatchFault('UNSUPPORTED', version ? inboxUpgradeReason : reason ?? undefined);
+      const batch = service.readInboxBatch();
+      if (batch.projectId !== target.projectId || batch.automationId !== target.automationId
+        || batch.recipientThreadId !== recipient(a)) throw new WatchFault('TARGET_CHANGED');
+      signal?.throwIfAborted();
+      const writes: PushItem[] = [];
+      const ack = transaction(() => {
+        const current = watchOwner(target);
+        if (current?.id !== owner.id || current.watch_revision !== owner.watch_revision
+          || current.root_thread_id !== batch.recipientThreadId) throw new WatchFault('CONFLICT');
+        return acceptWatchBatch(db, owner.id, batch, item => writes.push({ itemId: item.id, revision: item.revision }), locale);
+      });
+      invalidate(inboxTags);
+      void push.evaluate(writes);
+      return ack;
+    },
+    invalidate,
+    getLocale,
+  });
 
   bb.agents.configure(({ thread, project, pluginMetadata, origin }) => {
     try {
@@ -969,19 +964,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     }),
     start: ({ id, request }) => localizeFault(async () => {
       if (operations.has(id)) throw new Error(text('Помощник уже открывает чат.'));
-      try {
-        return await withProfileOperation(id, async () => {
-          if (!readProfile.get(id)) throw new Error(text('Профиль помощника не найден.'));
-          const { threads, conflicts } = await scan();
-          if (conflicts.has(id)) throw new WatchFault('CONFLICT');
-          const attached = threads.get(id);
-          if (attached) return { threadId: attached.id };
-          return launchRoot(id, request as NewThreadRequest);
-        });
-      } finally {
-        if ((readProfile.get(id) as ProfileRow | undefined)?.root_thread_id)
-          resumeAfterBinding(id);
-      }
+      return startProfile(id, request as NewThreadRequest);
     }),
     watchGet: ({ id }) => result(() => watchView(id)),
     watchCandidates: ({ id, projectId }) =>

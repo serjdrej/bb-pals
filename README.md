@@ -22,6 +22,22 @@ npm run build
 bb plugin install .
 ```
 
+## Create Pals from any session (`bb pals` CLI)
+
+Agents and users can manage Pals without opening the panel. The CLI always creates assistants at safe autonomy level **L1**; switch a Pal to L2 or L3 manually in its Pals settings when the task requires that level.
+
+```sh
+bb pals list --json
+bb pals create --name "bb PR watcher" \
+  --instructions "Watch the requested PR, summarize actionable changes, and escalate only important findings." \
+  --start --json
+bb pals routine add-watcher <palId> --name "bb PR #123" \
+  --prs get-bb/bb#123 --schedule "*/30 * * * *" --json
+bb pals routine dry-run <palId> <routineId> --json
+```
+
+The CLI also supports `show`, `start`, scheduled rituals, memory blocks, and the existing `watch run` / `watch-ingest` automation entrypoints.
+
 ## Key capabilities
 
 - **Bilingual English and Russian UI.** Choose `Auto | EN | RU` in Settings. Auto uses Russian for Russian locales and defaults to English for other locales. The six built-in templates and server messages follow the selected language.
@@ -39,7 +55,7 @@ bb plugin install .
 ## Requirements
 
 - BB 0.50.1 or newer
-- `@get-bb/plugin-sdk` 0.6.157 or newer
+- `@get-bb/plugin-sdk` 0.6.216 or newer
 - Node.js 24 or newer for local development
 - GitHub CLI (`gh`) with access to the relevant repositories for GitHub watchers and PR actions
 

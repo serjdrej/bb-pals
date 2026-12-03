@@ -626,18 +626,18 @@ export default definePluginApp(app => {
     id: 'handoff-message', title: t('en', 'handoffToPal'), icon: 'Bot',
     run(ctx) {
       const draft = handoffMessageSource(ctx);
-      if (draft) openHandoff(draft.source, ctx.experimental_panel, draft.selectionTooLong);
+      if (draft) openHandoff(draft.source, ctx.panel, draft.selectionTooLong);
     },
   });
   app.slots.experimental_threadAction({
     id: 'handoff-thread', title: t('en', 'handoffToPal'), icon: 'Bot',
     group: experimental_THREAD_ACTION_GROUPS.open, placement: 'menu', useData: useThreadHandoffData,
-    item({ thread, data, experimental_panel }) {
+    item({ thread, data, panel }) {
       if (!data?.allowed(thread.id)) return null;
       const capturedFocus = data.focusThreadId;
       return { label: data.label, icon: 'Bot', run() {
         openHandoff({ kind: 'thread', threadId: thread.id },
-          handoffMenuPanel(experimental_panel, thread.id, capturedFocus, data.focused.current));
+          handoffMenuPanel(panel, thread.id, capturedFocus, data.focused.current));
       } };
     },
   });

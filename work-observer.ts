@@ -37,7 +37,7 @@ export function workObserver(bb: BbPluginApi, db: Database, transaction: Transac
   const lookup = db.prepare("SELECT * FROM assistant_work_launches WHERE thread_id=? AND state='linked' AND observe_state<>'gone'");
   async function snapshot(threadId: string) {
     for (const archived of [false, true]) {
-      const rows = await bb.sdk.threads.list({ threadIds: [threadId], includeHidden: true, archived });
+      const rows = await bb.sdk.threads.list({ threadIds: [threadId], includeHidden: true, archived, limit: 1 });
       const row = rows.find(row => row.id === threadId);
       if (row) return row;
     }

@@ -3,6 +3,19 @@
 All notable changes to Pals are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.2] - 2026-12-03
+
+### Added
+
+- Full `bb pals` CLI for listing and inspecting Pals, creating L1 assistants, starting hidden root chats, managing routines and memory, and running safe watcher dry-runs.
+- Built-in `pals-cli` skill with guidance for creating PR and release watchers from any BB session, including the explicit manual L2/L3 autonomy escalation notice.
+- English documentation for creating a PR watcher through `bb pals`.
+
+### Changed
+
+- The existing `bb pals watch run` and `bb pals watch-ingest` automation entrypoints now live in the dedicated CLI module with unchanged behavior.
+- Synchronized the Plugin SDK surface with BB SDK 0.6.216.
+
 ## [0.8.1] - 2026-11-29
 
 ### Added

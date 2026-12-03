@@ -15,7 +15,7 @@ const v1 = `CREATE TABLE assistant_profiles (
       created_at INTEGER NOT NULL
     )`;
 
-// Match runPluginStorageMigrations in SDK 0.6.157 with node:sqlite's explicit transaction.
+// Match runPluginStorageMigrations in SDK 0.6.216 with node:sqlite's explicit transaction.
 export function migrate(db, migrations) {
   db.exec('CREATE TABLE IF NOT EXISTS _bb_migrations (id INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL, statement_hash TEXT)');
   if (!db.prepare('PRAGMA table_info(_bb_migrations)').all().some(column => column.name === 'statement_hash'))
