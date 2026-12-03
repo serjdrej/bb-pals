@@ -81,10 +81,11 @@ test('bb pals list and show expose only the safe Pal DTO and filter archived roo
   const rows = parse(await h.runCli(['list', '--include-archived', '--json'], {}));
   assert.deepEqual(rows, [{ id: assistantId, name: profileInput.name, autonomyLevel: 'L1', tripped: true,
     rootThreadId: archivedRoot.id, archived: true, routineCount: 0 }]);
-  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=NULL WHERE id=?').run(assistantId);
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=NULL,allowed_tell_threads_json=? WHERE id=?').run(JSON.stringify(['thr_orchestrator']), assistantId);
   const shown = parse(await h.runCli(['show', assistantId, '--json'], {}));
-  assert.deepEqual(Object.keys(shown).sort(), ['archived', 'autonomyLevel', 'id', 'instructions', 'memory',
+  assert.deepEqual(Object.keys(shown).sort(), ['allowedTellThreads', 'archived', 'autonomyLevel', 'id', 'instructions', 'memory',
     'name', 'preferences', 'rootThreadId', 'routines', 'tripped'].sort());
+  assert.deepEqual(shown.allowedTellThreads, ['thr_orchestrator']);
   assert.equal(shown.rootThreadId, null);
   assert.equal(shown.autonomyLevel, 'L1');
   assert.equal(shown.tripped, true);
@@ -204,6 +205,55 @@ test('bb pals routine commands validate targets and cron, create watchers and ri
   const paused = await failed(h, ['routine', 'add-ritual', assistantId, '--name', 'Paused', '--prompt', 'Work',
     '--schedule', '0 9 * * *', '--json']);
   assert.match(paused.stdout + paused.stderr, /pause|paused|пауз/i);
+});
+
+
+test('bb pals create --start failure names the saved draft id and never accepts an allowlist option', async t => {
+  const h = fixture(t);
+  h.threads.spawn.mock.mockImplementationOnce(async () => { throw Object.assign(Error('spawn rejected'), { status: 422, code: 'invalid_input' }); });
+  const result = await failed(h, ['create', '--name', 'Retryable', '--project', project.id, '--host', host.id,
+    '--provider', 'codex', '--model', 'test-model', '--reasoning', 'medium', '--start', '--json']);
+  const output = result.stdout + result.stderr;
+  const id = /asst_[0-9a-f-]{36}/.exec(output)?.[0];
+  assert.ok(id, output);
+  assert.ok(output.includes(`bb pals start ${id}`), output);
+  assert.equal(h.db.prepare('SELECT root_thread_id FROM assistant_profiles WHERE id=?').get(id).root_thread_id, null);
+  const started = parse(await h.runCli(['start', id, '--json'], {}));
+  assert.equal(started.rootThreadId, 'thr_spawned');
+  await failed(h, ['create', '--name', 'Bad', '--allowedTellThreads', 'thr_orchestrator', '--json']);
+});
+
+test('bb pals create --start defaults an empty reasoning level list to default', async t => {
+  const emptyModel = { ...model, supportedReasoningEfforts: [] };
+  const sdk = { ...cliSdk, providers: { ...cliSdk.providers,
+    models: async () => ({ models: [emptyModel], selectedOnlyModels: [], modelLoadError: null }) } };
+  const h = fixture(t, { sdk });
+  const created = parse(await h.runCli(['create', '--name', 'No reasoning levels', '--project', project.id, '--host', host.id,
+    '--provider', 'codex', '--model', 'test-model', '--start', '--json'], {}));
+  assert.equal(created.rootThreadId, 'thr_spawned');
+  assert.equal(h.threads.spawn.mock.calls[0].arguments[0].reasoningLevel, 'default');
+});
+
+test('routine project auto-selection is unambiguous or requires --project', async t => {
+  const secondHost = { ...host, id: 'host_second' };
+  const secondProject = { ...project, id: 'proj_second', sources: [{ hostId: secondHost.id, isDefault: false, path: '/tmp/second' }] };
+  const multiSdk = { ...cliSdk,
+    hosts: { ...cliSdk.hosts, list: async () => [host, secondHost] },
+    projects: { ...cliSdk.projects, list: async () => [project, secondProject] } };
+  const ambiguous = fixture(t, { sdk: multiSdk, rpcReplies: automationReplies() });
+  const failure = await failed(ambiguous, ['routine', 'add-ritual', assistantId, '--name', 'Ambiguous',
+    '--prompt', 'Work', '--schedule', '0 9 * * *', '--json']);
+  assert.match(failure.stdout + failure.stderr, /--project/);
+
+  const inactiveHost = { ...secondHost, status: 'disconnected' };
+  const inactiveProject = { ...secondProject, sources: [{ hostId: inactiveHost.id, isDefault: false, path: '/tmp/inactive' }] };
+  const singleHostedSdk = { ...multiSdk,
+    hosts: { ...cliSdk.hosts, list: async () => [host, inactiveHost] },
+    projects: { ...cliSdk.projects, list: async () => [project, inactiveProject] } };
+  const h = fixture(t, { sdk: singleHostedSdk, rpcReplies: automationReplies() });
+  const ritual = parse(await h.runCli(['routine', 'add-ritual', assistantId, '--name', 'Automatic project',
+    '--prompt', 'Work', '--schedule', '0 9 * * *', '--json'], {}));
+  assert.equal(ritual.spec.projectId, project.id);
 });
 
 test('bb pals help exposes the full command tree and keeps the existing watcher commands', async t => {

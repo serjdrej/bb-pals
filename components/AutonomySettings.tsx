@@ -2,7 +2,7 @@ import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { autonomyRanks, effectiveLevel } from '../autonomy-policy.ts';
-import { assistantsRpc, type AutonomyPolicy, type RpcData } from '../rpc.ts';
+import { assistantsRpc, tellThreadIdPattern, type AutonomyPolicy, type RpcData } from '../rpc.ts';
 import { autonomySaveInput } from '../ui-logic.ts';
 
 type Settings = RpcData<'autonomyGet'>;
@@ -28,8 +28,9 @@ const numericFields = [
 ] as const;
 
 function asDraft(settings: Saved) {
-  const { autonomyRevision, level, quotaAction, respectQuiet } = settings;
+  const { autonomyRevision, level, quotaAction, respectQuiet, allowedTellThreads } = settings;
   return { autonomyRevision, level, quotaAction, respectQuiet, confirm: false,
+    allowedTellThreads: [...allowedTellThreads],
     dailyBudget: String(settings.dailyBudget), loopWindowHours: String(settings.loopWindowHours),
     quotaFloorPct: String(settings.quotaFloorPct) };
 }
@@ -49,6 +50,7 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
   const [conflict, setConflict] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [threadInput, setThreadInput] = useState('');
   const latest = saved && saved.autonomyRevision > settings.autonomyRevision ? saved : settings;
   const draft = edits ?? asDraft(latest);
   const elevated = autonomyRanks[draft.level] >= autonomyRanks.L2;
@@ -98,6 +100,28 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
     }
   }
 
+  function addAllowedThread() {
+    const id = threadInput.trim();
+    if (!tellThreadIdPattern.test(id) || id.length > 128) {
+      setError(t('allowedTargetThreadInvalid'));
+      return;
+    }
+    if (draft.allowedTellThreads.includes(id)) {
+      setError(t('allowedTargetThreadDuplicate'));
+      return;
+    }
+    if (draft.allowedTellThreads.length >= 20) {
+      setError(t('allowedTargetThreadsLimit'));
+      return;
+    }
+    edit({ allowedTellThreads: [...draft.allowedTellThreads, id] });
+    setThreadInput('');
+  }
+
+  function removeAllowedThread(id: string) {
+    edit({ allowedTellThreads: draft.allowedTellThreads.filter(item => item !== id) });
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (promotion && (!draft.confirm || warning)) return;
@@ -109,7 +133,8 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
       }
     }
     void apply({ level: draft.level, dailyBudget: Number(draft.dailyBudget), loopWindowHours: Number(draft.loopWindowHours),
-      quotaFloorPct: Number(draft.quotaFloorPct), quotaAction: draft.quotaAction, respectQuiet: draft.respectQuiet });
+      quotaFloorPct: Number(draft.quotaFloorPct), quotaAction: draft.quotaAction, respectQuiet: draft.respectQuiet,
+      allowedTellThreads: draft.allowedTellThreads });
   }
 
   return <form className="assistants-autonomy-form" aria-labelledby={headingId} aria-busy={busy} onSubmit={submit} noValidate>
@@ -134,6 +159,32 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
         <input type="checkbox" checked={draft.confirm} onChange={event => edit({ confirm: event.target.checked })} />
         {t('confirmAutoLaunch')}
       </label>}
+    </fieldset>
+    <fieldset className="assistants-autonomy-group" disabled={busy}>
+      <legend>{t('allowedTargetThreads')}</legend>
+      <p className="assistants-hint">{t('allowedTargetThreadsHint')}</p>
+      <div className="assistants-autonomy-thread-add">
+        <label className="assistants-field">{t('allowedTargetThreadInput')}
+          <input className="assistants-control" value={threadInput} placeholder="thr_…" maxLength={128}
+            onChange={event => setThreadInput(event.target.value)}
+            onKeyDown={event => {
+              if (event.key !== 'Enter') return;
+              event.preventDefault();
+              addAllowedThread();
+            }} />
+        </label>
+        <button type="button" className="assistants-button" disabled={!threadInput.trim()} onClick={addAllowedThread}>
+          {t('addAllowedThread')}
+        </button>
+      </div>
+      {draft.allowedTellThreads.length > 0 && <ul className="assistants-autonomy-thread-list">
+        {draft.allowedTellThreads.map(id => <li key={id}>
+          <code>{id}</code>
+          <button type="button" className="assistants-button" onClick={() => removeAllowedThread(id)}>
+            {t('removeAllowedThread')}
+          </button>
+        </li>)}
+      </ul>}
     </fieldset>
     <fieldset className="assistants-autonomy-group" disabled={busy}>
       <legend>{t('launchLimits')}</legend>

@@ -413,4 +413,6 @@ ALTER TABLE assistant_root_sessions ADD COLUMN confirmed_by TEXT;
 ALTER TABLE assistant_root_sessions ADD COLUMN idle_since INTEGER;`,
 `ALTER TABLE assistant_profiles ADD COLUMN summary TEXT NOT NULL DEFAULT '';
 ALTER TABLE assistant_profiles ADD COLUMN archived_at INTEGER;`,
+`ALTER TABLE assistant_profiles ADD COLUMN allowed_tell_threads_json TEXT NOT NULL DEFAULT '[]'
+  CHECK(CASE WHEN json_valid(allowed_tell_threads_json) THEN json_type(allowed_tell_threads_json)='array' ELSE 0 END);`,
 ];

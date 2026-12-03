@@ -229,7 +229,7 @@ test('a cached quota can defer without dispatch and a policy save rechecks it im
   assert.ok(deferred.deferredUntil > h.now());
   assert.equal(h.threads.spawn.mock.callCount(), 0);
   const saved = await h.rpc('autonomySave', { assistantId, expectedRevision: 0, requestId: randomUUID(), level: 'L2',
-    dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 0, quotaAction: 'wait', respectQuiet: true });
+    dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 0, quotaAction: 'wait', respectQuiet: true, allowedTellThreads: [] });
   assert.equal(saved.quotaFloorPct, 0);
   for (let i = 0; i < 50 && h.threads.spawn.mock.callCount() === 0; i++) await delay(5);
   assert.equal(h.launchRow(deferred.decisionId).state, 'linked');

@@ -60,7 +60,7 @@ test('root digest is the configured SOP, ordered memory and exact tool set at ev
   await h.active();
   await h.idle();
   const policy = { assistantId, expectedRevision: 0, requestId: randomUUID(), level: 'L1',
-    dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true };
+    dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true, allowedTellThreads: [] };
   await h.rpc('autonomySave', policy);
   assert.equal((await h.status()).status, 'stale');
 });

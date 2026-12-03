@@ -20,7 +20,7 @@ Open **Pals** to land on **Today**, a calm operational overview with two instant
 
 - **Routines and GitHub watchers** — schedule recurring rituals or release/PR watchers (`bb pals watch run`), preview alerts with dry-run, and receive desktop/mobile push notifications.
 - **`bb pals` CLI and skill** — create L1 Pals, start hidden root chats, manage routines and memory, and validate watchers from any BB session.
-- **Bounded L0–L3 autonomy** — L0 observes, L1 proposes, L2 runs bounded diagnostics in an isolated `git-worktree` via two-stage claim and `worktree-guard` tripwire protection, and L3 requires explicit `action-approval` for scoped Git and PR actions.
+- **Bounded L0–L3 autonomy** — L0 observes, L1 proposes and may `bb thread tell` only user-approved target threads (even outside Git projects), L2 runs bounded diagnostics in an isolated `git-worktree` via two-stage claim and `worktree-guard` tripwire protection, and L3 requires explicit `action-approval` for scoped Git and PR actions.
 - **Emergency Pause and Decision Journal** — stop autonomous launches and pause managed routines without ever blocking manual user chats, with full decision history in `/decisions`.
 
 ## Requirements and Notes

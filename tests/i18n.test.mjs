@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { avatarPalette, lensName, lenses } from '../avatars.ts';
 import { en, formatDay, localeStorageKey, modelRationaleText, modelReasonText, plural, resolveLocale, rpcFailureText, ru, t } from '../i18n.ts';
 import { assistantsRpc } from '../rpc.ts';
+import { serverText } from '../server-i18n.ts';
 import {
   attentionBadge, fullTime, localizedProfilePresets, profileGroupLabels, profileStatus,
   relativeTime, routineStatusLabel, routineTime, watchBadge, workOutcomeLabel,
@@ -28,6 +29,19 @@ test('dictionaries share keys and placeholders, and English copy has no Cyrillic
   }
   assert.equal(t('en', 'slots', { active: 0, max: 4 }), 'Slots 0 / 4');
   assert.equal(t('ru', 'palInbox', { name: 'Pal {count}' }), 'Входящие помощника «Pal {count}»');
+});
+
+
+test('allowed target thread copy is complete in both UI locales and server English', () => {
+  for (const key of ['allowedTargetThreads', 'allowedTargetThreadsHint', 'allowedTargetThreadInput', 'allowedTargetThreadInvalid',
+    'allowedTargetThreadDuplicate', 'allowedTargetThreadsLimit', 'addAllowedThread', 'removeAllowedThread']) {
+    assert.ok(en[key], key);
+    assert.ok(ru[key], key);
+  }
+  assert.equal(serverText('en', 'Разрешённые цели отправки должны быть идентификаторами тредов вида thr_.'),
+    'Allowed target threads must be thread IDs starting with thr_.');
+  assert.equal(serverText('en', 'Отправка в тред из списка разрешённых целей разрешена.'),
+    'Sending to a thread from the allowed target list was allowed.');
 });
 
 test('UI source has no raw Cyrillic outside comments', () => {

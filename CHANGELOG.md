@@ -3,6 +3,20 @@
 All notable changes to Pals are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.3] - 2026-12-03
+
+### Added
+
+- L1 Pals can message explicitly approved orchestrator or target threads with `bb thread tell` through the editable **Allowed target threads** autonomy setting, including in non-Git projects.
+- `bb pals show` reports the read-only `allowedTellThreads` list, and the `pals-cli` skill explains how users approve an orchestrator thread in the Pals UI.
+
+### Fixed
+
+- Handoff actions open in panel mode on BB 0.50.x hosts that expose the panel controller as `experimental_panel`.
+- Automatic CLI model selection handles models with an empty reasoning-level list.
+- `bb pals create --start` startup failures name the saved draft Pal ID for a safe retry with `bb pals start <id>`.
+- Routine commands require `--project` when the target project cannot be inferred unambiguously.
+
 ## [0.8.2] - 2026-12-03
 
 ### Added

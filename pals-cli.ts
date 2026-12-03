@@ -8,7 +8,7 @@ import type { memoryService } from './memory-service.ts';
 import { recommend, type modelAdvisor } from './model-advisor.ts';
 import type { routineService } from './routine-service.ts';
 import {
-  catalogId, catalogModelId, modelEffort, preferences, profileId, routineId, routineSpec, watchConfig,
+  catalogId, catalogModelId, modelEffort, parseAllowedTellThreadsJson, preferences, profileId, routineId, routineSpec, watchConfig,
   type AssistantPreferences, type MemoryBlock, type ModelCatalogEntry, type RoutineSpec,
   type RoutineView, type WatchConfig,
 } from './rpc.ts';
@@ -25,6 +25,7 @@ export type PalsCliProfile = StoredProfile & {
   updated_at: number | null;
   autonomy_level: AutonomyLevel;
   autonomy_tripped_at: number | null;
+  allowed_tell_threads_json: string;
 };
 
 type Options = {
@@ -187,16 +188,26 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
 
   async function routineProject(row: PalsCliProfile, explicit: string | undefined, hostOption: string | undefined) {
     const available = await projects();
-    const selected = explicit ?? preferencesOf(row).projectId ?? available[0]?.id;
+    let selected = explicit ?? preferencesOf(row).projectId ?? undefined;
+    const hosts = () => bb.sdk.hosts.list().catch(() => {
+      throw new WatchFault('UNAVAILABLE', text('Не удалось проверить машины и проекты.'));
+    });
+    if (!selected && available.length === 1) selected = available[0].id;
+    if (!selected && available.length > 1) {
+      const activeHosts = new Set((await hosts()).filter(host => host.status === 'connected' && host.lifecycle.phase === 'active')
+        .map(host => host.id));
+      const hosted = available.filter(project => {
+        if (project.kind === 'personal' || !Array.isArray(project.sources)) return activeHosts.size > 0;
+        return project.sources.some(source => activeHosts.has(source.hostId));
+      });
+      if (hosted.length === 1) selected = hosted[0].id;
+    }
     if (!selected) throw new WatchFault('INVALID_CONFIG', text('Не удалось определить проект. Укажите --project.'));
     const project = available.find(item => item.id === selected);
     if (!project) throw new WatchFault('NOT_FOUND', text('Выбранный проект недоступен.'));
     if (hostOption) {
       if (!catalogId.safeParse(hostOption).success) throw new WatchFault('INVALID_CONFIG', text('Неверный идентификатор машины.'));
-      const hosts = await bb.sdk.hosts.list().catch(() => {
-        throw new WatchFault('UNAVAILABLE', text('Не удалось проверить машины и проекты.'));
-      });
-      const host = hosts.find(item => item.id === hostOption);
+      const host = (await hosts()).find(item => item.id === hostOption);
       if (!host || host.status !== 'connected' || host.lifecycle.phase !== 'active')
         throw new WatchFault('UNAVAILABLE', text('Выбранная машина недоступна.'));
       if (project.kind === 'standard' && Array.isArray(project.sources) && !project.sources.some(source => source.hostId === hostOption))
@@ -254,7 +265,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
     }
     if (!entry) throw new WatchFault('INVALID_CONFIG', text('Не удалось подобрать доступную модель. Укажите --provider, --model и --reasoning.'));
     const explicitReasoning = reasoningOption ?? (providerOption || modelOption ? undefined : saved?.reasoningLevel);
-    const level = explicitReasoning ?? (entry.reasoningLevels.includes('medium') ? 'medium' : entry.reasoningLevels[0]);
+    const level = explicitReasoning ?? (entry.reasoningLevels.includes('medium') ? 'medium' : entry.reasoningLevels[0] ?? 'default');
     if (!level || !validateReasoning(entry, level, explicitReasoning !== undefined))
       throw new WatchFault('INVALID_CONFIG', text('Выбранная модель или уровень reasoning недоступны для этого размещения.'));
     return { providerId: entry.providerId, model: entry.model, reasoningLevel: level };
@@ -355,6 +366,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
       instructions: row.instructions,
       autonomyLevel: row.autonomy_level,
       tripped: row.autonomy_tripped_at !== null,
+      allowedTellThreads: parseAllowedTellThreadsJson(row.allowed_tell_threads_json),
       rootThreadId: row.root_thread_id,
       archived: thread?.archivedAt != null,
       preferences: preferencesOf(row),
@@ -418,7 +430,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
         async run({ positionals, options }) {
           return guard(async () => {
             const value = await showPal(positionals.palId);
-            return output(value, options.json, `${value.id}\t${value.name}\t${value.autonomyLevel}\nroutines: ${value.routines.length}\tmemory: ${value.memory.length}\n`);
+            return output(value, options.json, `${value.id}\t${value.name}\t${value.autonomyLevel}\nroutines: ${value.routines.length}\tmemory: ${value.memory.length}\tallowedTellThreads: ${value.allowedTellThreads.join(',')}\n`);
           });
         },
       }),
@@ -457,7 +469,14 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
             if (options.start) {
               const row = deps.readProfile(id);
               if (!row) throw new WatchFault('NOT_FOUND');
-              rootThreadId = (await deps.startProfile(id, await resolveLaunch(row, options))).threadId;
+              try {
+                rootThreadId = (await deps.startProfile(id, await resolveLaunch(row, options))).threadId;
+              } catch (cause) {
+                const reason = cause instanceof WatchFault ? text(cause.message) : text('Не удалось выполнить операцию.');
+                const fault = cause instanceof WatchFault ? cause : new WatchFault('UNAVAILABLE');
+                throw new WatchFault(fault.code, text('Не удалось запустить черновик {id}: {reason} Повторите запуск командой bb pals start {id}.',
+                  { id, reason }), fault.currentRevision);
+              }
             }
             const row = deps.readProfile(id);
             if (!row || row.autonomy_level !== 'L1') throw new WatchFault('INTERNAL');

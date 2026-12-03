@@ -125,7 +125,8 @@ test('approval form replies carry only the proof, choice and an optional nonblan
 });
 
 test('autonomy read, save and reset payloads are JSON-safe with and without promotion confirmation', () => {
-  const policy = { level: 'L1', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 0, quotaAction: 'reject', respectQuiet: false };
+  const policy = { level: 'L1', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 0, quotaAction: 'reject', respectQuiet: false,
+    allowedTellThreads: ['thr_orchestrator'] };
   const save = autonomySaveInput(assistantId, 12, requestId, policy, false);
   const promote = autonomySaveInput(assistantId, 12, requestId, { ...policy, level: 'L3' }, true);
   assert.deepEqual(save, { assistantId, expectedRevision: 12, requestId, ...policy });

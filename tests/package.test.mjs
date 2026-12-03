@@ -15,7 +15,7 @@ test('package and both lockfile entries use the Pals name and version', () => {
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   for (const manifest of [pkg, lock, lock.packages['']]) {
     assert.equal(manifest.name, 'bb-plugin-bb-pals');
-    assert.equal(manifest.version, '0.8.2');
+    assert.equal(manifest.version, '0.8.3');
   }
   assert.equal(pkg.license, 'MIT');
   assert.equal(lock.packages[''].license, pkg.license);
@@ -38,7 +38,7 @@ test('npm files rules include declared paths and exclude development files', t =
     writeFileSync(join(cwd, file), '');
   }
   const result = pack(cwd);
-  assert.equal(result.filename, 'bb-plugin-bb-pals-0.8.2.tgz');
+  assert.equal(result.filename, 'bb-plugin-bb-pals-0.8.3.tgz');
   const files = new Set(result.files.map(file => file.path));
   for (const file of required) assert.ok(files.has(file), file);
   for (const file of excluded) assert.ok(!files.has(file), file);
@@ -60,7 +60,7 @@ test('both bundled skills exist with the expected names and descriptions', () =>
 
 test('real build artifacts are nonempty and pack without test files', { skip: !existsSync(join(root, 'dist')) && 'Run npm run build first' }, () => {
   const result = pack(root);
-  assert.equal(result.filename, 'bb-plugin-bb-pals-0.8.2.tgz');
+  assert.equal(result.filename, 'bb-plugin-bb-pals-0.8.3.tgz');
   const files = result.files.map(file => file.path);
   for (const file of [...bundles, 'PLUGIN_OVERVIEW.md']) {
     assert.ok(files.includes(file), file);

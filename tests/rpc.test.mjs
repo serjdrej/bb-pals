@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import { RE2 } from 're2-wasm';
 import Ajv2020 from 'ajv/dist/2020.js';
 import {
-  assistantAvatar, assistantTemplate, assistantsRpc, blueprintSchema, blueprintSet, dryReport, dryRunState, rpcFailure, runView,
-  watchAlert, watchConfig, watchErrorCode, watchView,
+  assistantAvatar, assistantTemplate, assistantsRpc, blueprintSchema, blueprintSet, dryReport, dryRunState, normalizeAllowedTellThreads,
+  parseAllowedTellThreadsJson, rpcFailure, tellThreadIdPattern, runView, watchAlert, watchConfig, watchErrorCode, watchView,
 } from '../rpc.ts';
 import { z } from 'zod';
 import { handoffEligibilityInput, handoffPrepareInput, handoffSendInput, templateExportSelection, templatePreviewInput,
@@ -70,7 +70,7 @@ test('pause, quota and session RPC schemas are strict and preserve JSON on the w
   ] } }).success, false);
 });
 
-test('Step 4 upgrades existing v8 data and preserves all ten pinned migration hashes', () => {
+test('Step 4 upgrades existing v8 data and preserves ten pinned hashes plus migration #10', () => {
   const hashes = [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
@@ -82,6 +82,7 @@ test('Step 4 upgrades existing v8 data and preserves all ten pinned migration ha
     'cc65e40ac57aba589a002a470bbd73905829ccfee0d70a9555c1ce1407f814f4',
     'ce54a38d86dd9a768d10b44435568896196e1fdad6c2879506e2163f8168874c',
     '48dffd4c088a99c9c5795e6d565fc8096eee4ba6c92a816f431a01c1871636e2',
+    '7ddfd905994542008f555cb97dc73ba3ad395cccdec9470af267db66c1ef7796',
   ];
   assert.deepEqual(storageMigrations.map(sql => createHash('sha256').update(sql).digest('hex')), hashes);
   const db = new DatabaseSync(':memory:');
@@ -96,11 +97,26 @@ test('Step 4 upgrades existing v8 data and preserves all ten pinned migration ha
     assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(db.prepare('SELECT allowed_tell_threads_json FROM assistant_profiles WHERE id=?').get('p').allowed_tell_threads_json, '[]');
+    assert.throws(() => db.exec("UPDATE assistant_profiles SET allowed_tell_threads_json='{}' WHERE id='p'"), /CHECK/i);
+    assert.throws(() => db.exec("UPDATE assistant_profiles SET allowed_tell_threads_json='not json' WHERE id='p'"), /CHECK/i);
+    db.exec("UPDATE assistant_profiles SET allowed_tell_threads_json='[\"thr_orchestrator\"]' WHERE id='p'");
     assert.equal(db.prepare('SELECT status FROM assistant_root_sessions').get().status, 'unknown');
     assert.equal(db.prepare('SELECT pause_result FROM assistant_pause_routines').get().pause_result, 'paused');
     const applied = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(row => row.statement_hash);
     assert.deepEqual(applied, hashes);
   } finally { db.close(); }
+});
+
+test('allowed target thread normalization is trimmed, deduplicated, RE2-safe and fails closed', () => {
+  assert.doesNotThrow(() => new RE2(tellThreadIdPattern.source, 'u'));
+  assert.deepEqual(normalizeAllowedTellThreads([' thr_orchestrator ', 'thr_orchestrator', 'thr_ops']), ['thr_orchestrator', 'thr_ops']);
+  for (const values of [['not_a_thread'], ['thr_bad/id'], ['   '], ['thr_' + 'x'.repeat(125)]])
+    assert.equal(normalizeAllowedTellThreads(values), null);
+  assert.deepEqual(parseAllowedTellThreadsJson('[" thr_orchestrator ","bad","thr_orchestrator","thr_ops"]'), ['thr_orchestrator', 'thr_ops']);
+  assert.deepEqual(parseAllowedTellThreadsJson('not json'), []);
+  assert.deepEqual(parseAllowedTellThreadsJson('{}'), []);
+  assert.equal(parseAllowedTellThreadsJson(JSON.stringify(Array.from({ length: 25 }, (_, i) => 'thr_' + i))).length, 20);
 });
 
 test('todayGet is a strict local snapshot query subscribed to all related invalidation tags', () => {
@@ -131,7 +147,8 @@ test('todayGet is a strict local snapshot query subscribed to all related invali
 test('all autonomy and decision RPC contracts have strict JSON inputs and result schemas', () => {
   const requestId = 'a931020b-9872-45ac-a8ca-00669fa640a7';
   const expectedRevision = 0;
-  const policy = { level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true };
+  const policy = { level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true,
+    allowedTellThreads: ['thr_orchestrator'] };
   const state = { ...policy, autonomyRevision: 1, trippedAt: null, trippedReason: null };
   const global = { maxParallel: 2, decisionRetentionDays: 30, paused: false, epoch: 0, pausedAt: null, updatedAt: 0, revision: 0 };
   const decision = { id: 'decision', epoch: 0, assistantId, level: 'L2', action: 'config_apply', policy: 'autonomy_settings',
@@ -162,7 +179,9 @@ test('all autonomy and decision RPC contracts have strict JSON inputs and result
   const invalid = [
     ['autonomyGet', { assistantId: 'none' }],
     ...[{ expectedRevision: -1 }, { requestId: 'bad' }, { dailyBudget: 21 }, { dailyBudget: 1.5 }, { loopWindowHours: 0 },
-      { quotaFloorPct: 96 }, { quotaAction: 'continue' }, { level: 'L4' }, { confirm: 'true' }]
+      { quotaFloorPct: 96 }, { quotaAction: 'continue' }, { level: 'L4' }, { confirm: 'true' },
+      { allowedTellThreads: 'thr_orchestrator' }, { allowedTellThreads: ['thr_orchestrator', undefined] },
+      { allowedTellThreads: Array.from({ length: 21 }, (_, index) => 'thr_' + index) }]
       .map(patch => ['autonomySave', { ...cases[1][1], ...patch }]),
     ['autonomyResetTrip', { assistantId, requestId }],
     ['globalSettingsSave', { ...cases[4][1], maxParallel: 0 }],
@@ -252,6 +271,7 @@ test('save accepts legacy profiles and trims name and instructions', () => {
   assert.deepEqual(save.parse({ ...profileInput, name: ' bb Watch ', instructions: '\nCheck releases and pull requests. ' }), profileInput);
   assert.equal(save.parse({ ...profileInput, id: 'thr_bb-watch', avatar: null }).avatar, null);
   assert.deepEqual(save.parse({ ...profileInput, avatar }).avatar, avatar);
+  assert.equal(Object.hasOwn(save.parse({ ...profileInput, allowedTellThreads: ['thr_forge'] }), 'allowedTellThreads'), false);
 });
 
 test('save rejects invalid profile IDs, names, instructions and preferences', () => {

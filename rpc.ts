@@ -225,6 +225,43 @@ export type DryRunState = z.infer<typeof dryRunState>;
 
 const assistantTag = () => ['assistants'];
 export const entityId = z.string().min(1).max(128);
+export const tellThreadIdPattern = /^thr_[A-Za-z0-9_-]+$/;
+
+export function normalizeAllowedTellThreads(values: readonly string[]): string[] | null {
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    const id = value.trim();
+    if (id.length > 128 || !tellThreadIdPattern.test(id)) return null;
+    if (!seen.has(id)) {
+      seen.add(id);
+      normalized.push(id);
+    }
+  }
+  return normalized;
+}
+
+export function parseAllowedTellThreadsJson(json: string | null | undefined): string[] {
+  if (!json) return [];
+  try {
+    const value: unknown = JSON.parse(json);
+    if (!Array.isArray(value)) return [];
+    const parsed: string[] = [];
+    const seen = new Set<string>();
+    for (const item of value) {
+      if (typeof item !== 'string') continue;
+      const id = item.trim();
+      if (id.length <= 128 && tellThreadIdPattern.test(id) && !seen.has(id) && parsed.length < 20) {
+        seen.add(id);
+        parsed.push(id);
+      }
+    }
+    return parsed;
+  } catch {
+    return [];
+  }
+}
+
 export const handoffSourceTag = (threadId: string) => 'handoff-source:' + threadId;
 const owner = { assistantId: profileId.max(128) };
 const cursor = z.string().min(1).max(2048);
@@ -232,6 +269,7 @@ const autonomyLevel = z.enum(['L0', 'L1', 'L2', 'L3']);
 const autonomyPolicy = z.strictObject({
   level: autonomyLevel, dailyBudget: z.int().min(1).max(20), loopWindowHours: z.int().min(1).max(72),
   quotaFloorPct: z.int().min(0).max(95), quotaAction: z.enum(['wait', 'reject']), respectQuiet: z.boolean(),
+  allowedTellThreads: z.array(entityId).max(20),
 });
 export type AutonomyPolicy = z.infer<typeof autonomyPolicy>;
 const autonomyState = autonomyPolicy.extend({

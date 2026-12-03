@@ -131,7 +131,7 @@ test('v4 indexes scope dedupe by profile and keep a single active launch per ite
   block.run('second', otherId);
 });
 
-test('migration through v9 preserves the profile and all ten pinned SQL hashes', async t => {
+test('migration through v10 preserves the profile and all pinned SQL hashes', async t => {
   const { call, db, reload } = harness(t, { legacy: true });
   const expected = [{ ...profileInput, ...initialSop, ...initialProfile, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
   assert.deepEqual(await call('list'), expected);
@@ -144,7 +144,7 @@ test('migration through v9 preserves the profile and all ten pinned SQL hashes',
     template_id: null, onboarding_state: 'none', profile_revision: 0,
     autonomy_level: 'L1', autonomy_daily_budget: 3, autonomy_loop_window_hours: 6, autonomy_quota_floor_pct: 15,
     autonomy_quota_action: 'wait', autonomy_respect_quiet: 1, autonomy_tripped_at: null, autonomy_tripped_reason: null,
-    autonomy_revision: 0, summary: '', archived_at: null,
+    autonomy_revision: 0, summary: '', archived_at: null, allowed_tell_threads_json: '[]',
   });
   const ledger = () => db.prepare('SELECT * FROM _bb_migrations ORDER BY id').all().map(row => ({ ...row }));
   const applied064 = ledger();
@@ -156,7 +156,7 @@ test('migration through v9 preserves the profile and all ten pinned SQL hashes',
   assert.deepEqual(ledger(), applied064.map(row => ({ ...row, applied_at: 123 })));
   assert.deepEqual(db.prepare('SELECT * FROM assistant_profiles').all(), profile064);
   const hashes = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(r => r.statement_hash);
-  assert.equal(hashes.length, 10);
+  assert.equal(hashes.length, 11);
   assert.deepEqual(hashes, [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
@@ -168,6 +168,7 @@ test('migration through v9 preserves the profile and all ten pinned SQL hashes',
     'cc65e40ac57aba589a002a470bbd73905829ccfee0d70a9555c1ce1407f814f4',
     'ce54a38d86dd9a768d10b44435568896196e1fdad6c2879506e2163f8168874c',
     '48dffd4c088a99c9c5795e6d565fc8096eee4ba6c92a816f431a01c1871636e2',
+    '7ddfd905994542008f555cb97dc73ba3ad395cccdec9470af267db66c1ef7796',
   ]);
 });
 
@@ -610,7 +611,8 @@ test('list treats malformed or unsupported avatar JSON as null', async t => {
 test('save creates a draft, then updates its fields and timestamp', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const { call, db, invalidate } = harness(t);
-  assert.deepEqual(await call('save', profileInput), { id: assistantId });
+  assert.deepEqual(await call('save', { ...profileInput, allowedTellThreads: ['thr_orchestrator'] }), { id: assistantId });
+  assert.equal(db.prepare('SELECT allowed_tell_threads_json FROM assistant_profiles WHERE id=?').get(assistantId).allowed_tell_threads_json, '[]');
   assert.deepEqual(await call('list'), [{ ...profileInput, ...initialProfile, instructionsRevision: 0, instructionsUpdatedAt: 1000, threadId: null, avatar: null, archived: false, updatedAt: 1000 }]);
 
   t.mock.timers.setTime(2000);

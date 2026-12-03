@@ -15,7 +15,7 @@ Use this skill when the user asks to create a new assistant or bot (especially a
    bb pals list --json
    ```
 
-   Reuse a suitable existing Pal instead of creating a duplicate. Use `bb pals show <palId> --json` when you need its instructions, preferences, routines, or active memory.
+   Reuse a suitable existing Pal instead of creating a duplicate. Use `bb pals show <palId> --json` when you need its instructions, preferences, routines, active memory, or read-only `allowedTellThreads` list.
 
 2. Create and start a new Pal when no suitable one exists:
 
@@ -63,3 +63,9 @@ Use this skill when the user asks to create a new assistant or bot (especially a
 Pals created through `bb pals` always start at safe autonomy level **L1 (Propose only)**. The CLI intentionally cannot raise autonomy to **L2** or **L3**.
 
 If the user's task requires autonomous git-worktree diagnostics (**L2**) or approval-based commit/PR actions (**L3**), explicitly tell the user in chat which Pal was created and that they must manually switch that Pal's autonomy level to **L2** or **L3** in its settings in the **Pals** UI. Include the Pal name and the returned `settingsPath` when available.
+
+## Reporting to an Orchestrator Thread from L1
+
+An L1 Pal can use `bb thread tell <thr_...>` only when that exact target thread ID is listed in its **Allowed target threads** autonomy setting. The CLI can display this list with `bb pals show <palId> --json`, but intentionally cannot edit it.
+
+If an L1 Pal needs to report to an orchestrator thread, do not try to bypass the dispatch guard and do not create the Pal again. Tell the user the exact `<thr_...>` ID and ask them to open the Pal's Autonomy settings in the **Pals** UI, add that thread under **Allowed target threads**, and save. This works even when the Pal's project is not a Git workspace. Emergency Pause still blocks every autonomous message.

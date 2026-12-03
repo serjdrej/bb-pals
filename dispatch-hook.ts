@@ -4,6 +4,7 @@ import type { Database, Transaction } from './assistant-storage.ts';
 import { autonomyRanks, effectiveLevel, type AutonomyLevel } from './autonomy-policy.ts';
 import { readGlobalAutonomy } from './autonomy-service.ts';
 import { recordDecision } from './decision-log.ts';
+import { parseAllowedTellThreadsJson } from './rpc.ts';
 
 export const ticketTtlMs = 120_000;
 export const deferredTtlMs = 24 * 60 * 60 * 1000;
@@ -30,17 +31,22 @@ export function activeAutonomySlots(db: Database, excludeDecision: string | null
 
 export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, transaction: Transaction, now = Date.now, getLocale = defaultServerLocale) {
   const reject = (message: string) => ({ action: 'reject', message: serverText(getLocale(), message) } as const);
-  const binding = db.prepare(`SELECT p.id, p.autonomy_level AS level, p.autonomy_tripped_at AS trippedAt
+  const binding = db.prepare(`SELECT p.id, p.autonomy_level AS level, p.autonomy_tripped_at AS trippedAt,
+      p.allowed_tell_threads_json AS allowedTellThreadsJson
     FROM assistant_profiles p WHERE p.root_thread_id=?
     UNION ALL
     SELECT p.id, min(p.autonomy_level,l.autonomy_level),
-      CASE WHEN l.guard_state='tripped' THEN l.guard_checked_at ELSE p.autonomy_tripped_at END
+      CASE WHEN l.guard_state='tripped' THEN l.guard_checked_at ELSE p.autonomy_tripped_at END,
+      p.allowed_tell_threads_json
     FROM assistant_work_launches l JOIN assistant_profiles p ON p.id=l.assistant_id
       LEFT JOIN assistant_decisions d ON d.id=l.decision_id AND d.outcome='allowed'
     WHERE l.autonomy_level IS NOT NULL AND ((l.state='linked' AND l.thread_id=?) OR
       (l.state='submitting' AND d.thread_id=?)) LIMIT 1`);
-  const findBinding = (id: string) => binding.get(id, id, id) as
-    { id: string; level: AutonomyLevel; trippedAt: number | null } | undefined;
+  const findBinding = (id: string) => {
+    const row = binding.get(id, id, id) as
+      { id: string; level: AutonomyLevel; trippedAt: number | null; allowedTellThreadsJson: string } | undefined;
+    return row && { ...row, allowedTellThreads: parseAllowedTellThreadsJson(row.allowedTellThreadsJson) };
+  };
   function checkMessage(threadId: string,
     { initiator, senderThreadId, originPluginId }: Pick<MessageDispatchHookContext, 'initiator' | 'senderThreadId' | 'originPluginId'>) {
     if (initiator === 'system' || (initiator === 'user' && originPluginId !== 'automations')) return proceed;
@@ -49,11 +55,15 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, tr
       const sender = findBinding(senderThreadId);
       if (sender) {
         const level = effectiveLevel(sender.level, sender.trippedAt);
-        const allowed = !paused && autonomyRanks[level] >= 2;
-        const reason = allowed ? 'Отправка из автономного треда разрешена.'
+        const elevated = autonomyRanks[level] >= 2;
+        const allowlisted = level === 'L1' && sender.allowedTellThreads.includes(threadId);
+        const allowed = !paused && (elevated || allowlisted);
+        const reason = allowed
+          ? allowlisted ? 'Отправка в тред из списка разрешённых целей разрешена.' : 'Отправка из автономного треда разрешена.'
           : paused ? pausedMessage : 'Для отправки в другой тред нужен уровень L2 или L3.';
         recordDecision(db, { epoch, assistantId: sender.id, level, action: 'egress',
-          policy: paused ? 'global_pause' : 'thread_tell', outcome: allowed ? 'allowed' : 'rejected', reason,
+          policy: paused ? 'global_pause' : allowlisted ? 'thread_tell_allowlist' : 'thread_tell',
+          outcome: allowed ? 'allowed' : 'rejected', reason,
           threadId, metadata: { senderThreadId } }, now());
         return allowed ? proceed : reject(reason);
       }

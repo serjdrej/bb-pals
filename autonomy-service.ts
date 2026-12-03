@@ -5,7 +5,7 @@ import { hashDto, readAutonomyReceipt, writeAutonomyReceipt, type Database, type
 import { autonomyRanks, effectiveLevel, localDayStartMs } from './autonomy-policy.ts';
 import { WatchFault } from './automations-adapter.ts';
 import { recordDecision } from './decision-log.ts';
-import { autonomyTag, preferences, type RpcData, type RpcInput } from './rpc.ts';
+import { autonomyTag, normalizeAllowedTellThreads, parseAllowedTellThreadsJson, preferences, type RpcData, type RpcInput } from './rpc.ts';
 
 type ProfileState = RpcData<'autonomySave'>;
 type GlobalState = RpcData<'globalSettingsGet'>;
@@ -35,14 +35,15 @@ export function readAutonomy(db: Database, assistantId: string) {
   const row = db.prepare(`SELECT autonomy_level AS level,autonomy_daily_budget AS dailyBudget,
     autonomy_loop_window_hours AS loopWindowHours,autonomy_quota_floor_pct AS quotaFloorPct,
     autonomy_quota_action AS quotaAction,autonomy_respect_quiet AS respectQuiet,autonomy_revision AS autonomyRevision,
-    autonomy_tripped_at AS trippedAt,autonomy_tripped_reason AS trippedReason,
+    autonomy_tripped_at AS trippedAt,autonomy_tripped_reason AS trippedReason,allowed_tell_threads_json AS allowedTellThreadsJson,
     root_thread_id,preferences_json,push_timezone,push_quiet_start,push_quiet_end FROM assistant_profiles WHERE id=?`)
-    .get(assistantId) as (Omit<ProfileState, 'respectQuiet'> & Placement & {
-      respectQuiet: number; push_timezone: string | null; push_quiet_start: number | null; push_quiet_end: number | null;
+    .get(assistantId) as (Omit<ProfileState, 'respectQuiet' | 'allowedTellThreads'> & Placement & {
+      respectQuiet: number; allowedTellThreadsJson: string;
+      push_timezone: string | null; push_quiet_start: number | null; push_quiet_end: number | null;
     }) | undefined;
   if (!row) throw new WatchFault('NOT_FOUND');
-  const { root_thread_id, preferences_json, push_timezone, push_quiet_start, push_quiet_end, respectQuiet, ...fields } = row;
-  const state: ProfileState = { ...fields, respectQuiet: respectQuiet === 1 };
+  const { root_thread_id, preferences_json, push_timezone, push_quiet_start, push_quiet_end, respectQuiet, allowedTellThreadsJson, ...fields } = row;
+  const state: ProfileState = { ...fields, respectQuiet: respectQuiet === 1, allowedTellThreads: parseAllowedTellThreadsJson(allowedTellThreadsJson) };
   return {
     state, root_thread_id, preferences_json,
     timezone: push_timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -113,7 +114,11 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
         availability: samePlacement(placement, current) ? environment : { projectId: null, hostId: null, status: 'unavailable' } };
     },
     async save(input: RpcInput<'autonomySave'>) {
-      const { assistantId, expectedRevision, requestId, confirm, ...policy } = input;
+      const { assistantId, expectedRevision, requestId, confirm, ...rawPolicy } = input;
+      const allowedTellThreads = normalizeAllowedTellThreads(rawPolicy.allowedTellThreads);
+      if (allowedTellThreads === null)
+        throw new WatchFault('INVALID_CONFIG', 'Разрешённые цели отправки должны быть идентификаторами тредов вида thr_.');
+      const policy = { ...rawPolicy, allowedTellThreads };
       const hash = hashDto({ method: 'autonomySave', input });
       const receipt = readAutonomyReceipt<ProfileState>(db, requestId, hash);
       if (receipt) return localized(receipt);
@@ -131,9 +136,10 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
           'Для уровней L2 и L3 нужны Git-проект и доступная машина.');
         if (hashDto(policy) === hashDto(previousPolicy)) return current.state;
         db.prepare(`UPDATE assistant_profiles SET autonomy_level=?,autonomy_daily_budget=?,autonomy_loop_window_hours=?,
-          autonomy_quota_floor_pct=?,autonomy_quota_action=?,autonomy_respect_quiet=?,autonomy_revision=autonomy_revision+1
+          autonomy_quota_floor_pct=?,autonomy_quota_action=?,autonomy_respect_quiet=?,allowed_tell_threads_json=?,
+          autonomy_revision=autonomy_revision+1
           WHERE id=? AND autonomy_revision=?`).run(policy.level, policy.dailyBudget, policy.loopWindowHours, policy.quotaFloorPct,
-          policy.quotaAction, Number(policy.respectQuiet), assistantId, expectedRevision);
+          policy.quotaAction, Number(policy.respectQuiet), JSON.stringify(policy.allowedTellThreads), assistantId, expectedRevision);
         recordDecision(db, { epoch: readGlobalAutonomy(db).epoch, assistantId, level: policy.level, action: 'config_apply',
           policy: 'autonomy_settings', outcome: 'allowed', reason: 'Изменены настройки автономности.',
           metadata: { before: previousPolicy, after: policy } }, at);

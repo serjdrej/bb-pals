@@ -123,6 +123,30 @@ test('egress uses persisted sender identity and logs L0/L1, L2/L3 and paused dec
   assert.ok(items.every(item => item.threadId === target.id && item.assistantId === assistantId));
 });
 
+
+test('L1 tells only allowlisted target threads while pause, L0 and L2 keep their rules', async t => {
+  const h = await fixture(t);
+  const tell = { initiator: 'agent', senderThreadId: h.root.id, experimental_submission: null, originPluginId: null };
+  const set = (level, allowlist) => h.db.prepare('UPDATE assistant_profiles SET autonomy_level=?,allowed_tell_threads_json=?')
+    .run(level, JSON.stringify(allowlist));
+  set('L1', ['thr_target']);
+  assert.equal(h.answer(tell), 'proceed');
+  assert.equal(h.answer({ ...tell, thread: makeThread('thr_unlisted') }), 'reject');
+  set('L0', ['thr_target']);
+  assert.equal(h.answer(tell), 'reject');
+  set('L2', []);
+  assert.equal(h.answer(tell), 'proceed');
+  set('L1', ['thr_target']);
+  h.db.exec('UPDATE assistant_global_state SET paused=1');
+  assert.equal(h.answer(tell), 'reject');
+  const { items } = await h.rpc('decisionList', { action: 'egress' });
+  const byPolicy = policy => items.filter(item => item.policy === policy).map(item => item.outcome);
+  assert.deepEqual(byPolicy('thread_tell_allowlist'), ['allowed']);
+  assert.deepEqual(byPolicy('global_pause'), ['rejected']);
+  assert.deepEqual(byPolicy('thread_tell').sort(), ['allowed', 'rejected', 'rejected']);
+  assert.ok(items.every(item => item.metadata.senderThreadId === h.root.id));
+});
+
 test('hook is synchronous and fails open for ordinary traffic, closed for its own submission', async t => {
   const h = await fixture(t);
   const db = { prepare: () => ({ get: () => { throw Error('db failed'); } }) };

@@ -7,7 +7,8 @@ import { harness, makeThread } from './server-fixture.mjs';
 
 const now = Date.parse('2026-11-28T02:00:00Z');
 const day = 86_400_000;
-const policy = { level: 'L1', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true };
+const policy = { level: 'L1', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true,
+  allowedTellThreads: [] };
 const mutation = (expectedRevision = 0) => ({ requestId: randomUUID(), expectedRevision });
 const owner = { assistantId };
 const defaults = { ...policy, autonomyRevision: 0, trippedAt: null, trippedReason: null };
@@ -89,6 +90,26 @@ test('profile policy uses independent CAS, persistent receipts and audit entries
   assert.equal(items.length, 2);
   assert.ok(items.every(item => item.policy === 'autonomy_settings' && item.outcome === 'allowed'));
   assert.ok(items.some(item => item.metadata.before.dailyBudget === 3 && item.metadata.after.dailyBudget === 9));
+});
+
+
+test('allowed target threads normalize, save without a Git workspace at L1, and audit before and after', async t => {
+  const h = fixture(t);
+  h.db.prepare('UPDATE assistant_profiles SET preferences_json=?').run(JSON.stringify({ projectId: 'proj_personal', hostId: null, model: null }));
+  assert.equal((await h.rpc('autonomyGet', owner)).availability.status, 'no_git_workspace');
+  const input = { ...owner, ...policy, allowedTellThreads: [' thr_orchestrator ', 'thr_orchestrator', 'thr_ops'], ...mutation() };
+  const saved = await h.rpc('autonomySave', input);
+  assert.deepEqual(saved.allowedTellThreads, ['thr_orchestrator', 'thr_ops']);
+  assert.equal(saved.autonomyRevision, 1);
+  assert.equal(h.db.prepare('SELECT allowed_tell_threads_json FROM assistant_profiles WHERE id=?').get(assistantId).allowed_tell_threads_json,
+    JSON.stringify(['thr_orchestrator', 'thr_ops']));
+  const { items } = await h.rpc('decisionList', { ...owner, action: 'config_apply' });
+  assert.deepEqual(items[0].metadata.before.allowedTellThreads, []);
+  assert.deepEqual(items[0].metadata.after.allowedTellThreads, ['thr_orchestrator', 'thr_ops']);
+  for (const allowedTellThreads of [['not_a_thread'], ['thr_bad/id'], ['   ']]) {
+    const result = await h.call('autonomySave', { ...input, ...mutation(1), allowedTellThreads });
+    assert.ok(result.ok === false, JSON.stringify(result));
+  }
 });
 
 test('escalation requires confirmation and an available checkout, with exactly one commit in concurrent retries', async t => {

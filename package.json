@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-bb-pals",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "private": true,
   "description": "Pals — persistent named AI assistants with SOP, curated memory, SQLite routines, and L0–L3 controlled autonomy for BB.",
   "license": "MIT",
