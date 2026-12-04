@@ -150,5 +150,6 @@ test('watcher v2 repoPull transitions are emitted once and explicit overlap is d
     repoPulls: { [repo]: { 7: { ...pull, state: 'MERGED' } } } };
   const events = compareWatchEvents(base, current);
   assert.deepEqual(events.map(event => event.kind), ['merged']);
+  assert.deepEqual(Object.keys(events[0]).sort(), ['evidence', 'kind', 'object']);
   assert.deepEqual(compareWatchEvents(current, current), []);
 });

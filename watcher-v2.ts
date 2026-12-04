@@ -211,6 +211,7 @@ function ciEvidence(after: PullState) {
 export function compareRepoPulls(current: V2SnapshotMaps, previous: V2SnapshotMaps, transitionId: string): V2Event[] {
   const events: V2Event[] = [];
   for (const [repo, pulls] of Object.entries(current.repoPulls)) {
+    if (!Object.hasOwn(previous.repoPulls, repo)) continue;
     const oldPulls = previous.repoPulls[repo] ?? {};
     for (const [key, after] of Object.entries(pulls)) {
       const before = oldPulls[key];

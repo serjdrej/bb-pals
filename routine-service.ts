@@ -739,7 +739,9 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         const alerts = compare(previous, sample, getLocale()).map(entry => entry.alert);
         job.state = { state: 'done', report: { version: 1, mode: 'dry-run', ok: true,
           checkedAt: sample.checkedAt, baseline: previous ? 'existing' : 'missing', previousCheckedAt: previous?.checkedAt ?? null,
-          targets: { releases: config.releases.length, pulls: config.pulls.length }, alerts, wouldNotify: alerts.length > 0 } };
+          targets: { releases: config.releases.length, pulls: config.pulls.length,
+            ...(config.version === 2 ? { tags: config.tags.length, branches: config.branches.length, repoPulls: config.repoPulls.length } : {}) },
+          alerts, wouldNotify: alerts.length > 0 } };
       } catch (error) {
         const { code, message } = failure(error, getLocale());
         job.state = { state: 'failed', code, message };
