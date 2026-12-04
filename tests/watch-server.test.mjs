@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 as win32Path } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 import { test } from 'node:test';
 import { z } from 'zod';
@@ -1132,20 +1132,19 @@ test('SQL CAS reports a competing writer and a deleted row discovered during ext
   assert.equal((await pending).code, 'NOT_FOUND');
 });
 
-test('Windows gh resolution uses GH_PATH, fixed locations and only absolute PATH entries', t => {
-  const root = mkdtempSync(join(tmpdir(), 'pals-gh-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const explicit = join(root, 'explicit.exe');
-  const fixedDirectory = join(root, 'fixed', 'GitHub CLI');
-  const pathDirectory = join(root, 'path');
-  mkdirSync(fixedDirectory, { recursive: true });
-  mkdirSync(pathDirectory);
-  for (const file of [explicit, join(fixedDirectory, 'gh.exe'), join(pathDirectory, 'gh.exe')]) writeFileSync(file, '');
+test('Windows gh resolution uses GH_PATH, fixed locations and only absolute PATH entries', () => {
+  const explicit = 'C:\\tools\\gh.exe';
+  const fixedRoot = 'C:\\fixed';
+  const fixed = win32Path.join(fixedRoot, 'GitHub CLI', 'gh.exe');
+  const pathDirectory = 'C:\\path';
+  const pathGh = win32Path.join(pathDirectory, 'gh.exe');
+  const files = new Set([explicit, fixed, pathGh]);
+  const isFile = file => files.has(file);
 
-  assert.equal(installedGh('win32', { GH_PATH: explicit, PATH: pathDirectory }), explicit);
-  assert.equal(installedGh('win32', { ProgramFiles: join(root, 'fixed'), PATH: pathDirectory }), join(fixedDirectory, 'gh.exe'));
-  assert.equal(installedGh('win32', { PATH: `relative;${pathDirectory}` }), join(pathDirectory, 'gh.exe'));
-  assert.throws(() => installedGh('win32', { PATH: 'relative' }), { code: 'GITHUB' });
+  assert.equal(installedGh('win32', { GH_PATH: explicit, PATH: pathDirectory }, isFile), explicit);
+  assert.equal(installedGh('win32', { ProgramFiles: fixedRoot, PATH: pathDirectory }, isFile), fixed);
+  assert.equal(installedGh('win32', { PATH: `relative;${pathDirectory}` }, isFile), pathGh);
+  assert.throws(() => installedGh('win32', { PATH: 'relative' }, () => true), { code: 'GITHUB' });
 });
 
 test('gh child environments are minimal and platform-specific', () => {

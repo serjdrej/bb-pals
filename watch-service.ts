@@ -167,9 +167,9 @@ function envValue(env: NodeJS.ProcessEnv, key: string, platform: NodeJS.Platform
   return actual ? env[actual] : undefined;
 }
 
-function validWindowsGh(candidate: string) {
+function validWindowsGh(candidate: string, isFile: (candidate: string) => boolean) {
   try {
-    return win32Path.isAbsolute(candidate) && statSync(candidate).isFile() ? candidate : null;
+    return win32Path.isAbsolute(candidate) && isFile(candidate) ? candidate : null;
   } catch {
     return null;
   }
@@ -189,14 +189,15 @@ function validPosixGh(candidate: string, prefix?: string) {
   }
 }
 
-export function installedGh(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env) {
+export function installedGh(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env,
+  isFile: (candidate: string) => boolean = candidate => statSync(candidate).isFile()) {
   const seen = new Set<string>();
   const attempt = (candidate: string | undefined, posixPrefix?: string) => {
     if (!candidate) return null;
     const key = platform === 'win32' ? candidate.toLowerCase() : candidate;
     if (seen.has(key)) return null;
     seen.add(key);
-    return platform === 'win32' ? validWindowsGh(candidate) : validPosixGh(candidate, posixPrefix);
+    return platform === 'win32' ? validWindowsGh(candidate, isFile) : validPosixGh(candidate, posixPrefix);
   };
   const explicit = attempt(envValue(env, 'GH_PATH', platform));
   if (explicit) return explicit;

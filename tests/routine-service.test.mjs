@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -817,7 +817,8 @@ test('watcher execution keeps the legacy POSIX snapshot and uses an isolated nod
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cli = join(root, 'fake-bb');
   const capture = join(root, 'argv.json');
-  writeFileSync(cli, `require('node:fs').writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));\n`);
+  writeFileSync(cli, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));\n`);
+  chmodSync(cli, 0o755);
   const script = join(root, 'watcher.js');
   writeFileSync(script, watcherNodeScript(id));
   const result = spawnSync(process.execPath, [script], {
