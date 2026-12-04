@@ -3,7 +3,25 @@
 All notable changes to Pals are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.8.4] - 2026-12-04
+
+### Added
+
+- Transparent routine run diagnostics with sanitized failure excerpts and links to BB run threads.
+- Ritual execution synchronization with the Pal root chat's current provider and model.
+- Cross-platform GitHub CLI execution for watchers, dry-runs, and PR actions, including Windows.
+- CLI inspection now reports routine bindings, health, memory budget omissions, suggestions, and routine seeds.
+
+### Fixed
+
+- GitHub watchers treat an existing repository without releases as an empty baseline instead of failing the whole batch, while still reporting the exact missing target.
+- Routine seed activation preserves the seed if automation creation fails or remains uncertain.
+- PR enrichment refreshes stale negative lookups quickly and after newly linked work reports.
+- Today and sidebar health surface failed, uncertain, unavailable, and waiting routines without counting intentionally paused routines as failures; archived Pals are excluded.
+- Fixed panel navigation redirects, target-entry keyboard handling, pending allowed-thread validation, L1 tell guidance, and memory budget visibility.
+
 ## [0.8.3] - 2026-12-03
+
 
 ### Added
 

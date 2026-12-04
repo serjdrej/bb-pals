@@ -62,7 +62,7 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId'>, db: Database, tr
         const reason = allowed
           ? allowlisted ? 'Отправка в тред из списка разрешённых целей разрешена.' : 'Отправка из автономного треда разрешена.'
           : paused ? pausedMessage : tripped ? 'Автономность ограничена после проверки worktree.'
-            : 'Для отправки в другой тред нужен уровень L2 или L3.';
+            : 'Для отправки в другой тред нужен уровень L2/L3 или явное разрешение целевого треда в настройках автономности.';
         recordDecision(db, { epoch, assistantId: sender.id, level, action: 'egress',
           policy: paused ? 'global_pause' : tripped ? 'tripwire' : allowlisted ? 'thread_tell_allowlist' : 'thread_tell',
           outcome: allowed ? 'allowed' : 'rejected', reason,

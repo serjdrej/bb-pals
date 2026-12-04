@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useId, useRef, useState } from 'react';
-import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_useRpcQuery, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import {
   assistantsRpc, type DryReport, type RpcFailure, type RunView, type WatchTarget, type WatchView,
 } from '../rpc.ts';
@@ -59,6 +59,7 @@ function RunHistory({ view, timezone }: { view: ReadyWatch; timezone: string }) 
 
 export function RunTable({ runs, timezone }: { runs: RunView[]; timezone: string }) {
   const { locale, t } = useLocale();
+  const navigate = useBbNavigate();
   return <div className="assistants-watch-table">
     <table aria-label={t('recentRuns')}>
       <thead><tr><th scope="col">{t('time')}</th><th scope="col">{t('launch')}</th><th scope="col">{t('outcome')}</th><th scope="col">{t('duration')}</th></tr></thead>
@@ -66,9 +67,14 @@ export function RunTable({ runs, timezone }: { runs: RunView[]; timezone: string
         <tr key={run.id}>
           <td>{watchTime(run.finishedAt ?? run.startedAt, timezone, locale)}</td>
           <td>{run.trigger === 'manual' ? t('manually') : t('onSchedule')}</td>
-          <td>{(run.outcome === 'error' || run.outcome === 'skipped') && run.summary ? (
-            <details><summary aria-label={t('runOutcomeShowReason', { outcome: runOutcome(run, locale) })}><RunStatus run={run} /></summary><p>{run.summary}</p></details>
-          ) : <RunStatus run={run} />}</td>
+          <td>
+            {(run.outcome === 'error' || run.outcome === 'skipped') && run.summary ? (
+              <details><summary aria-label={t('runOutcomeShowReason', { outcome: runOutcome(run, locale) })}><RunStatus run={run} /></summary><p>{run.summary}</p></details>
+            ) : <RunStatus run={run} />}
+            {run.outcome === 'error' && run.errorDetail && <p className="assistants-hint">{run.errorDetail}</p>}
+            {run.runThreadId && <button type="button" className="assistants-button assistants-quiet"
+              onClick={() => navigate.toThread(run.runThreadId!)}>{t('openThread')}</button>}
+          </td>
           <td>{runDuration(run, locale)}</td>
         </tr>
       ))}</tbody>

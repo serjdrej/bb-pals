@@ -1,4 +1,4 @@
-import { formatDate, t, type Locale, type MessageKey } from './i18n.ts';
+import { formatDate, rpcFailureCodeText, t, type Locale, type MessageKey } from './i18n.ts';
 import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { fitsCodePoints, handoffComment, handoffLimits } from './handoff-text.ts';
 import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type AttentionSummary, type InboxItem, type RoutineSpec,
@@ -547,6 +547,10 @@ export function routineStatusLabel(status: RoutineView['state'], locale: Locale 
   return t(locale, routineStatusKeys[status]);
 }
 
+export function routineHealthLabel(health: NonNullable<RoutineView['health']>, locale: Locale = 'ru') {
+  return rpcFailureCodeText(locale, health);
+}
+
 export const pushModeKeys = {
   off: 'pushOff', urgent_only: 'pushUrgentOnly', blocked_and_urgent: 'pushBlockedAndUrgent',
 } as const satisfies Record<RpcInput<'pushSettingsSave'>['mode'], MessageKey>;
@@ -707,6 +711,7 @@ export const routineInputs = {
   attach: (assistantId: string, requestId: string, target: WatchTarget): RpcInput<'routineAttach'> => ({ assistantId, requestId, target }),
   update: (row: RoutineView, requestId: string, spec: Parameters<typeof routinePatchInput>[0], includeTrigger: boolean): RpcInput<'routineUpdate'> =>
     ({ ...routineCas(row, requestId), patch: routinePatchInput(spec, includeTrigger) }),
+  syncExecution: routineCas,
   setEnabled: (row: RoutineView, requestId: string, enabled: boolean): RpcInput<'routineSetEnabled'> =>
     ({ ...routineCas(row, requestId), enabled }),
   runNow: routineCas,

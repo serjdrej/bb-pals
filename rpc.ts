@@ -133,6 +133,8 @@ export const runView = z.strictObject({
   count: z.int().nullable(),
   exitCode: z.int().nullable(),
   summary: message.nullable(),
+  errorDetail: z.string().max(240).nullable().optional(),
+  runThreadId: z.string().min(1).max(128).nullable().optional(),
 });
 export type RunView = z.infer<typeof runView>;
 
@@ -605,10 +607,10 @@ export const routineView = z.strictObject({
   state: z.enum(['draft', 'pending', 'waiting_root', 'ready', 'uncertain', 'failed', 'detached', 'deleted']),
   spec: routineSpec.nullable(),
   automation: z.strictObject({ name: z.string(), enabled: z.boolean(), trigger: watchTrigger,
-    nextRunAt: ms.nullable(), lastRunStatus: runView.shape.status.nullable() }).nullable(),
+    nextRunAt: ms.nullable(), lastRunStatus: runView.shape.status.nullable(), lastError: z.string().nullable() }).nullable(),
   health: watchErrorCode.nullable(),
   legacyWatch: z.literal(true).optional(),
-  actions: z.array(z.enum(['open_root', 'update', 'set_enabled', 'run', 'dry_run', 'detach', 'delete', 'retry'])),
+  actions: z.array(z.enum(['open_root', 'update', 'set_enabled', 'run', 'dry_run', 'detach', 'delete', 'retry', 'sync'])),
   pendingRequestId: uuid.nullable(),
 });
 export type RoutineView = z.infer<typeof routineView>;
@@ -954,6 +956,7 @@ export const assistantsRpc = defineRpcContract({
   routineDetach: { input: z.strictObject(routineCas), output: routineResult },
   routineDelete: { input: z.strictObject({ ...routineCas, confirm: z.literal(true) }), output: routineResult },
   routineRetry: { input: z.strictObject({ ...routineKey, requestId: uuid }), output: routineResult },
+  routineSyncExecution: { input: z.strictObject(routineCas), output: routineResult },
   list: { input: z.object({}), output: z.array(profile), tags: assistantTag },
   catalog: {
     input: z.object({ withModelPlacement: z.literal(true).optional() }),

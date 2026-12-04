@@ -40,7 +40,7 @@ export function PanelLink({ subPath, onNavigate, ...props }: Omit<ComponentProps
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     if (onNavigate) onNavigate();
-    else navigate.toPluginPanel('assistants', { subPath });
+    else navigate.toPluginPanel('pals', { subPath });
   }} />;
 }
 

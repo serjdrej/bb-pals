@@ -16,7 +16,7 @@ export type WatchSample = {
   pulls: Record<string, Pull>;
 } & (
   | { release: Release; releases?: never }
-  | { release?: Release; releases: Record<string, Release> }
+  | { release?: Release; releases: Record<string, Release | null> }
 );
 
 export type WatchSnapshot = WatchSample & {
@@ -98,11 +98,25 @@ type DryRunOptions = { signal?: AbortSignal; timeoutMs?: number; now?: () => Dat
 
 class WatchError extends Error {
   readonly code: ErrorCode;
+  readonly params?: Record<string, string | number>;
 
-  constructor(code: ErrorCode, message = messages[code]) {
+  constructor(code: ErrorCode, message = messages[code], params?: Record<string, string | number>) {
     super(message);
     this.code = code;
+    this.params = params;
   }
+}
+
+class GithubNotFound extends Error {}
+
+export function isGhNotFound(error: unknown) {
+  const detail = error as { message?: unknown; stderr?: unknown } | null;
+  const text = [detail?.message, detail?.stderr].filter((part): part is string => typeof part === 'string').join('\n');
+  return /\bHTTP 404\b|\bNot Found\b/i.test(text);
+}
+
+export function githubTargetFault(target: string) {
+  return new WatchError('GITHUB', 'Не удалось получить данные GitHub для {target}.', { target });
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -206,7 +220,7 @@ function parseSnapshot(contents: FileContents): WatchSnapshot | null {
   }
   if (Object.hasOwn(snapshot, 'releases')) {
     if (!isObject(snapshot.releases) || !isUnique(Object.keys(snapshot.releases))
-        || !Object.entries(snapshot.releases).every(([repo, release]) => isRepo(repo) && isRelease(release, repo))) {
+        || !Object.entries(snapshot.releases).every(([repo, release]) => isRepo(repo) && (release === null || isRelease(release, repo)))) {
       throw new WatchError('INVALID_SNAPSHOT');
     }
   }
@@ -219,7 +233,7 @@ function parseSnapshot(contents: FileContents): WatchSnapshot | null {
   return snapshot as WatchSnapshot;
 }
 
-function releaseEntries(snapshot: WatchSample): [string, Release][] {
+function releaseEntries(snapshot: WatchSample): [string, Release | null][] {
   if (snapshot.releases) return Object.entries(snapshot.releases);
   return snapshot.release ? [[legacyRepo, snapshot.release]] : [];
 }
@@ -232,10 +246,13 @@ function compareSnapshots(previous: WatchSample | null, current: WatchSample): W
   if (!previous) return [];
   const alerts: WatchEvent[] = [];
   const oldReleases = byLowercaseKey(releaseEntries(previous));
-  for (const [repo, { tag, url }] of releaseEntries(current)) {
-    const old = oldReleases.get(repo.toLowerCase());
-    if (old && tag !== old.tag) {
-      alerts.push({ kind: 'release', object: { repo, url }, evidence: { tag } });
+  for (const [repo, release] of releaseEntries(current)) {
+    if (!release) continue;
+    const key = repo.toLowerCase();
+    if (!oldReleases.has(key)) continue;
+    const old = oldReleases.get(key);
+    if (old === null || old?.tag !== release.tag) {
+      alerts.push({ kind: 'release', object: { repo, url: release.url }, evidence: { tag: release.tag } });
     }
   }
   const oldPulls = byLowercaseKey(Object.entries(previous.pulls));
@@ -321,30 +338,45 @@ async function collect(config: WatchConfig, runGh: DryRunDependencies['runGh'], 
   const deadline = AbortSignal.timeout(timeoutMs);
   const failed = new AbortController();
   const collectionSignal = AbortSignal.any(signal ? [deadline, failed.signal, signal] : [deadline, failed.signal]);
-  const releases: Record<string, Release> = {};
+  const releases: Record<string, Release | null> = {};
   const pulls: Record<string, Pull> = {};
   const jobs = [
     ...config.releases.map(repo => async () => {
-      const release = await github(['api', `repos/${repo}/releases/latest`, '--jq', releaseFields]);
-      if (!isRelease(release, repo)) throw new WatchError('GITHUB');
-      releases[repo] = { tag: release.tag, url: release.url };
+      try {
+        const release = await github(['api', `repos/${repo}/releases/latest`, '--jq', releaseFields], repo, true);
+        if (!isRelease(release, repo)) throw githubTargetFault(repo);
+        releases[repo] = { tag: release.tag, url: release.url };
+      } catch (error) {
+        if (!(error instanceof GithubNotFound)) throw error;
+        try {
+          const fullName = await github(['api', `repos/${repo}`, '--jq', '.full_name'], repo);
+          if (typeof fullName !== 'string' || fullName.toLowerCase() !== repo.toLowerCase()) throw new Error();
+          releases[repo] = null;
+        } catch (verification) {
+          if (verification instanceof WatchError && verification.code === 'TIMEOUT') throw verification;
+          throw githubTargetFault(repo);
+        }
+      }
     }),
     ...config.pulls.map(target => async () => {
       const { repo, number } = target;
-      pulls[pullRef(target)] = decodePull(await github(['pr', 'view', String(number), '--repo', repo, '--json', prFields]), repo);
+      const ref = pullRef(target);
+      pulls[ref] = decodePull(await github(['pr', 'view', String(number), '--repo', repo, '--json', prFields], ref), repo);
     }),
   ];
 
-  async function github(args: string[]) {
+  async function github(args: string[], target: string, releaseNotFound = false) {
     collectionSignal.throwIfAborted();
     try {
       const output = await runGh(args, { signal: collectionSignal, timeoutMs: Math.min(timeoutMs, githubTimeoutMs) });
       collectionSignal.throwIfAborted();
       return parseJson(output, snapshotLimit, 'GITHUB');
     } catch (error) {
-      const timedOut = deadline.aborted || signal?.aborted || (error as NodeJS.ErrnoException | null)?.code === 'ETIMEDOUT'
-        || (error instanceof WatchError && error.code === 'TIMEOUT');
-      throw new WatchError(timedOut ? 'TIMEOUT' : 'GITHUB');
+      if (error instanceof WatchError) throw error;
+      const timedOut = deadline.aborted || signal?.aborted || (error as NodeJS.ErrnoException | null)?.code === 'ETIMEDOUT';
+      if (timedOut) throw new WatchError('TIMEOUT');
+      if (releaseNotFound && isGhNotFound(error)) throw new GithubNotFound();
+      throw githubTargetFault(target);
     }
   }
 
@@ -385,7 +417,8 @@ async function evaluate({ readConfig, readSnapshot, runGh }: DryRunDependencies,
   const legacyFormat = isDefaultConfig(config);
   const { releases, pulls } = await collect(legacyFormat ? defaultConfig : config, runGh, options);
   const checkedAt = (options.now?.() ?? new Date()).toISOString();
-  const current = legacyFormat ? { release: releases[legacyRepo], pulls } : { releases, pulls };
+  const legacyRelease = releases[legacyRepo];
+  const current = legacyFormat && legacyRelease ? { release: legacyRelease, pulls } : { releases, pulls };
   const events = compareSnapshots(previous, current);
   return { previous, checkedAt, events, targets: { releases: config.releases.length, pulls: config.pulls.length } };
 }
@@ -409,8 +442,8 @@ function safeError(error: unknown) {
 }
 
 function failureReport(error: unknown, locale: Locale): DryRunError {
-  const { code, message } = safeError(error);
-  return { ...reportHeader, ok: false, code, message: serverText(locale, message) };
+  const { code, message, params } = safeError(error);
+  return { ...reportHeader, ok: false, code, message: serverText(locale, message, params) };
 }
 
 function boundedString(value: unknown, max: number): value is string {

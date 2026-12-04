@@ -13,6 +13,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -20,7 +21,7 @@ import { z } from 'zod';
 import { assistantsRpc } from '../rpc.ts';
 import { runView } from '../automations-adapter.ts';
 import { watchStagingSuffix } from '../watch-evaluator.ts';
-import { configSha, currentSha, legacySha, watchService } from '../watch-service.ts';
+import { configSha, currentSha, ghChildEnvironment, installedGh, legacySha, runWatchGh, watchService } from '../watch-service.ts';
 import { harness, makeThread } from './server-fixture.mjs';
 import { assistantId, profileInput } from './fixtures.mjs';
 
@@ -357,7 +358,8 @@ test('outcome rules require the exact watch protocol and hide raw output', () =>
   ]) {
     const view = runView({ ...run, ...patch }, recognized);
     assert.deepEqual([view.outcome, view.count], [outcome, count ?? null]);
-    assert.doesNotMatch(JSON.stringify(view), /private|actionable changes/);
+    assert.doesNotMatch(JSON.stringify(view), /actionable changes/);
+    if (patch.error) assert.equal(view.errorDetail, patch.error);
   }
 });
 
@@ -1114,4 +1116,55 @@ test('SQL CAS reports a competing writer and a deleted row discovered during ext
   h.db.prepare('DELETE FROM assistant_profiles WHERE id=?').run(id);
   release.resolve();
   assert.equal((await pending).code, 'NOT_FOUND');
+});
+
+test('Windows gh resolution uses GH_PATH, fixed locations and only absolute PATH entries', t => {
+  const root = mkdtempSync(join(tmpdir(), 'pals-gh-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const explicit = join(root, 'explicit.exe');
+  const fixedDirectory = join(root, 'fixed', 'GitHub CLI');
+  const pathDirectory = join(root, 'path');
+  mkdirSync(fixedDirectory, { recursive: true });
+  mkdirSync(pathDirectory);
+  for (const file of [explicit, join(fixedDirectory, 'gh.exe'), join(pathDirectory, 'gh.exe')]) writeFileSync(file, '');
+
+  assert.equal(installedGh('win32', { GH_PATH: explicit, PATH: pathDirectory }), explicit);
+  assert.equal(installedGh('win32', { ProgramFiles: join(root, 'fixed'), PATH: pathDirectory }), join(fixedDirectory, 'gh.exe'));
+  assert.equal(installedGh('win32', { PATH: `relative;${pathDirectory}` }), join(pathDirectory, 'gh.exe'));
+  assert.throws(() => installedGh('win32', { PATH: 'relative' }), { code: 'GITHUB' });
+});
+
+test('gh child environments are minimal and platform-specific', () => {
+  const windows = ghChildEnvironment('win32', {
+    PATH: 'C:\\tools', APPDATA: 'C:\\appdata', LOCALAPPDATA: 'C:\\local', USERPROFILE: 'C:\\user',
+    SYSTEMROOT: 'C:\\windows', COMSPEC: 'C:\\windows\\cmd.exe', PATHEXT: '.EXE', GH_CONFIG_DIR: 'C:\\gh',
+    GITHUB_TOKEN: 'token', HTTPS_PROXY: 'https-proxy', HTTP_PROXY: 'http-proxy', NO_PROXY: 'no-proxy',
+    ALL_PROXY: 'all-proxy', HOME: 'home-value',
+  });
+  assert.equal(windows.PATH, 'C:\\tools');
+  for (const key of ['APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'GH_CONFIG_DIR',
+    'GITHUB_TOKEN', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'ALL_PROXY'])
+    assert.ok(Object.hasOwn(windows, key), key);
+  assert.equal(windows.HOME, 'home-value');
+  assert.equal(Object.hasOwn(windows, 'RANDOM'), false);
+
+  const posix = ghChildEnvironment('linux', { PATH: '/custom', HOME: '/home/example', ALL_PROXY: 'all-proxy' });
+  assert.equal(posix.PATH, '/usr/bin:/bin:/usr/sbin:/sbin');
+  assert.equal(posix.HOME, '/home/example');
+  assert.equal(posix.ALL_PROXY, 'all-proxy');
+  assert.equal(Object.hasOwn(posix, 'APPDATA'), false);
+});
+
+test('a failing gh child preserves stderr and exitCode', async () => {
+  const previous = process.env.GH_PATH;
+  process.env.GH_PATH = process.execPath;
+  try {
+    await assert.rejects(
+      runWatchGh(['api', 'definitely/not-a-node-entrypoint'], { signal: new AbortController().signal, timeoutMs: 5000 }),
+      error => error.exitCode === 1 && typeof error.stderr === 'string' && error.stderr.length > 0,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.GH_PATH;
+    else process.env.GH_PATH = previous;
+  }
 });

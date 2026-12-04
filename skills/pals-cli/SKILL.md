@@ -31,6 +31,8 @@ Use this skill when the user asks to create a new assistant or bot (especially a
    bb pals start <palId> --json
    ```
 
+   The first user message is a short neutral handshake by default; pass `--message "<text>"` to `create --start` or `start` when the user explicitly wants a custom first instruction. The Pal SOP is stored as instructions, not copied into that first message.
+
 3. Add or inspect routines on the chosen Pal:
 
    ```sh

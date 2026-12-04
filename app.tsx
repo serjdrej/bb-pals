@@ -187,7 +187,8 @@ function SessionFreshnessBanner({ assistantId }: { assistantId: string }) {
   const [error, setError] = useState<{ message: string } | { key: MessageKey }>();
   const submitting = useRef(false);
   const session = query.data?.ok ? query.data.data : undefined;
-  if (!session || (session.status !== 'stale' && session.status !== 'applying') && !error) return null;
+  const omittedMemory = session?.omittedActiveCount ?? 0;
+  if (!session || (session.status !== 'stale' && session.status !== 'applying' && omittedMemory === 0) && !error) return null;
   const confirming = confirmDigest === session.desiredDigest;
   const blocked = sessionBlockKeys.find(key => ru[key] === session.blockedReason);
 
@@ -207,6 +208,7 @@ function SessionFreshnessBanner({ assistantId }: { assistantId: string }) {
   }
 
   return <div className="assistants-session-banner" aria-live="polite">
+    {omittedMemory > 0 && <span>{t('memoryOmittedFromSession', { count: omittedMemory })}</span>}
     {session.status === 'applying' && <span>{t('sessionApplying')}</span>}
     {session.status === 'stale' && <>
       <div className="assistants-session-actions">
@@ -282,7 +284,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   useEffect(() => {
     if (!enteringPanel.current) return;
     enteringPanel.current = false;
-    if (!subPath) navigate.toPluginPanel('pals', { subPath: 'today' });
+    if (!subPath) navigate.toPluginPanel('pals', { subPath: 'today', replace: true });
   }, [subPath, navigate]);
   const rootRoute = route.kind === 'root';
   const showMain = !mobile || !rootRoute;

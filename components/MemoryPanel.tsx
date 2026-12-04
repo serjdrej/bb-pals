@@ -83,8 +83,9 @@ function BlockForm({ editor, busy, onFields, onSubmit, onCancel, onRebase }: {
   );
 }
 
-function MemoryRow({ block, suggestion, busy, onEdit, onToggle, onDelete }: {
+function MemoryRow({ block, suggestion, busy, includedIds, onEdit, onToggle, onDelete }: {
   block: MemoryBlock;
+  includedIds: string[];
   suggestion: boolean;
   busy: boolean;
   onEdit(button: HTMLButtonElement): void;
@@ -94,6 +95,7 @@ function MemoryRow({ block, suggestion, busy, onEdit, onToggle, onDelete }: {
   const { locale, t } = useLocale();
   const id = useId();
   const [confirming, setConfirming] = useState(false);
+  const excluded = block.active && !includedIds.includes(block.id);
   const remove = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => { if (confirming) cancel.current?.focus(); }, [confirming]);
@@ -107,6 +109,7 @@ function MemoryRow({ block, suggestion, busy, onEdit, onToggle, onDelete }: {
       <div className="assistants-item-meta">
         <span>{t('currentNoteAuthor', { author: author(block, t) })}</span>
         <time dateTime={new Date(block.updatedAt).toISOString()}>{fullTime(block.updatedAt, locale)}</time>
+        {excluded && <span className="assistants-hint">{t('memoryExcludedByBudget')}</span>}
       </div>
       <p className="assistants-note-body">{block.body}</p>
       <div className="assistants-actions">
@@ -226,7 +229,7 @@ export function MemoryPanel({ assistantId }: { assistantId: string }) {
         <h3>{label}</h3>
         {items.map(block => {
           const target = { assistantId, blockId: block.id, expectedRevision: block.revision };
-          return <MemoryRow key={block.id} block={block} suggestion={suggestion} busy={busy}
+          return <MemoryRow key={block.id} block={block} suggestion={suggestion} busy={busy} includedIds={memory?.includedIds ?? []}
             onEdit={button => {
               if (editor) editorArea.current?.focus();
               else begin(block, button);

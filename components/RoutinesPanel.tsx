@@ -5,7 +5,7 @@ import {
   assistantsRpc, routineSeed, routineSpec, routineTrigger, type AssistantProfile, type Result, type RoutineSpec,
   type RoutineSeedView, type RoutineView, type RpcData, type WatchConfig, type WatchTrigger,
 } from '../rpc.ts';
-import { localDateTime, routineInputs, routineStatusLabel, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
+import { localDateTime, routineHealthLabel, routineInputs, routineStatusLabel, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
 import { useVisiblePolling } from '../use-visible-polling.ts';
 import { AutomationLink, DryRunReport, RunTable, WatchPanel } from './WatchPanel.tsx';
 import { WatchTargetEditor } from './WatchTargets.tsx';
@@ -272,7 +272,7 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
       <div><dt>{t('latestOutcome')}</dt><dd>{row.automation?.lastRunStatus ? t(runStatuses[row.automation.lastRunStatus]) : t('noRunsYet')}</dd></div>
     </dl>
     {row.health && <p className="assistants-hint">{row.health === 'INVALID_AUTOMATION' && row.state === 'waiting_root'
-      ? t('oneOffRunDateExpired') : row.health}</p>}
+      ? t('oneOffRunDateExpired') : routineHealthLabel(row.health, locale)}</p>}
     {row.state === 'waiting_root' && <p className="assistants-hint">{profile.threadId
       ? t('ritualWaitingForSettings') : t('openChatForRitualSchedule')}</p>}
     {run && <p role="status">{t('manualRunOutcome', { outcome: runOutcome(run, locale) })}</p>}
@@ -296,6 +296,9 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
       {!profile.archived && has('retry') && <button type="button" className="assistants-button" disabled={action.busy}
         onClick={() => void action.run(['retry', row.revision, row.pendingRequestId], id =>
           rpc.call('routineRetry', routineInputs.retry(row, id)))}>{row.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
+      {!profile.archived && has('sync') && <button type="button" className="assistants-button" disabled={action.busy}
+        onClick={() => void action.run(['sync', row.revision], id =>
+          rpc.call('routineSyncExecution', routineInputs.syncExecution(row, id)))}>{t('syncExecution')}</button>}
       {has('detach') && target && <button type="button" className="assistants-button" disabled={action.busy}
         onClick={() => void action.run(['detach', row.revision], id => rpc.call('routineDetach', routineInputs.detach(row, id)))}>{t('unlink')}</button>}
       {has('delete') && <button type="button" className="assistants-button assistants-danger" disabled={action.busy || confirm}

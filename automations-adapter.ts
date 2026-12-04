@@ -43,15 +43,20 @@ const messages: Record<WatchErrorCode, string> = {
 export class WatchFault extends Error {
   readonly code: WatchErrorCode;
   readonly currentRevision?: number;
-  constructor(code: WatchErrorCode, message = messages[code], currentRevision?: number) {
-    super(message);
+  readonly params?: Record<string, string | number>;
+  readonly messageTemplate: string;
+  constructor(code: WatchErrorCode, message = messages[code], currentRevision?: number,
+    params?: Record<string, string | number>) {
+    super(serverText('ru', message, params));
     this.code = code;
     this.currentRevision = currentRevision;
+    this.params = params;
+    this.messageTemplate = message;
   }
 }
 export function failure(error: unknown, locale: Locale = 'en'): RpcFailure {
-  const { code, message, currentRevision } = error instanceof WatchFault ? error : new WatchFault('INTERNAL');
-  return { ok: false, code, message: serverText(locale, message), retryable: ['BUSY', 'UNAVAILABLE', 'TIMEOUT', 'GITHUB', 'ROUTINE_UNCERTAIN'].includes(code),
+  const { code, messageTemplate, currentRevision, params } = error instanceof WatchFault ? error : new WatchFault('INTERNAL');
+  return { ok: false, code, message: serverText(locale, messageTemplate, params), retryable: ['BUSY', 'UNAVAILABLE', 'TIMEOUT', 'GITHUB', 'ROUTINE_UNCERTAIN'].includes(code),
     ...(currentRevision === undefined ? {} : { currentRevision }) };
 }
 
@@ -231,6 +236,33 @@ const page = z.strictObject({ runs: z.array(run), nextCursor: nonempty.nullable(
 export type Automation = z.infer<typeof automation>;
 type Run = z.infer<typeof run>;
 
+const secretRedactions = [
+  /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/gi,
+  /\bsk-[A-Za-z0-9_-]{6,}/gi,
+  /\bAIza[A-Za-z0-9_-]{20,}/gi,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/gi,
+  /\bBearer[ \t]+[A-Za-z0-9_~+/.-]{8,}={0,2}/gi,
+  /\bBasic[ \t]+[A-Za-z0-9+/]{4,}={0,2}/gi,
+];
+
+function redactSecrets(value: string) {
+  let result = value;
+  for (const pattern of secretRedactions) result = result.replace(pattern, '[redacted]');
+  return result;
+}
+
+function clippedExcerpt(value: string, limit = 240) {
+  const clean = redactSecrets(value.replace(/\p{Cc}+/gu, ' ')).trim();
+  return clean.length <= limit ? clean : clean.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+}
+
+function runErrorDetail(r: Run) {
+  if (r.status !== 'failed') return null;
+  if (r.error?.trim()) return clippedExcerpt(r.error);
+  const line = r.output?.split(/\r?\n/).filter(part => part.trim()).at(-1);
+  return line ? clippedExcerpt(line) : null;
+}
+
 export function recipient(a: Automation) {
   return a.execution.mode === 'script' ? a.execution.env?.BB_WATCH_THREAD_ID : a.execution.targetThreadId;
 }
@@ -276,6 +308,8 @@ export function runView(r: Run, recognized: boolean, locale: Locale = 'en'): Run
     count,
     exitCode: r.exitCode,
     summary,
+    errorDetail: runErrorDetail(r),
+    runThreadId: r.threadId ?? null,
   };
 }
 

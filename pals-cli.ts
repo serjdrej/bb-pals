@@ -29,6 +29,7 @@ export type PalsCliProfile = StoredProfile & {
 };
 
 type Options = {
+  message?: string;
   project?: string;
   host?: string;
   provider?: string;
@@ -63,7 +64,9 @@ const modelOptions = {
   model: { type: 'string', description: 'Имя модели.' },
   reasoning: { type: 'string', description: 'Уровень reasoning модели.' },
 } as const;
-const launchOptions = { ...placementOptions, ...modelOptions } as const;
+const launchOptions = { ...placementOptions, ...modelOptions,
+  message: { type: 'string', description: 'Первое пользовательское сообщение корневого чата.' },
+} as const;
 const routinePlacementOptions = {
   ...placementOptions,
   disabled: { type: 'boolean', description: 'Создать рутину выключенной.' },
@@ -105,6 +108,11 @@ function routineSummary(view: RoutineView) {
     enabled: spec?.enabled ?? view.automation?.enabled ?? false,
     trigger: spec?.trigger ?? view.automation?.trigger ?? null,
     watchConfig: spec?.kind === 'watcher' ? spec.watchConfig : null,
+    projectId: view.projectId,
+    automationId: view.automationId,
+    health: view.health,
+    lastRunStatus: view.automation?.lastRunStatus ?? null,
+    lastError: view.automation?.lastError ?? null,
   };
 }
 
@@ -321,7 +329,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
         type: 'host', hostId,
         workspace: project.kind === 'personal' ? { type: 'personal' } : { type: 'unmanaged', path: null },
       },
-      input: [{ type: 'text', text: row.instructions.trim() || 'Follow your SOP and memory.', mentions: [] }],
+      input: [{ type: 'text', text: options.message?.trim() || 'Hello. Please follow your SOP and memory.', mentions: [] }],
     };
   }
 
@@ -360,6 +368,8 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
     if (!row) throw new WatchFault('NOT_FOUND');
     const [{ threads }, routineViews] = await Promise.all([deps.scan(), deps.routines.list({ assistantId: id })]);
     const thread = threads.get(id);
+    const memoryView = deps.memory.list({ assistantId: id });
+    const includedMemory = new Set(memoryView.includedIds);
     return {
       id: row.id,
       name: row.name,
@@ -371,7 +381,10 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
       archived: thread?.archivedAt != null,
       preferences: preferencesOf(row),
       routines: routineViews.map(routineSummary),
-      memory: deps.memory.list({ assistantId: id }).blocks.filter(block => block.active).map(compactMemory),
+      memory: memoryView.blocks.filter(block => block.active).map(block => ({ ...compactMemory(block), includedInContext: includedMemory.has(block.id) })),
+      omittedActiveMemory: memoryView.omittedActiveCount,
+      suggestedMemoryCount: memoryView.blocks.filter(block => block.source === 'assistant' && !block.active).length,
+      routineSeedsCount: deps.routines.listSeeds({ assistantId: id }).length,
     };
   }
 

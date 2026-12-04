@@ -15,13 +15,17 @@ export function prEnrichment(bb: BbPluginApi, db: Database) {
   const running = new Map<string, Promise<void>>();
   async function update(requestId: string) {
     const row = db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=?').get(requestId) as WorkLaunch | undefined;
-    if (!row || (row.pr_checked_at !== null && Date.now() - row.pr_checked_at < 60000)) return;
+    const cached = row?.pr_json ? JSON.parse(row.pr_json) as { outcome?: string } : null;
+    const ttl = cached?.outcome === 'absent' ? 5000 : 60000;
+    if (!row || (row.pr_checked_at !== null && Date.now() - row.pr_checked_at < ttl)) return;
     let json: string | null = null;
     try {
       const signal = AbortSignal.timeout(15000);
       const env = row.environment_id ?? (await bb.sdk.threads.get({ threadId: row.thread_id, signal })).environmentId;
       if (!env) throw Error('no environment');
       if (!row.environment_id) db.prepare('UPDATE assistant_work_launches SET environment_id=? WHERE request_id=?').run(env, requestId);
+      await bb.sdk.plugins.callRpc({ pluginId: 'bb--github-pr-status', method: 'refresh', input: { environmentId: env },
+        outputSchema: z.object({ ok: z.literal(true) }), signal }).catch(() => undefined);
       const rows = await bb.sdk.plugins.callRpc({ pluginId: 'bb--github-pr-status', method: 'pullRequests', input: { keys: [env] },
         outputSchema: z.record(z.string(), prRow), signal });
       const match = rows[env];

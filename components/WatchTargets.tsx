@@ -128,6 +128,12 @@ export function WatchTargetEditor({ config, editable = true, disabled, onChange 
     onChange(next);
   }
 
+  function keyAdd(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    add();
+  }
+
   function add() {
     const target = repo.trim();
     const next = kind === 'release'
@@ -179,11 +185,11 @@ export function WatchTargetEditor({ config, editable = true, disabled, onChange 
             </label>
             <label className="assistants-field">{t('repository')}
               <input className="assistants-control" placeholder="owner/repo" maxLength={140} value={repo}
-                onChange={event => setRepo(event.target.value)} />
+                onChange={event => setRepo(event.target.value)} onKeyDown={keyAdd} />
             </label>
             {kind === 'pull' && <label className="assistants-field">{t('prNumber')}
               <input className="assistants-control" type="number" min={1} step={1} value={number}
-                onChange={event => setNumber(event.target.value)} />
+                onChange={event => setNumber(event.target.value)} onKeyDown={keyAdd} />
             </label>}
             <button type="button" className="assistants-button" disabled={!repo.trim() || (kind === 'pull' && !number)}
               onClick={add}>{t('addTarget')}</button>

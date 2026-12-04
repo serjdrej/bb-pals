@@ -138,7 +138,7 @@ test('todayGet joins pending approvals, urgent cards, active work, recent result
   assert.equal(snapshot.pause.routines[0].name, 'Routine 2');
   assert.equal(snapshot.routinesHealth.healthyCount, 1);
   assert.deepEqual(Object.fromEntries(snapshot.routinesHealth.issues.map(row => [row.routineId, row.problem])), {
-    [paused]: 'paused', [failing]: 'failed', [waiting]: 'waiting_root', [uncertainRoutine]: 'uncertain',
+    [failing]: 'failed', [waiting]: 'waiting_root', [uncertainRoutine]: 'uncertain',
   });
   const { activeSlots, maxParallel, budgets, quotas } = snapshot.budgetAndQuotas;
   assert.equal(activeSlots, 2);
@@ -234,7 +234,7 @@ test('todayGet and approvals remain available during a stalled quota refresh and
   assert.equal(snapshot.approvals.length, 0);
   assert.deepEqual(snapshot.upcomingRoutines.map(row => [row.name, row.scheduleState, row.nextRunAt, row.problem]),
     [['Externally paused', 'unscheduled', null, 'paused']]);
-  assert.deepEqual(snapshot.routinesHealth.issues.map(row => [row.name, row.problem]), [['Externally paused', 'paused']]);
+  assert.deepEqual(snapshot.routinesHealth.issues.map(row => [row.name, row.problem]), []);
   assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('today')));
 });
 

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { automationsAdapter } from '../automations-adapter.ts';
-import { watcherCommand } from '../routine-service.ts';
+import { watcherCommand, watcherExecution, watcherNodeScript } from '../routine-service.ts';
 import { assistantsRpc } from '../rpc.ts';
 import { watchInboxEvent } from '../watch-service.ts';
 import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
@@ -225,8 +229,8 @@ for (const candidates of [0, 1, 2]) {
       assert.equal(unwrap(reply).state, 'ready');
       assert.equal(unwrap(reply).automation.enabled, true);
       const [record] = h.records.values();
-      assert.equal(record.execution.script, watcherCommand(row.routineId));
-      assert.ok(record.execution.script.startsWith('exec "${BB_CLI:-bb}" pals watch run ' + row.routineId));
+      assert.equal(record.execution.script, watcherExecution(row.routineId).script);
+      assert.equal(record.execution.interpreter, watcherExecution(row.routineId).interpreter);
       assert.equal(record.name, '🚀'.repeat(100));
     } else {
       assert.equal(row.state, 'uncertain');
@@ -723,6 +727,34 @@ test('routine contracts reject arbitrary script, role fields, mixed specs and un
   reject('routineAttach', { assistantId, requestId: rid(), target: { projectId, automationId: 'auto_ok', env: {} } });
   reject('routineDelete', { ...cas(row), confirm: false });
   assert.throws(() => watcherCommand('routine_$(echo injected)'), { code: 'INVALID_CONFIG' });
+  assert.throws(() => watcherNodeScript('routine_$(echo injected)'), { code: 'INVALID_CONFIG' });
+});
+
+test('watcher execution keeps the legacy POSIX snapshot and uses an isolated node launcher on Windows', t => {
+  const id = 'routine_' + 'a'.repeat(32);
+  const posix = watcherExecution(id, 'linux');
+  assert.equal(posix.interpreter, 'sh');
+  assert.equal(posix.script, watcherCommand(id));
+  const windows = watcherExecution(id, 'win32');
+  assert.equal(windows.interpreter, 'node');
+  assert.equal(windows.script, watcherNodeScript(id));
+  assert.notEqual(windows.script, watcherCommand(id));
+
+  const root = mkdtempSync(join(tmpdir(), 'pals-watch-launcher-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cli = join(root, 'fake-bb');
+  const capture = join(root, 'argv.json');
+  writeFileSync(cli, `require('node:fs').writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));\n`);
+  const script = join(root, 'watcher.js');
+  writeFileSync(script, watcherNodeScript(id));
+  const result = spawnSync(process.execPath, [script], {
+    env: { ...process.env, BB_CLI: cli, CAPTURE: capture, BB_PROJECT_ID: projectId,
+      BB_AUTOMATION_ID: 'auto_test', BB_AUTOMATION_RUN_ID: 'run_test' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(capture, 'utf8')), ['pals', 'watch', 'run', id, '--project', projectId,
+    '--automation', 'auto_test', '--run', 'run_test']);
 });
 
 for (const [tag, path] of [['lib@2.0.0', 'lib@2.0.0'], ['pkg/v1.0.0', 'pkg%2Fv1.0.0']]) {

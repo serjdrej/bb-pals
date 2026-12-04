@@ -192,7 +192,7 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
           }}>{t('openPalChat')}</button>
           : <button type="button" className="assistants-button" onClick={() => {
             onClose();
-            navigate.toPluginPanel('assistants', { subPath: assistantId });
+            navigate.toPluginPanel('pals', { subPath: assistantId });
           }}>{t('openPalProfile')}</button>}
       </div> : <div className="assistants-actions">
         <p role="status">{outcome.delivery === 'queued' ? t('queued') : outcome.delivery === 'started' ? t('chatStartedAndSent') : t('sent')}</p>

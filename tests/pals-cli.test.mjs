@@ -84,7 +84,7 @@ test('bb pals list and show expose only the safe Pal DTO and filter archived roo
   h.db.prepare('UPDATE assistant_profiles SET root_thread_id=NULL,allowed_tell_threads_json=? WHERE id=?').run(JSON.stringify(['thr_orchestrator']), assistantId);
   const shown = parse(await h.runCli(['show', assistantId, '--json'], {}));
   assert.deepEqual(Object.keys(shown).sort(), ['allowedTellThreads', 'archived', 'autonomyLevel', 'id', 'instructions', 'memory',
-    'name', 'preferences', 'rootThreadId', 'routines', 'tripped'].sort());
+    'name', 'omittedActiveMemory', 'preferences', 'rootThreadId', 'routineSeedsCount', 'routines', 'suggestedMemoryCount', 'tripped'].sort());
   assert.deepEqual(shown.allowedTellThreads, ['thr_orchestrator']);
   assert.equal(shown.rootThreadId, null);
   assert.equal(shown.autonomyLevel, 'L1');
@@ -120,7 +120,7 @@ test('bb pals create always stores L1, returns the escalation note, and start la
   assert.equal(spawn.providerId, 'codex');
   assert.equal(spawn.model, 'test-model');
   assert.equal(spawn.reasoningLevel, 'medium');
-  assert.equal(spawn.input[0].text, 'Review pull requests.');
+  assert.equal(spawn.input[0].text, 'Hello. Please follow your SOP and memory.');
   assert.equal(h.db.prepare('SELECT root_thread_id FROM assistant_profiles WHERE id=?').get(created.id).root_thread_id, 'thr_spawned');
   await failed(h, ['start', created.id, '--json']);
 });

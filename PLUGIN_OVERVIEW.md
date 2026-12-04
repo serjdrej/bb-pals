@@ -2,6 +2,8 @@
 
 Pals adds persistent, named AI assistants to BB. Instead of starting from scratch in disposable chats, each Pal keeps its own hidden root conversation, standard operating procedure (SOP), curated memory, scheduled routines, and inbox.
 
+> Current release: **0.8.4** — operational reliability, Windows-compatible GitHub watcher execution, transparent run diagnostics, ritual model synchronization, and zero-blindness Today/sidebar health.
+
 ## Today Command Center
 
 Open **Pals** to land on **Today**, a calm operational overview with two instant layouts:

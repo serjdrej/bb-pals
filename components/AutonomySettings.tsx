@@ -89,6 +89,7 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
         return;
       }
       setSaved(result.data);
+      if (policy && threadInput.trim()) setThreadInput('');
       setEdits(!policy && edits ? { ...edits, autonomyRevision: result.data.autonomyRevision } : undefined);
       setNotice(policy ? t('autonomySettingsSaved') : t('autonomyTripReset'));
       void refetch();
@@ -100,18 +101,18 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
     }
   }
 
+  function allowedThreadProblem(id: string, existing: string[]) {
+    if (!tellThreadIdPattern.test(id) || id.length > 128) return 'allowedTargetThreadInvalid' as const;
+    if (existing.includes(id)) return 'allowedTargetThreadDuplicate' as const;
+    if (existing.length >= 20) return 'allowedTargetThreadsLimit' as const;
+    return null;
+  }
+
   function addAllowedThread() {
     const id = threadInput.trim();
-    if (!tellThreadIdPattern.test(id) || id.length > 128) {
-      setError(t('allowedTargetThreadInvalid'));
-      return;
-    }
-    if (draft.allowedTellThreads.includes(id)) {
-      setError(t('allowedTargetThreadDuplicate'));
-      return;
-    }
-    if (draft.allowedTellThreads.length >= 20) {
-      setError(t('allowedTargetThreadsLimit'));
+    const problem = allowedThreadProblem(id, draft.allowedTellThreads);
+    if (problem) {
+      setError(t(problem));
       return;
     }
     edit({ allowedTellThreads: [...draft.allowedTellThreads, id] });
@@ -132,9 +133,19 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
         return;
       }
     }
+    let allowedTellThreads = draft.allowedTellThreads;
+    const pendingThread = threadInput.trim();
+    if (pendingThread) {
+      const problem = allowedThreadProblem(pendingThread, allowedTellThreads);
+      if (problem) {
+        setError(t(problem));
+        return;
+      }
+      allowedTellThreads = [...allowedTellThreads, pendingThread];
+    }
     void apply({ level: draft.level, dailyBudget: Number(draft.dailyBudget), loopWindowHours: Number(draft.loopWindowHours),
       quotaFloorPct: Number(draft.quotaFloorPct), quotaAction: draft.quotaAction, respectQuiet: draft.respectQuiet,
-      allowedTellThreads: draft.allowedTellThreads });
+      allowedTellThreads });
   }
 
   return <form className="assistants-autonomy-form" aria-labelledby={headingId} aria-busy={busy} onSubmit={submit} noValidate>

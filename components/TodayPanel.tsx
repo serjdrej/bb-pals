@@ -15,6 +15,11 @@ import { useTodayAction } from './use-today-action.ts';
 const guardStates = {
   clean: 'clean', changed: 'hasChanges', tripped: 'tripwireTriggered', unknown: 'unknown',
 } as const;
+const routineProblemStates = {
+  paused: 'paused', failed: 'error', waiting_root: 'awaitingFirstChat',
+  uncertain: 'routineNeedsVerification', unavailable: 'routineUnavailable',
+} as const satisfies Record<TodaySnapshot['routinesHealth']['issues'][number]['problem'], MessageKey>;
+
 const pushStates = {
   not_sent: 'pushNotSent', sending: 'pushSending', sent: 'pushSent',
   not_delivered: 'pushNotDelivered', uncertain: 'pushUnconfirmed',
@@ -165,7 +170,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
   }
 
   const jobs = activeWork.filter(row => row.status !== 'waiting_approval');
-  const priorityCount = approvals.length + urgent.trips.length + urgent.items.length;
+  const priorityCount = approvals.length + urgent.trips.length + urgent.items.length + routinesHealth.issues.length;
   const chatAttention = todayChatAttention(profiles, attention);
   const newPal = <button type="button" className="assistants-button" onClick={onNew}><PanelIcon name="plus" />{t('newPal')}</button>;
   return <div className="assistants-main-scroll today-scroll">
@@ -212,6 +217,16 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
               <small>{row.assistantName}</small>
               {itemLink(row.itemId, row.title)}
               <p className="assistants-console-excerpt">{row.evidence}</p>
+            </li>)}
+          </ul>}
+          {routinesHealth.issues.length > 0 && <ul className="assistants-console-list">
+            {routinesHealth.issues.map(row => <li key={row.routineId}>
+              <small>{row.assistantName}</small>
+              <PanelLink className="assistants-console-link" subPath={row.assistantId + '/routines'}
+                onNavigate={() => onOpen(row.assistantId + '/routines')}>{row.name}</PanelLink>
+              <p><span className="assistants-console-chip" data-tone={row.problem === 'paused' ? 'amber' : 'coral'}>
+                {t(routineProblemStates[row.problem])}
+              </span></p>
             </li>)}
           </ul>}
         </section> : !error && !jobs.length && chatAttention.length > 0 ? <div className="today-clear" data-attention={chatAttention[0].tone}>

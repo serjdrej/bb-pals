@@ -4,6 +4,8 @@ Pals gives you persistent, named AI assistants in BB. Each Pal has its own chat,
 
 ![Studio on a calm day, with Pal cards and upcoming routines](docs/pals-studio-calm.png)
 
+> Current release: **0.8.4** — operational reliability, Windows-compatible GitHub watcher execution, transparent run diagnostics, ritual model synchronization, and zero-blindness Today/sidebar health.
+
 ## Install in BB
 
 ```sh

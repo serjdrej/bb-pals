@@ -665,6 +665,8 @@ export const en = {
   blueprintFutureDate: 'Choose a future date for the one-time routine.',
   blueprintLoadFailed: 'Couldn’t load the blueprint draft.',
   blueprintMemoryBudget: 'In context · {used} / 3,000 characters. Active blocks over budget · {omitted}.',
+  memoryExcludedByBudget: 'Not in context — 3,000 char limit',
+  memoryOmittedFromSession: 'Active memory blocks over the context budget · {count}.',
   blueprintMemoryLabel: 'Memory · {key}',
   blueprintOperationConflict: 'If a block or routine seed shown here is missing, the proposal will create it. If you’ve reached the limit, remove some changes from the blueprint.',
   blueprintPalFallback: 'Pal',
@@ -1015,6 +1017,7 @@ export const en = {
   retryLoadProjects: 'Retry loading projects',
   retrySearch: 'Retry search',
   retrySetup: 'Retry setup',
+  syncExecution: 'Sync with chat model',
   reviewBlueprintChanges: 'Compare the proposal with the current profile and confirm the changes shown.',
   ritual: 'Ritual',
   ritualPrompt: 'Ritual prompt',
@@ -1759,6 +1762,8 @@ export const ru = {
   blueprintFutureDate: 'Укажите будущую дату для разового расписания рутины.',
   blueprintLoadFailed: 'Не удалось загрузить черновик.',
   blueprintMemoryBudget: 'В контексте · {used} / 3000 символов. Активных блоков за лимитом · {omitted}.',
+  memoryExcludedByBudget: 'Не в контексте — лимит 3000 символов',
+  memoryOmittedFromSession: 'Активных блоков памяти за пределами бюджета контекста · {count}.',
   blueprintMemoryLabel: 'Память · {key}',
   blueprintOperationConflict: 'Если показанного блока или заготовки больше нет, предложение создаст новую запись. Если достигнут лимит записей, уберите лишние операции из черновика.',
   blueprintPalFallback: 'помощнику',
@@ -2109,6 +2114,7 @@ export const ru = {
   retryLoadProjects: 'Повторить загрузку проектов',
   retrySearch: 'Повторить поиск',
   retrySetup: 'Повторить настройку',
+  syncExecution: 'Синхронизировать с моделью чата',
   reviewBlueprintChanges: 'Сверьте предложение с текущим профилем и подтвердите показанные изменения.',
   ritual: 'Ритуал',
   ritualPrompt: 'Промпт ритуала',
@@ -2258,6 +2264,10 @@ const rpcErrorKeys = {
   SELECTION_MISMATCH: 'handoffSelectionChanged',
   INVALID_COMMENT: 'invalidHandoffComment',
 } satisfies Record<RpcFailure['code'], MessageKey>;
+
+export function rpcFailureCodeText(locale: Locale, code: RpcFailure['code']) {
+  return t(locale, rpcErrorKeys[code]);
+}
 
 export function rpcFailureText(locale: Locale, { code, message }: Pick<RpcFailure, 'code' | 'message'>) {
   return locale === 'en' && /\p{Script=Cyrillic}/u.test(message) ? t(locale, rpcErrorKeys[code]) : message;

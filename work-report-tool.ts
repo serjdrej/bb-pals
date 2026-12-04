@@ -78,7 +78,7 @@ export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: T
             JSON.stringify(params.artifacts ?? []), JSON.stringify(params.followups ?? []), JSON.stringify(params.memoryCandidates ?? []), hash, now);
           const item = writeWorkResult(db, launch, params.status, params.summary, thread.title, now, true, getLocale());
           const result = db.prepare(`UPDATE assistant_work_launches SET observe_state='reported',observe_revision=observe_revision+1,
-            idle_due_at=NULL,last_signal='report',signal_at=?,report_count=?,result_item_id=?,failure_text=NULL,settled_at=NULL
+            idle_due_at=NULL,last_signal='report',signal_at=?,report_count=?,result_item_id=?,failure_text=NULL,settled_at=NULL,pr_checked_at=NULL
             WHERE request_id=? AND observe_revision=?`).run(now, reportSeq, item.id, grant.requestId, launch.observe_revision);
           if (!result.changes) throw new WatchFault('CONFLICT');
           return { itemId: item.id, reportSeq, requestId: grant.requestId, revision: item.revision, autonomy: launch.autonomy_level };

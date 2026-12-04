@@ -40,9 +40,9 @@ export function todayService(db: Database, {
   const text = serverTranslator(getLocale);
   const profiles = db.prepare(`SELECT id AS assistantId,name AS assistantName,autonomy_level AS level,
     autonomy_daily_budget AS dailyBudget,push_timezone AS timezone,autonomy_tripped_at AS trippedAt,
-    autonomy_tripped_reason AS reason FROM assistant_profiles ORDER BY name,id`);
+    autonomy_tripped_reason AS reason,root_thread_id AS rootThreadId FROM assistant_profiles ORDER BY name,id`);
   type Profile = Owned & { level: 'L0' | 'L1' | 'L2' | 'L3'; dailyBudget: number; timezone: string | null;
-    trippedAt: number | null; reason: string | null };
+    trippedAt: number | null; reason: string | null; rootThreadId: string | null };
 
   const urgentItems = db.prepare(`SELECT i.id AS itemId,i.assistant_id AS assistantId,p.name AS assistantName,i.title,i.evidence
     FROM assistant_inbox_items i JOIN assistant_profiles p ON p.id=i.assistant_id WHERE i.importance='urgent'
@@ -102,7 +102,7 @@ export function todayService(db: Database, {
       const nextRunAt = actual?.nextRunAt ?? null;
       upcomingRoutines.push({ ...routine, nextRunAt, problem: problem ?? null,
         scheduleState: nextRunAt !== null ? 'scheduled' : actual && !actual.hasSchedule ? 'unscheduled' : 'unknown' });
-      if (problem) health.issues.push({ ...routine, problem });
+      if (problem && problem !== 'paused') health.issues.push({ ...routine, problem });
       else if (value || (row.state === 'ready' && row.enabled === 1)) health.healthyCount++;
       else health.uncheckedCount++;
     }
@@ -131,8 +131,9 @@ export function todayService(db: Database, {
       }));
     }
     const at = now();
+    const hadCache = cached !== undefined;
     cached = { at, entries };
-    invalidate(['today']);
+    if (entries.size || hadCache) invalidate(['today']);
     return routineSnapshot(readRoutines(), pause.localSnapshot(0)).routinesHealth;
   }
 
@@ -140,7 +141,8 @@ export function todayService(db: Database, {
     refreshRoutines: () => refreshing ??= refreshRoutines().finally(() => { refreshing = undefined; }),
     get(): TodaySnapshot {
       const asOf = now();
-      const owners = profiles.all() as Profile[];
+      const owners = (profiles.all() as Profile[]).filter(row => !row.rootThreadId || !isArchived(row.rootThreadId));
+      const visibleOwners = new Set(owners.map(row => row.assistantId));
       const names = new Map(owners.map(row => [row.assistantId, row.assistantName]));
       const pending = pendingApprovalSignals(db, asOf);
       const approving = new Set(pending.map(row => row.threadId));
@@ -154,7 +156,7 @@ export function todayService(db: Database, {
       const activeAutonomousCount = activeRows.filter(row => row.level && row.threadId &&
         row.observeState !== 'waiting' && !approving.has(row.threadId)).length;
       const pauseState = pause.localSnapshot(activeAutonomousCount);
-      const routineRows = readRoutines();
+      const routineRows = readRoutines().filter(row => visibleOwners.has(row.assistantId));
       const routineNames = new Map(routineRows.map(row => [row.routineId, row.name]));
       const { maxParallel, decisionRetentionDays, revision } = readGlobalAutonomy(db);
       const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -171,7 +173,7 @@ export function todayService(db: Database, {
             kind, title, risk: payload.risk, payload, canApprove, expiresAt, revision, pushState };
         }),
         urgent: {
-          items: urgentItems.all(asOf) as TodaySnapshot['urgent']['items'],
+          items: (urgentItems.all(asOf) as TodaySnapshot['urgent']['items']).filter(row => visibleOwners.has(row.assistantId)),
           trips: owners.flatMap(({ assistantId, assistantName, trippedAt, reason }) =>
             trippedAt === null ? [] : [{ assistantId, assistantName, trippedAt, reason: reason === null ? null : guardText(getLocale(), reason) }]),
         },

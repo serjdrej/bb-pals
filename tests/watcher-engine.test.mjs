@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { evaluateDryRun } from '../watch-evaluator.ts';
+import { failure } from '../automations-adapter.ts';
 import { collect, compare, parseConfig, parseSnapshot } from '../watcher-engine.ts';
 
 const repo = 'get-bb/bb';
@@ -84,4 +85,58 @@ test('incomplete GitHub data cannot produce a sample', async () => {
   }
   const report = await legacy(JSON.stringify(initial), github('v1', { ...pr, reviews: undefined }));
   assert.equal(report.code, 'GITHUB');
+});
+
+test('an existing repository without releases gets a nullable baseline and alerts on its first release', async () => {
+  const releaseOnly = { version: 1, releases: [repo], pulls: [] };
+  const calls = [];
+  const withoutRelease = async args => {
+    calls.push(args);
+    if (args[1] === `repos/${repo}/releases/latest`)
+      throw Object.assign(new Error('gh: Not Found'), { stderr: 'gh: Not Found (HTTP 404)', exitCode: 1 });
+    if (args[1] === `repos/${repo}`) return JSON.stringify(repo);
+    assert.fail('unexpected gh call: ' + args.join(' '));
+  };
+  const empty = await collect(releaseOnly, withoutRelease, { now });
+  assert.equal(empty.releases[repo], null);
+  assert.deepEqual(calls.map(args => args[1]), [`repos/${repo}/releases/latest`, `repos/${repo}`]);
+  const emptyParsed = parseSnapshot(JSON.stringify(empty));
+  assert.equal(emptyParsed.releases[repo], null);
+  assert.deepEqual(compare(emptyParsed, parseSnapshot(JSON.stringify(empty))), []);
+
+  const first = { ...empty, releases: { [repo]: tag('v1') } };
+  const events = compare(emptyParsed, parseSnapshot(JSON.stringify(first)));
+  assert.deepEqual(events.map(({ alert }) => alert.kind), ['release']);
+  assert.equal(events[0].event.evidence.tag, 'v1');
+
+  const dryRun = await legacy(JSON.stringify(empty), withoutRelease, releaseOnly);
+  assert.equal(dryRun.ok, true, JSON.stringify(dryRun));
+  assert.deepEqual(dryRun.alerts, []);
+});
+
+test('a missing repository does not count as an empty release baseline and errors name the target', async () => {
+  const releaseOnly = { version: 1, releases: [repo], pulls: [] };
+  const missing = async args => {
+    throw Object.assign(new Error('gh: Not Found'), { stderr: 'gh: Not Found (HTTP 404)', exitCode: 1 });
+  };
+  try {
+    await collect(releaseOnly, missing, { now });
+    assert.fail('missing repositories must fail');
+  } catch (error) {
+    assert.equal(error.code, 'GITHUB');
+    assert.match(error.message, new RegExp(repo.replace('/', '\\/')));
+    assert.equal(failure(error, 'en').message, `Could not load GitHub data for ${repo}.`);
+  }
+
+  const brokenPull = async args => args[0] === 'api'
+    ? JSON.stringify(tag('v1'))
+    : (() => { throw Object.assign(new Error('private detail'), { stderr: 'HTTP 404', exitCode: 1 }); })();
+  try {
+    await collect(config, brokenPull, { now });
+    assert.fail('missing pull requests must fail');
+  } catch (error) {
+    assert.equal(error.code, 'GITHUB');
+    assert.match(error.message, /get-bb\/bb#23/);
+    assert.equal(failure(error, 'en').message, `Could not load GitHub data for ${repo}#23.`);
+  }
 });

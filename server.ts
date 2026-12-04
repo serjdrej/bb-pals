@@ -548,6 +548,9 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const quotas = quotaService(bb, db, transaction, invalidate, options.now);
   const today = todayService(db, { approvals, pause, quotas, adapter, invalidate, now: options.now,
     isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived }, getLocale);
+  setTimeout(() => {
+    void today.refreshRoutines().catch(() => bb.log.warn('Не удалось проверить рутины при старте.'));
+  }, 0);
   const saveBlueprintProfile = (id: string, { name, instructions, preferences, avatar }: Parameters<
     Parameters<typeof architectService>[4]['saveProfile']>[1]) =>
     writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar));
@@ -811,6 +814,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     routineCreate: input => result(() => routines.create(input)),
     routineAttach: input => result(() => routines.attach(input)),
     routineUpdate: input => result(() => routines.update(input)),
+    routineSyncExecution: input => result(() => routines.syncExecution(input)),
     routineSetEnabled: input => result(() => routines.setEnabled(input)),
     routineRunNow: input => result(() => routines.runNow(input)),
     routineHistory: input => result(() => routines.history(input)),
@@ -1024,7 +1028,16 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     watchBadges: ({ ids }) =>
       result(async () => {
         const rows = ids.flatMap(id => (readProfile.get(id) as ProfileRow | undefined) ?? []);
-        const projects = [...new Set(rows.flatMap(row => row.watch_project_id ?? []))];
+        const routineRows = db.prepare(`SELECT assistant_id AS assistantId,state,project_id AS projectId,
+          automation_id AS automationId,json_extract(desired_config_json,'$.enabled') AS enabled
+          FROM assistant_routines WHERE state NOT IN ('detached','deleted')`).all() as {
+          assistantId: string; state: string; projectId: string | null; automationId: string | null; enabled: number | null }[];
+        const routineOwners = new Set(rows.map(row => row.id));
+        const relevantRoutines = routineRows.filter(row => routineOwners.has(row.assistantId));
+        const projects = [...new Set([
+          ...rows.flatMap(row => row.watch_project_id ?? []),
+          ...relevantRoutines.flatMap(row => row.projectId && row.automationId ? [row.projectId] : []),
+        ])];
         const summaries = new Map(
           await Promise.all(projects.map(async p => [p, await adapter.badges(p).catch(() => null)] as const)),
         );
@@ -1036,7 +1049,19 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
             const stale =
               current?.watch_revision !== row.watch_revision ||
               (!badge && (row.watch_project_id !== null || row.watch_automation_id !== null));
-            return { id: row.id, paused: !stale && !!badge?.paused, failed: !stale && !!badge?.failed, stale };
+            const routinesForProfile = relevantRoutines.filter(item => item.assistantId === row.id);
+            const routineBadges = routinesForProfile.flatMap(item => {
+              if (!item.projectId || !item.automationId) return [];
+              const found = summaries.get(item.projectId)?.get(item.automationId);
+              return [{ item, found }];
+            });
+            const routineFailed = routinesForProfile.some(item => item.state === 'failed' || item.state === 'uncertain') ||
+              routineBadges.some(({ found }) => !found || found.failed);
+            const routinePaused = routineBadges.some(({ item, found }) => found?.paused || item.enabled === 0);
+            return { id: row.id,
+              paused: !stale && (!!badge?.paused || routinePaused),
+              failed: !stale && (!!badge?.failed || routineFailed),
+              stale };
           }),
         };
       }),
