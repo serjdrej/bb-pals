@@ -203,11 +203,16 @@ const watchConfigV2 = z.strictObject({
   .refine(({ pulls }) => unique(pulls.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`)), 'Duplicate pull target');
 export const watchConfig = z.discriminatedUnion('version', [watchConfigV1, watchConfigV2]);
 export type WatchConfig = z.infer<typeof watchConfig>;
+export function watchTargetCount(config: WatchConfig) {
+  return config.releases.length + config.pulls.length +
+    (config.version === 2 ? config.tags.length + config.branches.length + config.repoPulls.length : 0);
+}
 
 export const watchAlert = z.strictObject({
   kind: z.enum(['release', 'tag', 'branch_commits', 'pr_opened', 'merged', 'closed', 'changes_requested', 'ci_failed']),
   repo: githubRepo,
   number: positiveInt.optional(),
+  branch: githubBranch.optional(),
   url: z.string(),
   text: z.string(),
 }).refine(({ repo, url }) => githubSourceMatches(url, repo),

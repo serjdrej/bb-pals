@@ -152,15 +152,9 @@ export async function collect(config: WatchConfig, runGh: DryRunDependencies['ru
     };
     try {
       const maps = await collectV2(config, runner);
-      const normalize = (value: typeof maps.pulls[string]): Pull => ({
-        state: value.state, url: value.url, head: value.head, reviewDecision: value.reviewDecision,
-        changesRequested: value.changesRequested, failures: value.failures,
-      });
       return { schemaVersion: 2, checkedAt: now().toISOString(), lastAlertAt: null,
         releases: maps.releases, tags: maps.tags, branches: maps.branches,
-        pulls: Object.fromEntries(Object.entries(maps.pulls).map(([key, value]) => [key, normalize(value)])),
-        repoPulls: Object.fromEntries(Object.entries(maps.repoPulls).map(([repoName, values]) =>
-          [repoName, Object.fromEntries(Object.entries(values).map(([key, value]) => [key, normalize(value)]))])),
+        pulls: maps.pulls, repoPulls: maps.repoPulls,
       };
     } catch (error) {
       if (error instanceof WatchV2Error) {

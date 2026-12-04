@@ -96,6 +96,7 @@ function MemoryRow({ block, suggestion, busy, includedIds, onEdit, onToggle, onD
   const id = useId();
   const [confirming, setConfirming] = useState(false);
   const excluded = block.active && !includedIds.includes(block.id);
+  const assistantState = block.source === 'assistant_state';
   const remove = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => { if (confirming) cancel.current?.focus(); }, [confirming]);
@@ -114,14 +115,14 @@ function MemoryRow({ block, suggestion, busy, includedIds, onEdit, onToggle, onD
       <p className="assistants-note-body">{block.body}</p>
       <div className="assistants-actions">
         {suggestion ? <button type="button" className="assistants-button assistants-primary" disabled={busy}
-          onClick={() => onToggle({ active: true })}>{t('acceptNote')}</button> : <>
+          onClick={() => onToggle({ active: true })}>{t('acceptNote')}</button> : !assistantState && <>
           <label className="assistants-memory-check"><input type="checkbox" role="switch" checked={block.active} disabled={busy}
             onChange={event => onToggle({ active: event.target.checked })} />{t('noteActive')}</label>
           <button type="button" className="assistants-button" aria-pressed={block.pinned} disabled={busy}
             onClick={() => onToggle({ pinned: !block.pinned })}>{block.pinned ? t('unpin') : t('pin')}</button>
         </>}
-        <button type="button" className="assistants-button assistants-quiet" disabled={busy}
-          onClick={event => onEdit(event.currentTarget)}>{t('edit')}</button>
+        {!assistantState && <button type="button" className="assistants-button assistants-quiet" disabled={busy}
+          onClick={event => onEdit(event.currentTarget)}>{t('edit')}</button>}
         <button type="button" ref={remove} className="assistants-button assistants-quiet" aria-expanded={confirming}
           disabled={busy} onClick={() => confirming ? keep() : setConfirming(true)}>{t('delete')}</button>
       </div>

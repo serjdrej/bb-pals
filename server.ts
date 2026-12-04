@@ -677,7 +677,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     start: (id, request) => launchRoot(id, request, true),
   }, getLocale);
   registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate, getLocale,
-    (assistantId, routineId) => today.cachedRoutine(assistantId, routineId));
+    (assistantId, routineId) => today.cachedRoutine(assistantId, routineId), invalidateConfiguration);
   registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, prRefresh, push.evaluate, guard, getLocale);
   registerAutonomyTools(bb, db, gate, approvals, roles, roleOf, options.now, getLocale);
   registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, async (id, binding, targeted) => {

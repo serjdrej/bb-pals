@@ -114,7 +114,7 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
         .all(assistantId) as { id: string; body: string }[];
       const stateCount = stateRows.length + (previous ? 0 : 1);
       const stateUsedChars = stateRows.reduce((total, row) =>
-        total + (previous && row.id === previous.id ? body.length : row.body.length), 0);
+        total + (previous && row.id === previous.id ? body.length : row.body.length), 0) + (previous ? 0 : body.length);
       const total = (db.prepare('SELECT count(*) AS total FROM assistant_memory_blocks WHERE assistant_id=?')
         .get(assistantId) as { total: number }).total;
       if (stateCount > maxStateMemoryBlocks || stateUsedChars > maxStateMemoryChars || (!previous && total >= maxMemoryBlocks))

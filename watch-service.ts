@@ -124,7 +124,7 @@ export function watchInboxEvent(event: WatchEvent, transitionId: string, locale:
       evidence = serverText(locale, 'Тег {tag}', { tag: event.evidence.tag });
       break;
     case 'branch_commits':
-      identity.push(event.evidence.to);
+      identity.push(event.object.branch, event.evidence.to);
       evidence = serverText(locale, 'Ветка {branch}: {count}. {subjects}', {
         branch: event.object.branch, count: event.evidence.count, subjects: event.evidence.subjects.join('; '),
       });
@@ -149,7 +149,7 @@ export function watchInboxEvent(event: WatchEvent, transitionId: string, locale:
       identity.push(transitionId);
       evidence = serverText(locale, 'Состояние PR: {from} → {to}', event.evidence);
   }
-  const target = 'number' in object ? `${repo}#${object.number}` : repo;
+  const target = 'number' in object ? `${repo}#${object.number}` : kind === 'branch_commits' ? `${repo}@${object.branch}` : repo;
   return {
     key: hash(JSON.stringify(identity)), title: clipped(`${serverText(locale, titles[kind])} · ${target}`, 120),
     evidence: clipped(evidence, 2000), sourceRef: ref.data, source: 'watch' as const, kind: 'event' as const,

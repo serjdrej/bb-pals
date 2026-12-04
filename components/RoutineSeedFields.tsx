@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
 import { t, type Locale } from '../i18n.ts';
-import { type RoutineSeed, type WatchConfig } from '../rpc.ts';
+import { watchTargetCount, type RoutineSeed, type WatchConfig } from '../rpc.ts';
 import { localDateTime, watchSchedule } from '../ui-logic.ts';
 import { WatchTargetEditor } from './WatchTargets.tsx';
 
@@ -54,7 +54,7 @@ export function RoutineSeedFields({ seed, disabled, onChange }: {
       <h4>{t('githubTargets')}</h4>
       <WatchTargetEditor config={seed.watchConfig ?? emptyTargets} disabled={disabled} onChange={watchConfig => {
         const { watchConfig: _previous, ...watcher } = seed;
-        onChange(watchConfig.releases.length || watchConfig.pulls.length ? { ...watcher, watchConfig } : watcher);
+        onChange(watchTargetCount(watchConfig) ? { ...watcher, watchConfig } : watcher);
       }} />
     </div>}
   </>;

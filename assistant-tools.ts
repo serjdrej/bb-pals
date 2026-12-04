@@ -1,7 +1,7 @@
 import { defaultServerLocale } from './server-i18n.ts';
 import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
-import { panelPath, type Database, type Transaction } from './assistant-storage.ts';
+import { panelPath, type Database, type Invalidate, type Transaction } from './assistant-storage.ts';
 import { effectiveLevel } from './autonomy-policy.ts';
 import { readAutonomy, readGlobalAutonomy } from './autonomy-service.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
@@ -19,7 +19,8 @@ type RoleOf = (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['plu
 
 export function registerAssistantTools(bb: BbPluginApi, db: Database, transaction: Transaction, roleOf: RoleOf,
   memory: ReturnType<typeof memoryService>, evaluate: (items: PushItem[]) => Promise<void>, getLocale = defaultServerLocale,
-  cachedRoutine: (assistantId: string, routineId: string) => RoutineExternal | undefined = () => undefined) {
+  cachedRoutine: (assistantId: string, routineId: string) => RoutineExternal | undefined = () => undefined,
+  invalidate: Invalidate = tags => bb.rpc.experimental_invalidate(tags)) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_tool_writes (root TEXT NOT NULL, at INTEGER NOT NULL)');
   const localOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
   type WriteResult = { data: object; changed: boolean; tags: string[]; push?: PushItem };
@@ -49,7 +50,7 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
         }
         return result;
       });
-      if (output.changed) bb.rpc.experimental_invalidate(output.tags);
+      if (output.changed) invalidate(output.tags);
       if (output.changed && output.push) void evaluate([output.push]);
       return JSON.stringify(output.data);
     } catch (error) {

@@ -12,7 +12,7 @@ import {
 } from './automations-adapter.ts';
 import { inboxTags, writeInboxItem } from './inbox-service.ts';
 import { readGlobalAutonomy } from './autonomy-service.ts';
-import { routineId, routineSpec, routineTrigger, watchTarget,
+import { routineId, routineSpec, routineTrigger, watchTarget, watchTargetCount,
   type RoutineSpec, type RoutineView, type RpcData, type RpcFailure, type RpcInput, type WatchConfig, type WatchTarget } from './rpc.ts';
 import { collect, compare, parseConfig, parseSnapshot, snapshotReleases } from './watcher-engine.ts';
 import { runWatchGh, watchInboxEvent, type watchService } from './watch-service.ts';
@@ -366,10 +366,22 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   function dropRemovedTargets(row: StoredRoutine, spec: RoutineSpec) {
     const old = specOf(row);
     if (spec.kind !== 'watcher' || old?.kind !== 'watcher') return;
-    const releaseTargets = new Set(spec.watchConfig.releases.map(repo => repo.toLowerCase()));
-    const pullTargets = new Set(spec.watchConfig.pulls.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`));
-    if (old.watchConfig.releases.every(repo => releaseTargets.has(repo.toLowerCase())) &&
-      old.watchConfig.pulls.every(({ repo, number }) => pullTargets.has(`${repo.toLowerCase()}#${number}`))) return;
+    const next = spec.watchConfig, previous = old.watchConfig;
+    const releaseTargets = new Set(next.releases.map(repo => repo.toLowerCase()));
+    const pullTargets = new Set(next.pulls.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`));
+    const tagTargets = new Set((next.version === 2 ? next.tags : []).map(repo => repo.toLowerCase()));
+    const repoPullTargets = new Set((next.version === 2 ? next.repoPulls : []).map(repo => repo.toLowerCase()));
+    const branchTargets = new Set((next.version === 2 ? next.branches : []).map(({ repo, branch }) => repo.toLowerCase() + '@' + branch));
+    const branchKey = (key: string) => {
+      const at = key.lastIndexOf('@');
+      return key.slice(0, at).toLowerCase() + key.slice(at);
+    };
+    const oldBranches = previous.version === 2 ? previous.branches : [];
+    if (previous.releases.every(repo => releaseTargets.has(repo.toLowerCase())) &&
+      previous.pulls.every(({ repo, number }) => pullTargets.has(`${repo.toLowerCase()}#${number}`)) &&
+      (previous.version !== 2 || previous.tags.every(repo => tagTargets.has(repo.toLowerCase()))) &&
+      (previous.version !== 2 || previous.repoPulls.every(repo => repoPullTargets.has(repo.toLowerCase()))) &&
+      oldBranches.every(({ repo, branch }) => branchTargets.has(repo.toLowerCase() + '@' + branch))) return;
     let sample;
     try { sample = parseSnapshot(watcherState(row.id).snapshot_json); }
     catch { return; } // Keep a corrupt snapshot available for diagnosis.
@@ -378,6 +390,9 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     delete sample.release;
     sample.releases = Object.fromEntries(Object.entries(releases).filter(([key]) => releaseTargets.has(key.toLowerCase())));
     sample.pulls = Object.fromEntries(Object.entries(sample.pulls).filter(([key]) => pullTargets.has(key.toLowerCase())));
+    if (sample.tags) sample.tags = Object.fromEntries(Object.entries(sample.tags).filter(([key]) => tagTargets.has(key.toLowerCase())));
+    if (sample.repoPulls) sample.repoPulls = Object.fromEntries(Object.entries(sample.repoPulls).filter(([key]) => repoPullTargets.has(key.toLowerCase())));
+    if (sample.branches) sample.branches = Object.fromEntries(Object.entries(sample.branches).filter(([key]) => branchTargets.has(branchKey(key))));
     db.prepare(`UPDATE assistant_watcher_state SET snapshot_json=?,snapshot_revision=snapshot_revision+1,updated_at=?
       WHERE routine_id=?`).run(JSON.stringify(sample), now(), row.id);
   }
@@ -1017,12 +1032,16 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
           binding ? refreshView(row) : null,
           binding ? legacyConfig(assistantId, binding) : spec?.kind === 'watcher' ? spec.watchConfig : undefined,
         ]);
+        const v2 = config?.version === 2 ? config : null;
+        const repoTarget = (values: string[]) => values.some(value => value.toLowerCase() === repo);
         const matches = !!(config && target && target.projectId === row.project_id && (target.number === undefined
-          ? config.releases.some(value => value.toLowerCase() === repo)
-          : config.pulls.some(pull => pull.repo.toLowerCase() === repo && pull.number === target.number)));
+          ? repoTarget(config.releases) || (v2 && (repoTarget(v2.tags) || repoTarget(v2.repoPulls)
+            || v2.branches.some(branch => branch.repo.toLowerCase() === repo)))
+          : config.pulls.some(pull => pull.repo.toLowerCase() === repo && pull.number === target.number)
+            || (v2 && repoTarget(v2.repoPulls))));
         const trigger = spec?.trigger ?? routineTrigger.safeParse(legacy?.automation?.trigger).data;
         return { routineId: row.id, matches, summary: { kind: row.kind, projectId: row.project_id || null,
-          trigger: trigger ?? null, targetCount: config ? config.releases.length + config.pulls.length : row.kind === 'ritual' ? 0 : null } };
+          trigger: trigger ?? null, targetCount: config ? watchTargetCount(config) : row.kind === 'ritual' ? 0 : null } };
       }));
     },
     materializeReserved,

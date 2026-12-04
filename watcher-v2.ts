@@ -6,26 +6,31 @@ export type WatchConfigV2 = {
   version: 2;
   releases: string[]; tags: string[]; branches: BranchTarget[]; pulls: PullTarget[]; repoPulls: string[];
 };
-export type PullState = {
-  state: 'OPEN' | 'MERGED' | 'CLOSED'; url: string; headRefOid: string;
-  reviewDecision: string;
-  reviewIds: string[]; statusState: 'SUCCESS' | 'FAILURE' | 'PENDING' | 'NONE'; failures: string[];
-  head: string; changesRequested: string[];
+export type Pull = {
+  state: 'OPEN' | 'MERGED' | 'CLOSED'; url: string; head: string; reviewDecision: string;
+  changesRequested: string[]; failures: string[];
+  mergedAt?: string | null; closedAt?: string | null; updatedAt?: string;
 };
 export type TagState = { tag: string; url: string };
 export type BranchState = { headOid: string; url: string; commits: { oid: string; subject: string }[] };
 export type V2SnapshotMaps = {
   releases: Record<string, { tag: string; url: string } | null>;
-  pulls: Record<string, PullState>;
+  pulls: Record<string, Pull>;
   tags: Record<string, TagState[]>;
   branches: Record<string, BranchState>;
-  repoPulls: Record<string, Record<string, PullState>>;
+  repoPulls: Record<string, Record<string, Pull>>;
 };
-export type V2Event = {
-  kind: 'tag' | 'branch_commits' | 'pr_opened' | 'merged' | 'closed' | 'changes_requested' | 'ci_failed';
-  transitionId: string; evidence: Record<string, unknown>;
-  object: { repo: string; url: string; number?: number; branch?: string };
-};
+type RepoObject = { repo: string; url: string };
+type PullObject = RepoObject & { number: number };
+type BranchObject = RepoObject & { branch: string };
+export type V2Event =
+  | { kind: 'tag'; transitionId: string; evidence: { tag: string }; object: RepoObject }
+  | { kind: 'branch_commits'; transitionId: string; evidence: { from: string; to: string; count: number; subjects: string[] }; object: BranchObject }
+  | { kind: 'pr_opened'; transitionId: string; evidence: { head: string }; object: PullObject }
+  | { kind: 'merged'; transitionId: string; evidence: { from: Pull['state']; to: 'MERGED' }; object: PullObject }
+  | { kind: 'closed'; transitionId: string; evidence: { from: Pull['state']; to: 'CLOSED' }; object: PullObject }
+  | { kind: 'changes_requested'; transitionId: string; evidence: { reviewIds: string[] }; object: PullObject }
+  | { kind: 'ci_failed'; transitionId: string; evidence: { head: string; failures: string[] }; object: PullObject };
 
 export class WatchV2Error extends Error {
   readonly code: 'GITHUB' | 'TIMEOUT';
@@ -85,52 +90,77 @@ export function groupV2Targets(config: WatchConfigV2) {
   return [...groups.values()];
 }
 
-const pullFields = `number state url headRefOid reviewDecision
-      reviews(first: 100, states: [CHANGES_REQUESTED]) { nodes { id state } }
+const pullFields = `number state url headRefOid reviewDecision mergedAt closedAt updatedAt
+      reviews(last: 100, states: [CHANGES_REQUESTED]) { nodes { id state } }
       statusCheckRollup { contexts(first: 100) { nodes {
         __typename ... on CheckRun { name conclusion status } ... on StatusContext { context state }
       } } }`;
 export function v2GraphqlQuery(group: Group) {
-  const lines = ['query {', `  repository(owner: ${JSON.stringify(group.repo.split('/')[0])}, name: ${JSON.stringify(group.repo.split('/')[1])}) {`];
+  const variables = ['$owner: String!', '$name: String!', ...group.branches.map((_branch, index) => `$branch${index}: String!`)];
+  const lines = [`query(${variables.join(', ')}) {`, '  repository(owner: $owner, name: $name) {'];
   if (group.releases) lines.push('    latestRelease { tagName url }');
   if (group.tags) lines.push('    refs(refPrefix: "refs/tags/", first: 5, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { nodes { name target { oid } } }');
   group.branches.forEach((branch, index) => lines.push(
-    `    branch${index}: ref(qualifiedName: ${JSON.stringify('refs/heads/' + branch)}) { target { oid ... on Commit { history(first: 5) { nodes { oid messageHeadline } } } } }`));
+    `    branch${index}: ref(qualifiedName: $branch${index}) { target { oid ... on Commit { history(first: 5) { nodes { oid messageHeadline } } } } }`));
   group.pulls.forEach((number, index) => lines.push(`    pull${index}: pullRequest(number: ${number}) {\n      ${pullFields}\n    }`));
   if (group.repoPulls) lines.push(`    pullRequests(first: 15, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {\n      ${pullFields}\n    } }`);
   lines.push('  }', '}');
   return lines.join('\n');
 }
+function v2GraphqlArgs(group: Group) {
+  const [owner, name] = group.repo.split('/');
+  return [
+    'api', 'graphql', '-f', 'query=' + v2GraphqlQuery(group), '-f', 'owner=' + owner, '-f', 'name=' + name,
+    ...group.branches.flatMap((branch, index) => ['-f', `branch${index}=refs/heads/${branch}`]),
+  ];
+}
 
+const failedChecks = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE']);
 function status(node: any) {
   const contexts = node?.statusCheckRollup?.contexts?.nodes;
-  if (!Array.isArray(contexts) || !contexts.length) return { statusState: 'NONE' as const, failures: [] };
+  if (!Array.isArray(contexts) || !contexts.length) return { failures: [] };
   const failures = contexts.flatMap(entry => {
     const failed = entry?.__typename === 'CheckRun'
-      ? ['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE', 'CANCELLED'].includes(entry.conclusion ?? entry.status)
-      : entry?.__typename === 'StatusContext' && (entry.state === 'FAILURE' || entry.state === 'ERROR');
-    return failed ? [sanitize(entry.name ?? entry.context, 120)] : [];
+      ? failedChecks.has(entry.conclusion ?? entry.status)
+      : entry?.__typename === 'StatusContext' && failedChecks.has(entry.state);
+    return failed ? [sanitize(entry.name ?? entry.context, 120) || 'CI'] : [];
   });
-  const success = contexts.every(entry => entry?.__typename === 'CheckRun'
-    ? entry.conclusion === 'SUCCESS' || entry.conclusion === 'NEUTRAL' || entry.conclusion === 'SKIPPED'
-    : entry?.__typename === 'StatusContext' && entry.state === 'SUCCESS');
-  return { statusState: failures.length ? 'FAILURE' as const : success ? 'SUCCESS' as const : 'PENDING' as const,
-    failures: failures.slice(0, 5) };
+  return { failures: [...new Set(failures)].sort().slice(0, 5) };
 }
-function decodePull(node: any, repo: string, target: string): PullState {
+function decodePull(node: any, repo: string, target: string): Pull {
   if (!node || typeof node.number !== 'number' || typeof node.url !== 'string'
     || !urlMatches(node.url, repo, 'pull/' + node.number)) throw fail(target);
-  if (!['OPEN', 'MERGED', 'CLOSED'].includes(node.state) || typeof node.headRefOid !== 'string') throw fail(target);
+  if (!['OPEN', 'MERGED', 'CLOSED'].includes(node.state) || typeof node.headRefOid !== 'string'
+    || typeof node.updatedAt !== 'string'
+    || (node.mergedAt !== null && typeof node.mergedAt !== 'string')
+    || (node.closedAt !== null && typeof node.closedAt !== 'string')
+    || (node.state === 'MERGED' && node.mergedAt === null)
+    || (node.state === 'CLOSED' && node.closedAt === null)) throw fail(target);
   const reviews = Array.isArray(node.reviews?.nodes) ? node.reviews.nodes : [];
+  const reviewIds: string[] = reviews.flatMap((review: any): string[] => typeof review?.id === 'string' ? [review.id] : []);
   return {
-    state: node.state, url: node.url, headRefOid: node.headRefOid.toLowerCase(),
+    state: node.state, url: node.url, head: node.headRefOid.toLowerCase(),
     reviewDecision: node.reviewDecision ?? '',
-    head: node.headRefOid.toLowerCase(), changesRequested: reviews.flatMap((review: any) => typeof review?.id === 'string' ? [review.id] : []),
-    reviewIds: reviews.flatMap((review: any) => typeof review?.id === 'string' ? [review.id] : []),
+    changesRequested: [...new Set(reviewIds)].sort(),
     ...status(node),
+    mergedAt: node.mergedAt, closedAt: node.closedAt, updatedAt: node.updatedAt,
   };
 }
+function explicitPullErrorTarget(group: Group, errors: unknown[]) {
+  for (const error of errors) {
+    const path = Array.isArray((error as any)?.path) ? (error as any).path : [];
+    for (const segment of path) {
+      const match = typeof segment === 'string' ? /^pull(\d+)$/.exec(segment) : null;
+      if (!match) continue;
+      const number = group.pulls[Number(match[1])];
+      if (number !== undefined) return `${group.repo}#${number}`;
+    }
+  }
+  return null;
+}
 export function decodeV2Repository(group: Group, payload: any): V2SnapshotMaps {
+  if (Array.isArray(payload?.errors) && payload.errors.length > 0)
+    throw fail(explicitPullErrorTarget(group, payload.errors) ?? group.firstTarget);
   const repository = payload?.data?.repository;
   if (!repository) throw fail(group.firstTarget);
   const releases: V2SnapshotMaps['releases'] = {};
@@ -171,7 +201,7 @@ export function decodeV2Repository(group: Group, payload: any): V2SnapshotMaps {
   if (group.repoPulls) {
     const nodes = repository.pullRequests?.nodes;
     if (!Array.isArray(nodes)) throw fail(group.repo);
-    const values: Record<string, PullState> = {};
+    const values: Record<string, Pull> = {};
     for (const node of nodes) if (node) {
       const pull = decodePull(node, group.repo, `${group.repo}#${node?.number}`);
       values[String(node.number)] = pull;
@@ -187,7 +217,7 @@ export async function collectV2(config: WatchConfigV2, runGh: (args: string[]) =
     await Promise.all(groups.slice(start, start + 4).map(async group => {
       let payload: any;
       try {
-        payload = JSON.parse(await runGh(['api', 'graphql', '-f', 'query=' + v2GraphqlQuery(group)]));
+        payload = JSON.parse(await runGh(v2GraphqlArgs(group)));
       } catch (error) {
         if (error instanceof WatchV2Error) throw error;
         throw fail(group.firstTarget);
@@ -199,45 +229,52 @@ export async function collectV2(config: WatchConfigV2, runGh: (args: string[]) =
   return result;
 }
 
-function transitionEvidence(before: PullState, after: PullState) {
-  return { from: before.state, to: after.state };
+function transitionEvidence<T extends 'MERGED' | 'CLOSED'>(before: Pull, to: T) {
+  return { from: before.state, to };
 }
-function reviewEvidence(after: PullState) {
-  return { reviewIds: after.reviewIds, head: after.headRefOid };
-}
-function ciEvidence(after: PullState) {
-  return { head: after.headRefOid, failures: after.failures };
+const sortedUnique = (values: string[]) => [...new Set(values)].sort();
+const byLowercaseKey = <T>(entries: [string, T][]) => new Map(entries.map(([key, value]) => [key.toLowerCase(), value]));
+function branchLookupKey(key: string) {
+  const at = key.lastIndexOf('@');
+  return at < 0 ? key.toLowerCase() : key.slice(0, at).toLowerCase() + key.slice(at);
 }
 export function compareRepoPulls(current: V2SnapshotMaps, previous: V2SnapshotMaps, transitionId: string): V2Event[] {
   const events: V2Event[] = [];
+  const previousRepos = byLowercaseKey(Object.entries(previous.repoPulls));
   for (const [repo, pulls] of Object.entries(current.repoPulls)) {
-    if (!Object.hasOwn(previous.repoPulls, repo)) continue;
-    const oldPulls = previous.repoPulls[repo] ?? {};
+    const oldPulls = previousRepos.get(repo.toLowerCase());
+    if (!oldPulls) continue;
     for (const [key, after] of Object.entries(pulls)) {
       const before = oldPulls[key];
       const object = { repo, number: Number(key), url: after.url };
       if (!before) {
         if (after.state === 'OPEN') events.push({ kind: 'pr_opened', transitionId,
-          evidence: { head: after.headRefOid }, object });
+          evidence: { head: after.head }, object });
         continue;
       }
-      if (before.state !== after.state && after.state === 'MERGED') events.push({ kind: 'merged', transitionId, evidence: transitionEvidence(before, after), object });
-      else if (before.state !== after.state && after.state === 'CLOSED') events.push({ kind: 'closed', transitionId, evidence: transitionEvidence(before, after), object });
-      const newReviews = after.reviewIds.filter(id => !before.reviewIds.includes(id));
-      if ((before.reviewDecision !== 'CHANGES_REQUESTED' && after.reviewDecision === 'CHANGES_REQUESTED') || newReviews.length)
-        events.push({ kind: 'changes_requested', transitionId, evidence: { reviewIds: newReviews }, object });
-      const newFailures = after.failures.filter(name => !before.failures.includes(name));
-      if (after.statusState === 'FAILURE' && (before.headRefOid !== after.headRefOid || before.statusState !== 'FAILURE' || newFailures.length))
-        events.push({ kind: 'ci_failed', transitionId, evidence: ciEvidence(after), object });
+      if (before.state !== after.state && after.state === 'MERGED')
+        events.push({ kind: 'merged', transitionId, evidence: transitionEvidence(before, 'MERGED'), object });
+      if (before.state !== after.state && after.state === 'CLOSED')
+        events.push({ kind: 'closed', transitionId, evidence: transitionEvidence(before, 'CLOSED'), object });
+      if (after.state !== 'OPEN') continue;
+      const beforeReviews = sortedUnique(before.changesRequested);
+      const reviewIds = sortedUnique(after.changesRequested).filter(id => !beforeReviews.includes(id));
+      if (reviewIds.length || (before.reviewDecision !== 'CHANGES_REQUESTED' && after.reviewDecision === 'CHANGES_REQUESTED'))
+        events.push({ kind: 'changes_requested', transitionId, evidence: { reviewIds }, object });
+      const beforeFailures = sortedUnique(before.failures);
+      const failures = sortedUnique(after.failures);
+      if (failures.length && (before.head !== after.head || failures.some(name => !beforeFailures.includes(name))))
+        events.push({ kind: 'ci_failed', transitionId, evidence: { head: after.head, failures }, object });
     }
   }
   return events;
 }
 export function compareV2Maps(current: V2SnapshotMaps, previous: V2SnapshotMaps, transitionId: string): V2Event[] {
   const events: V2Event[] = [];
+  const previousTags = byLowercaseKey(Object.entries(previous.tags));
   for (const [repo, tags] of Object.entries(current.tags)) {
-    if (!Object.hasOwn(previous.tags, repo)) continue;
-    const before = previous.tags[repo] ?? [];
+    const before = previousTags.get(repo.toLowerCase());
+    if (!before) continue;
     const known = new Set(before.map(entry => entry.tag));
     const alerted = new Set<string>();
     for (const entry of tags) if (!known.has(entry.tag) && !alerted.has(entry.tag)) {
@@ -245,8 +282,9 @@ export function compareV2Maps(current: V2SnapshotMaps, previous: V2SnapshotMaps,
       events.push({ kind: 'tag', transitionId, evidence: { tag: entry.tag }, object: { repo, url: entry.url } });
     }
   }
+  const previousBranches = new Map(Object.entries(previous.branches).map(([key, value]) => [branchLookupKey(key), value]));
   for (const [key, branch] of Object.entries(current.branches)) {
-    const before = previous.branches[key];
+    const before = previousBranches.get(branchLookupKey(key));
     if (!before || before.headOid === branch.headOid) continue;
     const at = key.lastIndexOf('@');
     const repo = key.slice(0, at), name = key.slice(at + 1);

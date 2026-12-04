@@ -1,17 +1,9 @@
 import type { Locale } from './i18n.ts';
 import { serverText } from './server-i18n.ts';
 import type { DryReport, WatchAlert, WatchConfig, WatchErrorCode } from './rpc.ts';
-import { collectV2, compareV2Maps, WatchV2Error, type BranchState, type TagState, type V2SnapshotMaps } from './watcher-v2.ts';
+import { collectV2, compareV2Maps, WatchV2Error, type BranchState, type Pull, type TagState, type V2SnapshotMaps } from './watcher-v2.ts';
 
 type Release = { tag: string; url: string };
-type Pull = {
-  state: 'OPEN' | 'MERGED' | 'CLOSED';
-  url: string;
-  head: string;
-  reviewDecision: string;
-  changesRequested: string[];
-  failures: string[];
-};
 
 export type WatchSample = {
   pulls: Record<string, Pull>;
@@ -239,7 +231,7 @@ export function parseWatchConfig(contents: FileContents): WatchConfig {
       && Array.isArray(config.repoPulls) && config.repoPulls.length <= 10 && config.repoPulls.every(isRepo) && isUnique(config.repoPulls)
       && Array.isArray(config.branches) && config.branches.length <= 10
       && config.branches.every((target): target is { repo: string; branch: string } => hasKeys(target, ['repo', 'branch']) && isRepo(target.repo) && isBranch(target.branch))
-      && isUnique(config.branches.map(target => target.repo.toLowerCase() + '@' + target.branch))
+      && new Set(config.branches.map(target => target.repo.toLowerCase() + '@' + target.branch)).size === config.branches.length
       && validPulls(config.pulls)) {
     const total = config.releases.length + config.tags.length + config.branches.length + config.pulls.length + config.repoPulls.length;
     if (total > 0 && total <= 40) return config as WatchConfig;
@@ -336,10 +328,10 @@ function compareSnapshots(previous: WatchSample | null, current: WatchSample): W
   }
   if (current.tags || current.branches || current.repoPulls) {
     const maps = (sample: WatchSample): V2SnapshotMaps => ({
-      releases: sample.releases ?? {}, pulls: sample.pulls as V2SnapshotMaps['pulls'],
-      tags: sample.tags ?? {}, branches: sample.branches ?? {}, repoPulls: (sample.repoPulls ?? {}) as V2SnapshotMaps['repoPulls'],
+      releases: sample.releases ?? {}, pulls: sample.pulls,
+      tags: sample.tags ?? {}, branches: sample.branches ?? {}, repoPulls: sample.repoPulls ?? {},
     });
-    alerts.push(...compareV2Maps(maps(current), maps(previous), 'checkedAt').map(({ transitionId: _transitionId, ...event }) => event as WatchEvent));
+    alerts.push(...compareV2Maps(maps(current), maps(previous), 'checkedAt').map(({ transitionId: _transitionId, ...event }) => event));
   }
   const deduped: WatchEvent[] = [], seen = new Set<string>();
   for (const alert of alerts) {
@@ -506,20 +498,32 @@ async function evaluate({ readConfig, readSnapshot, runGh }: DryRunDependencies,
   const legacyFormat = config.version === 1 && isDefaultConfig(config);
   const checkedAt = (options.now?.() ?? new Date()).toISOString();
   if (config.version === 2) {
+    const timeoutMs = options.timeoutMs ?? deadlineMs;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
     const runner = async (args: string[]) => {
       try {
-        return await runGh(args, {
-          signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? deadlineMs),
-          timeoutMs: Math.min(options.timeoutMs ?? deadlineMs, githubTimeoutMs),
-        });
+        signal.throwIfAborted();
+        const output = await runGh(args, { signal, timeoutMs: Math.min(timeoutMs, githubTimeoutMs) });
+        signal.throwIfAborted();
+        return output;
       } catch (error) {
-        const timedOut = options.signal?.aborted || (error as NodeJS.ErrnoException | null)?.code === 'ETIMEDOUT';
+        const timedOut = timeout.aborted || options.signal?.aborted || (error as NodeJS.ErrnoException | null)?.code === 'ETIMEDOUT';
         if (timedOut) throw new WatchV2Error('TIMEOUT', 'Timed out waiting for GitHub data.');
         throw error;
       }
     };
-    const maps = await collectV2(config, runner);
-    const current: WatchSample = { ...maps, pulls: maps.pulls as WatchSample['pulls'], repoPulls: maps.repoPulls as WatchSample['repoPulls'] };
+    let maps: V2SnapshotMaps;
+    try {
+      maps = await collectV2(config, runner);
+    } catch (error) {
+      if (error instanceof WatchV2Error) {
+        if (error.code === 'TIMEOUT') throw new WatchError('TIMEOUT');
+        throw githubTargetFault(error.target ?? 'repository');
+      }
+      throw error;
+    }
+    const current: WatchSample = { ...maps };
     const events = compareSnapshots(previous, current);
     return { previous, checkedAt, events, targets: {
       releases: config.releases.length, pulls: config.pulls.length, tags: config.tags.length,
