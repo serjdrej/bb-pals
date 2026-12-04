@@ -218,6 +218,28 @@ test('evaluateDryRun bounds concurrency, uses fixed arguments and fails the whol
   assert.equal(cancelled.code, 'TIMEOUT');
 });
 
+test('evaluateDryRun verifies a release-less repository through the object full_name fallback', async () => {
+  const repo = 'owner/no-release';
+  const calls = [];
+  const report = await evaluateDryRun({
+    readConfig: () => JSON.stringify(config([repo])),
+    readSnapshot: () => null,
+    runGh: async args => {
+      calls.push(args);
+      if (args[1] === `repos/${repo}/releases/latest`)
+        throw Object.assign(new Error('gh: Not Found'), { stderr: 'gh: Not Found (HTTP 404)' });
+      if (args[1] === `repos/${repo}`) {
+        assert.equal(args[3], '{full_name: .full_name}');
+        return JSON.stringify({ full_name: repo });
+      }
+      assert.fail('unexpected gh call: ' + args.join(' '));
+    },
+  });
+  assert.equal(report.ok, true, JSON.stringify(report));
+  assert.deepEqual(report.targets, { releases: 1, pulls: 0 });
+  assert.equal(calls.length, 2);
+});
+
 test('evaluateDryRun returns safe errors for failed reads and invalid snapshot shapes or repository links', async () => {
   const fallback = () => { throw new Error(internal.stderr + internal.token); };
   const dependencies = { readConfig: () => null, readSnapshot: () => null, runGh: fallback };

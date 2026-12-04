@@ -40,9 +40,9 @@ export function todayService(db: Database, {
   const text = serverTranslator(getLocale);
   const profiles = db.prepare(`SELECT id AS assistantId,name AS assistantName,autonomy_level AS level,
     autonomy_daily_budget AS dailyBudget,push_timezone AS timezone,autonomy_tripped_at AS trippedAt,
-    autonomy_tripped_reason AS reason,root_thread_id AS rootThreadId FROM assistant_profiles ORDER BY name,id`);
+    autonomy_tripped_reason AS reason,root_thread_id AS rootThreadId,archived_at AS archivedAt FROM assistant_profiles ORDER BY name,id`);
   type Profile = Owned & { level: 'L0' | 'L1' | 'L2' | 'L3'; dailyBudget: number; timezone: string | null;
-    trippedAt: number | null; reason: string | null; rootThreadId: string | null };
+    trippedAt: number | null; reason: string | null; rootThreadId: string | null; archivedAt: number | null };
 
   const urgentItems = db.prepare(`SELECT i.id AS itemId,i.assistant_id AS assistantId,p.name AS assistantName,i.title,i.evidence
     FROM assistant_inbox_items i JOIN assistant_profiles p ON p.id=i.assistant_id WHERE i.importance='urgent'
@@ -78,6 +78,13 @@ export function todayService(db: Database, {
     AND NOT EXISTS (SELECT 1 FROM assistant_routines r WHERE r.project_id=p.watch_project_id AND r.automation_id=p.watch_automation_id)
     ORDER BY assistantName,name,routineId`);
   const readRoutines = () => routines.all(text('Наблюдение'), text('Рутина')) as Routine[];
+  const visibleOwners = () => new Set((profiles.all() as Profile[])
+    .filter(row => row.archivedAt === null)
+    .map(row => row.assistantId));
+  const readVisibleRoutines = () => {
+    const visible = visibleOwners();
+    return readRoutines().filter(row => visible.has(row.assistantId));
+  };
   let cached: { at: number; entries: Map<string, { key: string; value: External }> } | undefined;
   let refreshing: Promise<RoutineHealth> | undefined;
 
@@ -111,7 +118,7 @@ export function todayService(db: Database, {
   }
 
   async function refreshRoutines() {
-    const rows = readRoutines();
+    const rows = readVisibleRoutines();
     const projects = [...new Set(rows.flatMap(({ projectId, automationId }) => projectId && automationId ? [projectId] : []))];
     const entries = new Map<string, { key: string; value: External }>();
     for (let start = 0; start < projects.length; start += 3) {
@@ -134,14 +141,14 @@ export function todayService(db: Database, {
     const hadCache = cached !== undefined;
     cached = { at, entries };
     if (entries.size || hadCache) invalidate(['today']);
-    return routineSnapshot(readRoutines(), pause.localSnapshot(0)).routinesHealth;
+    return routineSnapshot(readVisibleRoutines(), pause.localSnapshot(0)).routinesHealth;
   }
 
   return {
     refreshRoutines: () => refreshing ??= refreshRoutines().finally(() => { refreshing = undefined; }),
     get(): TodaySnapshot {
       const asOf = now();
-      const owners = (profiles.all() as Profile[]).filter(row => !row.rootThreadId || !isArchived(row.rootThreadId));
+      const owners = (profiles.all() as Profile[]).filter(row => row.archivedAt === null);
       const visibleOwners = new Set(owners.map(row => row.assistantId));
       const names = new Map(owners.map(row => [row.assistantId, row.assistantName]));
       const pending = pendingApprovalSignals(db, asOf);

@@ -396,6 +396,20 @@ test('badge summaries group by project, expire, invalidate and degrade independe
   assert.equal((await read())[0].paused, true);
 });
 
+test('watchBadges reports waiting and failed assistant routines as attention needed', async t => {
+  const h = await setup(t);
+  await h.call('save', profileInput);
+  const insert = h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,state,desired_config_json,created_at,updated_at)
+    VALUES (?,?,'ritual',?,?,'{"enabled":true}',1,1)`);
+  const badge = async () => (await h.call('watchBadges', { ids: [assistantId] })).data.items[0];
+  insert.run('routine_' + 'a'.repeat(32), assistantId, target.projectId, 'waiting_root');
+  assert.deepEqual(await badge(), { id: assistantId, paused: false, failed: true, stale: false });
+  h.db.prepare("UPDATE assistant_routines SET state='failed'").run();
+  assert.deepEqual(await badge(), { id: assistantId, paused: false, failed: true, stale: false });
+  h.db.prepare('DELETE FROM assistant_routines').run();
+  assert.deepEqual(await badge(), { id: assistantId, paused: false, failed: false, stale: false });
+});
+
 test('the legacy watch panel cannot enable the pilot during emergency pause', async t => {
   const h = await setup(t);
   h.a.enabled = false;

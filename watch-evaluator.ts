@@ -82,6 +82,7 @@ const githubTimeoutMs = 25_000;
 const concurrency = 4;
 const prFields = 'state,reviewDecision,reviews,statusCheckRollup,url,headRefOid';
 const releaseFields = '{tag: .tag_name, url: .html_url}';
+const repositoryFields = '{full_name: .full_name}';
 const failedChecks = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE']);
 const pullStates = new Set<unknown>(['OPEN', 'MERGED', 'CLOSED']);
 const repoPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z0-9._][a-z0-9._-]*(?![\s\S])/i;
@@ -349,8 +350,8 @@ async function collect(config: WatchConfig, runGh: DryRunDependencies['runGh'], 
       } catch (error) {
         if (!(error instanceof GithubNotFound)) throw error;
         try {
-          const fullName = await github(['api', `repos/${repo}`, '--jq', '.full_name'], repo);
-          if (typeof fullName !== 'string' || fullName.toLowerCase() !== repo.toLowerCase()) throw new Error();
+          const data = await github(['api', `repos/${repo}`, '--jq', repositoryFields], repo) as { full_name?: unknown } | null;
+          if (typeof data?.full_name !== 'string' || data.full_name.toLowerCase() !== repo.toLowerCase()) throw new Error();
           releases[repo] = null;
         } catch (verification) {
           if (verification instanceof WatchError && verification.code === 'TIMEOUT') throw verification;

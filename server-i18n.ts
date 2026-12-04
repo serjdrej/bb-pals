@@ -210,6 +210,7 @@ const english = new Map(Object.entries({
   'Неполная локальная связь. Сбросьте привязку.': 'The local link is incomplete. Reset the link.',
   'Проверьте получателя и привяжите автоматизацию заново.': 'Check the recipient and relink the automation.',
   'Pals — помощники BB': 'Pals — AI assistants for BB',
+  'Первое пользовательское сообщение корневого чата.': 'The first user message in the root chat.',
   'Выполнить зарегистрированный запуск наблюдателя.': 'Execute a registered watcher run.',
   'ID рутины.': 'Routine ID.',
   'ID проекта.': 'Project ID.',

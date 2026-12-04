@@ -256,6 +256,30 @@ test('attention deduplicates an approval form and its inbox result and keeps the
   assert.equal(next.byAssistant[assistantId].tripped, 1);
 });
 
+test('archived Pals are excluded from todayGet and routine health refreshes', async t => {
+  const h = fixture(t, { rpcReplies: { 'automations/automations_list': [] } });
+  addRoutine(h.db, 1, 'ready');
+  const automationLists = () => h.plugins.callRpc.mock.calls
+    .filter(call => call.arguments[0].method === 'automations_list').length;
+  await h.rpc('todayRefreshRoutines');
+  assert.equal(automationLists(), 1);
+  assert.equal((await h.rpc('todayGet')).upcomingRoutines.length, 1);
+
+  h.db.prepare('UPDATE assistant_profiles SET archived_at=? WHERE id=?').run(now, assistantId);
+  const archived = await h.rpc('todayGet');
+  assert.deepEqual(archived.team, []);
+  assert.deepEqual(archived.upcomingRoutines, []);
+  const before = automationLists();
+  const health = await h.rpc('todayRefreshRoutines');
+  assert.equal(automationLists(), before);
+  assert.deepEqual(health.issues, []);
+
+  h.db.prepare('UPDATE assistant_profiles SET archived_at=NULL WHERE id=?').run(assistantId);
+  await h.rpc('todayRefreshRoutines');
+  assert.equal(automationLists(), before + 1);
+  assert.equal((await h.rpc('todayGet')).upcomingRoutines.length, 1);
+});
+
 test('archiving working threads removes them from active work on the local dashboard', async t => {
   const h = await autonomyFixture(t);
   const launched = await h.invokeTool(tools.launch, h.task);

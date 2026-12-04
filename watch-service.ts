@@ -218,7 +218,7 @@ export function installedGh(platform: NodeJS.Platform = process.platform, env: N
       if (file) return file;
     }
     for (const directory of (envValue(env, 'PATH', platform) ?? '').split(';')) {
-      const trimmed = directory.trim();
+      const trimmed = directory.trim().replace(/^"(.*)"$/, '$1');
       if (!trimmed || !win32Path.isAbsolute(trimmed)) continue;
       const file = attempt(win32Path.join(trimmed, 'gh.exe'));
       if (file) return file;

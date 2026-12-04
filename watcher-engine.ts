@@ -7,6 +7,7 @@ import { watchConfig, githubSourceMatches, type WatchConfig } from './rpc.ts';
 const legacyRepo = 'get-bb/bb';
 const snapshotLimit = 4 * 1024 * 1024;
 const releaseFields = '{tag: .tag_name, url: .html_url}';
+const repositoryFields = '{full_name: .full_name}';
 const prFields = 'state,reviewDecision,reviews,statusCheckRollup,url,headRefOid,mergedAt,closedAt,updatedAt';
 const failedChecks = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE']);
 const stamp = z.iso.datetime();
@@ -124,8 +125,8 @@ export async function collect(config: WatchConfig, runGh: DryRunDependencies['ru
       } catch (error) {
         if (!(error instanceof GithubNotFound)) throw error;
         try {
-          const fullName = await github(['api', `repos/${name}`, '--jq', '.full_name'], name);
-          if (typeof fullName !== 'string' || fullName.toLowerCase() !== name.toLowerCase()) throw new Error();
+          const data = await github(['api', `repos/${name}`, '--jq', repositoryFields], name) as { full_name?: unknown } | null;
+          if (typeof data?.full_name !== 'string' || data.full_name.toLowerCase() !== name.toLowerCase()) throw new Error();
           releases[name] = null;
         } catch (verification) {
           if (verification instanceof WatchFault && verification.code === 'TIMEOUT') throw verification;

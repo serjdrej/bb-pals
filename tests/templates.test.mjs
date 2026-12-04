@@ -251,11 +251,34 @@ test('an explicitly activated ritual waits for root while untouched seeds stay l
   const { assistantId } = await h.create(templateId('review'));
   const [seed] = unwrap(await h.call('routineSeedList', { assistantId }));
   const input = { ...casSeed(seed), requestId: randomUUID(), spec: ritual };
+  h.invalidate.mock.resetCalls();
+  const seedCountsAtInvalidation = [];
+  h.invalidate.mock.mockImplementation(tags => {
+    if (JSON.stringify(tags) === JSON.stringify(['routines', assistantId]))
+      seedCountsAtInvalidation.push(h.count('assistant_routine_seeds'));
+  });
   const waiting = unwrap(await h.call('routineSeedActivate', input));
   assert.equal(waiting.state, 'waiting_root');
   assert.equal(h.createAutomation.mock.callCount(), 0);
   assert.deepEqual(unwrap(await h.call('routineSeedActivate', input)), waiting);
   assert.deepEqual(unwrap(await h.call('routineSeedList', { assistantId })), []);
+  assert.deepEqual(seedCountsAtInvalidation.slice(0, 2), [1, 0]);
+});
+
+test('a failed automation create keeps the activated seed available', async t => {
+  const h = fixture(t);
+  const { assistantId } = await h.create(templateId('releases'));
+  const [seed] = unwrap(await h.call('routineSeedList', { assistantId }));
+  await h.call('start', { id: assistantId, request: composerRequest });
+  h.createAutomation.mock.mockImplementationOnce(async () => {
+    throw Object.assign(new Error('invalid automation'), { status: 400, code: 'invalid_input' });
+  });
+  const input = { ...casSeed(seed), requestId: randomUUID(), spec: watcher };
+  const result = await h.call('routineSeedActivate', input);
+  assert.equal(result.code, 'INVALID_AUTOMATION');
+  assert.equal(h.count('assistant_routine_seeds'), 1);
+  assert.deepEqual(unwrap(await h.call('routineSeedList', { assistantId })), [seed]);
+  assert.equal(h.count('assistant_routines'), 1);
 });
 
 test('profile export projects only selected portable fields and checks every selected source revision', async t => {

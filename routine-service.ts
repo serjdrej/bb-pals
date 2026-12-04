@@ -8,7 +8,7 @@ import {
 } from './assistant-storage.ts';
 import {
   type AutomationDetail, type AutomationExecution, type AutomationUpdate, type automationsAdapter,
-  failure, recipient, validateFutureTrigger, WatchFault,
+  clippedExcerpt, failure, recipient, validateFutureTrigger, WatchFault,
 } from './automations-adapter.ts';
 import { inboxTags, writeInboxItem } from './inbox-service.ts';
 import { readGlobalAutonomy } from './autonomy-service.ts';
@@ -60,8 +60,15 @@ export function watcherCommand(id: string) {
 export function watcherNodeScript(id: string) {
   if (!routineId.safeParse(id).success) throw new WatchFault('INVALID_CONFIG');
   return `const { spawnSync } = require('node:child_process');
-const { existsSync } = require('node:fs');
+const { statSync } = require('node:fs');
 const { basename, delimiter, dirname, extname, join } = require('node:path');
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
 for (const key of ['BB_PROJECT_ID', 'BB_AUTOMATION_ID', 'BB_AUTOMATION_RUN_ID']) {
   if (!process.env[key]) {
     console.error('Missing ' + key);
@@ -75,7 +82,7 @@ function resolveCommand(command) {
     if (!directory) continue;
     for (const extension of extensions) {
       const candidate = join(directory, command + extension);
-      if (existsSync(candidate)) return candidate;
+      if (isFile(candidate)) return candidate;
     }
   }
   return command;
@@ -88,12 +95,15 @@ let commandArgs = args;
 if (process.platform === 'win32') {
   const extension = extname(cli).toLowerCase();
   const sibling = extension === '.cmd' ? join(dirname(cli), basename(cli, extension)) : null;
-  const nodeScript = extension === '.js' || extension === '.mjs' || extension === '.cjs' || (extension === '' && existsSync(cli))
+  const nodeScript = extension === '.js' || extension === '.mjs' || extension === '.cjs' || (extension === '' && isFile(cli))
     ? cli
-    : sibling && existsSync(sibling) ? sibling : null;
+    : sibling && isFile(sibling) ? sibling : null;
   if (nodeScript) {
     command = process.execPath;
     commandArgs = [nodeScript, ...args];
+  } else if (extension === '.cmd' || extension === '.bat') {
+    command = 'cmd.exe';
+    commandArgs = ['/d', '/s', '/c', cli, ...args];
   } else if (extension !== '.exe') {
     console.error('BB_CLI must resolve to an executable or node script on Windows.');
     process.exit(2);
@@ -116,8 +126,12 @@ export function watcherExecution(id: string, platform: NodeJS.Platform = process
         workingDirectory: { type: 'automation-storage' } };
 }
 
+function normalizedReasoningLevel(value: string | undefined) {
+  return value?.trim() || 'medium';
+}
+
 function executionConfig(execution: AutomationDetail['execution'] | AutomationExecution) {
-  if (execution.mode === 'agent') return { ...execution, reasoningLevel: execution.reasoningLevel ?? 'medium' };
+  if (execution.mode === 'agent') return { ...execution, reasoningLevel: normalizedReasoningLevel(execution.reasoningLevel) };
   return { mode: execution.mode, script: execution.script, scriptFile: execution.scriptFile,
     interpreter: execution.interpreter, timeoutMs: execution.timeoutMs ?? 120000, env: execution.env ?? {},
     workingDirectory: execution.workingDirectory ?? { type: 'automation-storage' } };
@@ -262,7 +276,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       assistantId: row.assistant_id, routineId: row.id, kind: row.kind, state: row.state, revision: row.revision,
       projectId: row.project_id || null, automationId: row.automation_id, spec,
       automation: a ? { name: a.name, enabled: a.enabled, trigger: a.trigger, nextRunAt: a.nextRunAt,
-        lastRunStatus: a.lastRunStatus, lastError: a.lastError } : null,
+        lastRunStatus: a.lastRunStatus, lastError: a.lastError ? clippedExcerpt(a.lastError) : null } : null,
       health: health ?? (op?.state === 'uncertain' || row.state === 'uncertain' ? 'ROUTINE_UNCERTAIN'
         : spec?.trigger.triggerType === 'once' && spec.trigger.runAt <= now() && !a ? 'INVALID_AUTOMATION'
         : row.state === 'failed' ? (lastFailure && (JSON.parse(lastFailure.result_json) as RpcFailure).code) || 'UNBOUND' : null),
@@ -419,7 +433,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       throw new WatchFault('INVALID_AUTOMATION', 'Провайдер не поддерживает режим разрешений исходного чата.');
     return { mode: 'agent', prompt: spec.prompt, providerId: thread.providerId, model: options.model,
       permissionMode: options.permissionMode,
-      reasoningLevel: options.reasoningLevel ?? 'default',
+      reasoningLevel: normalizedReasoningLevel(options.reasoningLevel),
       ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
       environment: { type: 'reuse', environmentId: thread.environmentId }, targetThreadId: thread.id };
   }
@@ -929,8 +943,9 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     });
     notify(assistantId);
     const consumeSeed = () => {
-      db.prepare('DELETE FROM assistant_routine_seeds WHERE assistant_id=? AND id=? AND revision=?')
+      const removed = db.prepare('DELETE FROM assistant_routine_seeds WHERE assistant_id=? AND id=? AND revision=?')
         .run(assistantId, seedId, input.expectedRevision);
+      if (removed.changes > 0) notify(assistantId);
     };
     if (repeated) {
       const op = operation(requestId);

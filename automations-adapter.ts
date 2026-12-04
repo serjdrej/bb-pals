@@ -240,7 +240,7 @@ const secretRedactions = [
   /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/gi,
   /\bsk-[A-Za-z0-9_-]{6,}/gi,
   /\bAIza[A-Za-z0-9_-]{20,}/gi,
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/gi,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi,
   /\bBearer[ \t]+[A-Za-z0-9_~+/.-]{8,}={0,2}/gi,
   /\bBasic[ \t]+[A-Za-z0-9+/]{4,}={0,2}/gi,
 ];
@@ -251,7 +251,7 @@ function redactSecrets(value: string) {
   return result;
 }
 
-function clippedExcerpt(value: string, limit = 240) {
+export function clippedExcerpt(value: string, limit = 240) {
   const clean = redactSecrets(value.replace(/\p{Cc}+/gu, ' ')).trim();
   return clean.length <= limit ? clean : clean.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
 }

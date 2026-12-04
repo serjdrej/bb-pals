@@ -1,5 +1,5 @@
 import { useLocale } from './LocaleContext.tsx';
-import { useRef, useState } from 'react';
+import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import { experimental_useRpcQuery, useRpc, type PluginRpcResult } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, watchConfig, type WatchConfig } from '../rpc.ts';
 
@@ -23,6 +23,7 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
   const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
+  const targetEditor = useRef<WatchTargetEditorHandle>(null);
   const data = latest ?? (query.data?.ok ? query.data.data : undefined);
   const config = (draft ?? data)?.config;
   const editable = canWrite && !!data?.editable;
@@ -51,13 +52,18 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
   }
 
   function save() {
-    if (!draft || !data) return;
-    if (!watchConfig.safeParse(draft.config).success) {
+    if (!data) return;
+    const committed = targetEditor.current?.commitPending();
+    if (committed && !committed.ok) return;
+    const base = draft ?? { config: data.config, etag: data.etag };
+    const next = committed?.ok ? { config: committed.config, etag: base.etag } : base;
+    if (!draft && (!committed?.ok || committed.config === config)) return;
+    if (!watchConfig.safeParse(next.config).success) {
       setError(t('keepWatchTarget'));
       return;
     }
     void update(async () => {
-      const result = await rpc.call('watchConfigSave', { ...bound, config: draft.config, expectedEtag: draft.etag });
+      const result = await rpc.call('watchConfigSave', { ...bound, config: next.config, expectedEtag: next.etag });
       if (!result.ok) {
         setError(rpcMessage(result));
         setConflict(result.code === 'CONFLICT');
@@ -93,13 +99,13 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
         <button type="button" className="assistants-button" disabled={query.isFetching || disabled}
           onClick={() => void query.refetch()}>{t('retry')}</button>
       </div>}
-      {config && <WatchTargetEditor config={config} editable={editable} disabled={disabled} onChange={edit} />}
+      {config && <WatchTargetEditor ref={targetEditor} config={config} editable={editable} disabled={disabled} onChange={edit} />}
       {!editable && reason && <p className="assistants-hint">{reason}</p>}
       {canWrite && data && !data.editable && !reason && <p className="assistants-hint">{t('watchTargetsEditingUnavailable')}</p>}
       {editable && config && (
         <div className="assistants-actions">
           <button type="button" className="assistants-button assistants-primary"
-            disabled={disabled || !draft || conflict} onClick={save}>{t('saveTargetList')}</button>
+            disabled={disabled || conflict} onClick={save}>{t('saveTargetList')}</button>
           {draft && !conflict && <button type="button" className="assistants-button assistants-quiet" disabled={disabled}
             onClick={() => { setDraft(undefined); setError(''); }}>{t('discardEdits')}</button>}
           {conflict && <button type="button" className="assistants-button" disabled={disabled || query.isFetching}
@@ -111,12 +117,16 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
   );
 }
 
-export function WatchTargetEditor({ config, editable = true, disabled, onChange }: {
+export type WatchTargetEditorHandle = {
+  commitPending(): { ok: true; config: WatchConfig } | { ok: false };
+};
+
+export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
   config: WatchConfig;
   editable?: boolean;
   disabled: boolean;
   onChange(config: WatchConfig): void;
-}) {
+}>(function WatchTargetEditor({ config, editable = true, disabled, onChange }, ref) {
   const { t } = useLocale();
   const [repo, setRepo] = useState('');
   const [number, setNumber] = useState('');
@@ -134,18 +144,32 @@ export function WatchTargetEditor({ config, editable = true, disabled, onChange 
     add();
   }
 
-  function add() {
+  function pendingConfig() {
     const target = repo.trim();
     const next = kind === 'release'
       ? { ...config, releases: [...config.releases, target] }
       : { ...config, pulls: [...config.pulls, { repo: target, number: Number(number) }] };
+    return { target, next };
+  }
+
+  function commitPending() {
+    const { target, next } = pendingConfig();
+    const hasPending = !!target || (kind === 'pull' && !!number.trim());
+    if (!hasPending) return { ok: true as const, config };
     if (!watchConfig.safeParse(next).success) {
       setError(t('watchTargetInvalid'));
-      return;
+      return { ok: false as const };
     }
     edit(next);
     setRepo('');
     setNumber('');
+    return { ok: true as const, config: next };
+  }
+
+  useImperativeHandle(ref, () => ({ commitPending }), [config, repo, number, kind]);
+
+  function add() {
+    commitPending();
   }
 
   return (
@@ -198,4 +222,4 @@ export function WatchTargetEditor({ config, editable = true, disabled, onChange 
       {error && <p className="assistants-error" role="alert">{error}</p>}
     </>
   );
-}
+});

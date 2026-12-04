@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { automationsAdapter } from '../automations-adapter.ts';
+import { automationsAdapter, runView } from '../automations-adapter.ts';
 import { watcherCommand, watcherExecution, watcherNodeScript } from '../routine-service.ts';
 import { assistantsRpc } from '../rpc.ts';
 import { watchInboxEvent } from '../watch-service.ts';
@@ -85,6 +85,7 @@ async function fixture(t, { root = false, extraProjects = [], push, locale } = {
       if (input.name) value.name = input.name;
       if (input.trigger) value.trigger = input.trigger;
       if (input.agent) Object.assign(value.execution, input.agent);
+      if (input.execution) value.execution = structuredClone(input.execution);
       return value;
     },
     automations_pause(input) { const a = read(input); a.enabled = false; return withoutResolvedDirectory(a); },
@@ -204,6 +205,32 @@ test('Automations writes send the exact wire variants and distinguish validation
     reject = error;
     await assert.rejects(a.create(agentCreate), { code });
   }
+});
+
+test('run error detail redacts the complete PEM body and tokens before clipping', () => {
+  const pem = '-----BEGIN OPENSSH PRIVATE KEY-----\nvery-secret-key-body\n-----END OPENSSH PRIVATE KEY-----';
+  const secret = `failed ${pem} ghp_abcdef123456 sk-abcdef123456 AIza12345678901234567890 Bearer abcdefghi`;
+  const view = runView({ id: 'run_secret', automationId: 'auto_external', runMode: 'script', threadId: null,
+    status: 'failed', trigger: 'schedule', skipReason: null, error: secret + 'x'.repeat(300), output: null,
+    exitCode: 1, scheduledFor: 1, startedAt: 1, finishedAt: 2 }, false, 'en');
+  assert.ok(view.errorDetail.length <= 240);
+  for (const leaked of ['very-secret-key-body', 'PRIVATE KEY', 'ghp_abcdef123456', 'sk-abcdef123456',
+    'AIza12345678901234567890', 'Bearer abcdefghi']) assert.ok(!view.errorDetail.includes(leaked), leaked);
+  assert.ok(view.errorDetail.includes('[redacted]'));
+});
+
+test('routine views expose only a clipped and redacted automation lastError', async t => {
+  const h = await fixture(t);
+  const row = unwrap(await h.create());
+  const pem = '-----BEGIN RSA PRIVATE KEY-----\nprivate-material\n-----END RSA PRIVATE KEY-----';
+  h.records.get(row.automationId).lastError = `${pem}\nghp_abcdef123456 ${'detail'.repeat(100)}`;
+  const view = unwrap(await h.call('routineGet', key(row)));
+  assert.ok(view.automation.lastError.length <= 240);
+  for (const leaked of ['private-material', 'PRIVATE KEY', 'ghp_abcdef123456']) {
+    assert.ok(!view.automation.lastError.includes(leaked), leaked);
+    assert.ok(!JSON.stringify(view).includes(leaked), leaked);
+  }
+  assert.ok(view.automation.lastError.includes('[redacted]'));
 });
 
 for (const candidates of [0, 1, 2]) {
@@ -358,6 +385,52 @@ test('ritual waits for a root then uses the actual root environment and executio
   const updated = unwrap(await h.call('routineUpdate', { ...cas(materialized), patch: { prompt: 'New instructions.' } }));
   assert.equal(updated.spec.prompt, 'New instructions.');
   assert.deepEqual(h.calls.find(c => c.method === 'automations_update' && c.input.agent).input.agent, { prompt: 'New instructions.' });
+});
+
+test('routineSyncExecution normalizes empty reasoning and repairs conflict plus model/provider drift idempotently', async t => {
+  const h = await fixture(t, { root: true });
+  h.threads.defaultExecutionOptions = async () => ({ model: 'model-a', reasoningLevel: '', permissionMode: 'accept-edits' });
+  const ritual = { kind: 'ritual', projectId, name: 'Sync execution', trigger, enabled: true, prompt: 'Summarize updates.' };
+  const row = unwrap(await h.create(ritual));
+  assert.equal(row.state, 'ready');
+  const record = h.records.get(row.automationId);
+  assert.equal(record.execution.reasoningLevel, 'medium');
+
+  record.execution.model = 'externally-changed';
+  const conflicted = unwrap(await h.call('routineGet', key(row)));
+  assert.equal(conflicted.health, 'CONFLICT');
+  assert.ok(conflicted.actions.includes('sync'));
+  assert.equal((await h.call('routineSyncExecution', { ...key(row), expectedRevision: row.revision + 1, requestId: rid() })).code, 'CONFLICT');
+  assert.equal(record.execution.model, 'externally-changed');
+
+  const input = cas(conflicted);
+  const updates = () => h.calls.filter(call => call.method === 'automations_update' && call.input.execution).length;
+  const before = updates();
+  const synced = unwrap(await h.call('routineSyncExecution', input));
+  assert.equal(synced.health, null);
+  assert.equal(record.execution.model, 'model-a');
+  assert.equal(record.execution.reasoningLevel, 'medium');
+  assert.equal(updates(), before + 1);
+  assert.deepEqual(unwrap(await h.call('routineSyncExecution', input)), synced);
+  assert.equal(updates(), before + 1);
+
+  h.threads.defaultExecutionOptions = async () => ({ model: 'model-b', reasoningLevel: ' ', permissionMode: 'accept-edits' });
+  const modelDrift = unwrap(await h.call('routineGet', key(row)));
+  assert.equal(modelDrift.health, null);
+  assert.ok(modelDrift.actions.includes('sync'));
+  unwrap(await h.call('routineSyncExecution', cas(modelDrift)));
+  assert.equal(record.execution.model, 'model-b');
+  assert.equal(record.execution.reasoningLevel, 'medium');
+
+  h.bb.sdk.providers.list = async () => ['codex', 'claude'].map(id => ({
+    id, available: true, capabilities: { permissionModes: ['accept-edits'] },
+  }));
+  h.thread.providerId = 'claude';
+  const providerDrift = unwrap(await h.call('routineGet', key(row)));
+  assert.ok(providerDrift.actions.includes('sync'));
+  unwrap(await h.call('routineSyncExecution', cas(providerDrift)));
+  assert.equal(record.execution.providerId, 'claude');
+  assert.equal(unwrap(await h.call('routineGet', key(row))).actions.includes('sync'), false);
 });
 
 test('expired once and unavailable ritual provider leave no external Automation', async t => {
@@ -754,6 +827,21 @@ test('watcher execution keeps the legacy POSIX snapshot and uses an isolated nod
   });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(readFileSync(capture, 'utf8')), ['pals', 'watch', 'run', id, '--project', projectId,
+    '--automation', 'auto_test', '--run', 'run_test']);
+
+  mkdirSync(join(root, 'cmd-bb'));
+  const captureCmd = join(root, 'argv-cmd.json');
+  const captureJs = join(root, 'capture-argv.js');
+  writeFileSync(captureJs, `require('node:fs').writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));\n`);
+  writeFileSync(join(root, 'cmd-bb.cmd'), '@echo off\r\n"%NODE_EXE%" "%~dp0capture-argv.js" %*\r\n');
+  const viaCmd = spawnSync(process.execPath, [script], {
+    env: { ...process.env, PATH: root + delimiter + process.env.PATH, NODE_EXE: process.execPath,
+      BB_CLI: 'cmd-bb', CAPTURE: captureCmd, BB_PROJECT_ID: projectId,
+      BB_AUTOMATION_ID: 'auto_test', BB_AUTOMATION_RUN_ID: 'run_test' },
+    encoding: 'utf8',
+  });
+  assert.equal(viaCmd.status, 0, viaCmd.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(captureCmd, 'utf8')), ['pals', 'watch', 'run', id, '--project', projectId,
     '--automation', 'auto_test', '--run', 'run_test']);
 });
 

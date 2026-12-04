@@ -94,7 +94,7 @@ test('an existing repository without releases gets a nullable baseline and alert
     calls.push(args);
     if (args[1] === `repos/${repo}/releases/latest`)
       throw Object.assign(new Error('gh: Not Found'), { stderr: 'gh: Not Found (HTTP 404)', exitCode: 1 });
-    if (args[1] === `repos/${repo}`) return JSON.stringify(repo);
+    if (args[1] === `repos/${repo}`) return JSON.stringify({ full_name: repo });
     assert.fail('unexpected gh call: ' + args.join(' '));
   };
   const empty = await collect(releaseOnly, withoutRelease, { now });

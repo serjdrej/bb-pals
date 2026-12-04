@@ -8,7 +8,7 @@ import {
 import { localDateTime, routineHealthLabel, routineInputs, routineStatusLabel, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
 import { useVisiblePolling } from '../use-visible-polling.ts';
 import { AutomationLink, DryRunReport, RunTable, WatchPanel } from './WatchPanel.tsx';
-import { WatchTargetEditor } from './WatchTargets.tsx';
+import { WatchTargetEditor, type WatchTargetEditorHandle } from './WatchTargets.tsx';
 import { RoutineSeedFields, seedKindKeys, seedScheduleLabel } from './RoutineSeedFields.tsx';
 
 const kinds = { ...seedKindKeys, legacy: 'legacyRoutine' } as const;
@@ -85,6 +85,7 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
   const selectedProject = row?.projectId ?? (kind === 'ritual' && profile.rootProjectId ? profile.rootProjectId
     : project || suggestedProject || '');
   const [validation, setValidation] = useState('');
+  const targetEditor = useRef<WatchTargetEditorHandle>(null);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -112,8 +113,14 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
       void action.run(input, id => rpc.call('routineUpdate', { ...input, requestId: id }), onClose);
       return;
     }
+    let effectiveConfig = config;
+    if (kind === 'watcher') {
+      const committed = targetEditor.current?.commitPending();
+      if (committed && !committed.ok) return;
+      if (committed?.ok) effectiveConfig = committed.config;
+    }
     const spec = routineSpec.safeParse({ ...common, kind, projectId: selectedProject, enabled,
-      ...(kind === 'watcher' ? { watchConfig: config } : { prompt }) });
+      ...(kind === 'watcher' ? { watchConfig: effectiveConfig } : { prompt }) });
     if (!spec.success) {
       setValidation(spec.error.issues.some(issue => issue.path[0] === 'watchConfig') ? t('watchTargetRequired')
         : t('routineFieldsInvalid'));
@@ -184,7 +191,7 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
       </label>}
       {kind === 'watcher' && <div className="assistants-watch-section">
         <h4>{t('githubTargets')}</h4>
-        <WatchTargetEditor config={config} disabled={action.busy} onChange={setConfig} />
+        <WatchTargetEditor ref={targetEditor} config={config} disabled={action.busy} onChange={setConfig} />
       </div>}
     </fieldset>
     {(validation || action.error) && <p role="alert" className="assistants-error">{validation || action.error}</p>}

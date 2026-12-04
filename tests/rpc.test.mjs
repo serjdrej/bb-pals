@@ -71,6 +71,20 @@ test('pause, quota and session RPC schemas are strict and preserve JSON on the w
   ] } }).success, false);
 });
 
+test('routine automation lastError accepts exactly 240 chars and rejects 241', () => {
+  const view = {
+    assistantId, routineId: 'routine_' + 'a'.repeat(32), projectId: null, automationId: null,
+    kind: 'ritual', revision: 1, state: 'ready', spec: null,
+    automation: { name: 'Routine', enabled: true,
+      trigger: { triggerType: 'schedule', cron: '* * * * *', timezone: 'UTC' },
+      nextRunAt: null, lastRunStatus: null, lastError: 'x'.repeat(240) },
+    health: null, actions: ['delete'], pendingRequestId: null,
+  };
+  assert.deepEqual(assistantsRpc.routineGet.output.parse({ ok: true, data: view }), { ok: true, data: view });
+  const tooLong = { ...view, automation: { ...view.automation, lastError: 'x'.repeat(241) } };
+  assert.equal(assistantsRpc.routineGet.output.safeParse({ ok: true, data: tooLong }).success, false);
+});
+
 test('Step 4 upgrades existing v8 data and preserves ten pinned hashes plus migration #10', () => {
   const hashes = [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { z } from 'zod';
-import { failure, WatchFault } from './automations-adapter.ts';
+import { clippedExcerpt, failure, WatchFault } from './automations-adapter.ts';
 import type { StoredProfile, Transaction } from './assistant-storage.ts';
 import type { memoryService } from './memory-service.ts';
 import { recommend, type modelAdvisor } from './model-advisor.ts';
@@ -112,7 +112,7 @@ function routineSummary(view: RoutineView) {
     automationId: view.automationId,
     health: view.health,
     lastRunStatus: view.automation?.lastRunStatus ?? null,
-    lastError: view.automation?.lastError ?? null,
+    lastError: view.automation?.lastError ? clippedExcerpt(view.automation.lastError) : null,
   };
 }
 

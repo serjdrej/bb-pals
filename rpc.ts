@@ -607,7 +607,7 @@ export const routineView = z.strictObject({
   state: z.enum(['draft', 'pending', 'waiting_root', 'ready', 'uncertain', 'failed', 'detached', 'deleted']),
   spec: routineSpec.nullable(),
   automation: z.strictObject({ name: z.string(), enabled: z.boolean(), trigger: watchTrigger,
-    nextRunAt: ms.nullable(), lastRunStatus: runView.shape.status.nullable(), lastError: z.string().nullable() }).nullable(),
+    nextRunAt: ms.nullable(), lastRunStatus: runView.shape.status.nullable(), lastError: z.string().max(240).nullable() }).nullable(),
   health: watchErrorCode.nullable(),
   legacyWatch: z.literal(true).optional(),
   actions: z.array(z.enum(['open_root', 'update', 'set_enabled', 'run', 'dry_run', 'detach', 'delete', 'retry', 'sync'])),

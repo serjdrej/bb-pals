@@ -548,9 +548,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const quotas = quotaService(bb, db, transaction, invalidate, options.now);
   const today = todayService(db, { approvals, pause, quotas, adapter, invalidate, now: options.now,
     isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived }, getLocale);
-  setTimeout(() => {
+  const warmup = setTimeout(() => {
     void today.refreshRoutines().catch(() => bb.log.warn('Не удалось проверить рутины при старте.'));
-  }, 0);
+  }, 0).unref();
+  bb.onDispose(() => clearTimeout(warmup));
   const saveBlueprintProfile = (id: string, { name, instructions, preferences, avatar }: Parameters<
     Parameters<typeof architectService>[4]['saveProfile']>[1]) =>
     writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar));
@@ -1055,7 +1056,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
               const found = summaries.get(item.projectId)?.get(item.automationId);
               return [{ item, found }];
             });
-            const routineFailed = routinesForProfile.some(item => item.state === 'failed' || item.state === 'uncertain') ||
+            const routineFailed = routinesForProfile.some(item => item.state === 'failed' || item.state === 'uncertain' || item.state === 'waiting_root') ||
               routineBadges.some(({ found }) => !found || found.failed);
             const routinePaused = routineBadges.some(({ item, found }) => found?.paused || item.enabled === 0);
             return { id: row.id,

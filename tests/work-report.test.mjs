@@ -142,6 +142,75 @@ test('accept links only visible latest candidates to original owner, atomically 
   assert.equal((await detail()).report.memoryCandidates[0].accepted, null);
 });
 
+test('PR enrichment calls refresh fail-open before pullRequests', async t => {
+  const replies = {}, h = await workFixture(t, { rpcReplies: replies });
+  h.thread.environmentId = 'env';
+  const calls = [];
+  replies['bb--github-pr-status/refresh'] = args => {
+    calls.push(['refresh', args.input]);
+    throw { status: 503 };
+  };
+  replies['bb--github-pr-status/pullRequests'] = args => {
+    calls.push(['pullRequests', args.input]);
+    return { env: { outcome: 'absent' } };
+  };
+  await prEnrichment(h.bb, h.db)(h.launch().request_id);
+  assert.deepEqual(calls, [
+    ['refresh', { environmentId: 'env' }],
+    ['pullRequests', { keys: ['env'] }],
+  ]);
+  assert.deepEqual(JSON.parse(h.launch().pr_json), { outcome: 'absent' });
+});
+
+test('PR enrichment uses a five-second absent TTL and a sixty-second available TTL', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000000 });
+  const replies = {}, h = await workFixture(t, { rpcReplies: replies });
+  h.thread.environmentId = 'env';
+  const available = { number: 9, title: 'Branch', state: 'open', url: 'https://github.com/a/b/pull/9', baseRefName: 'main',
+    headRefName: 'fix', updatedAt: '2026-03-08T00:00:00Z', checks: { state: 'passing', failedCount: 0, pendingCount: 0 },
+    review: { state: 'approved' }, attention: 'none' };
+  let pulls = 0, outcome = 'absent';
+  replies['bb--github-pr-status/refresh'] = () => ({ ok: true });
+  replies['bb--github-pr-status/pullRequests'] = () => {
+    pulls++;
+    return { env: outcome === 'absent' ? { outcome: 'absent' } : { outcome: 'available', pullRequest: available } };
+  };
+  const refresh = prEnrichment(h.bb, h.db), requestId = h.launch().request_id;
+  await refresh(requestId);
+  assert.equal(pulls, 1);
+  await refresh(requestId);
+  assert.equal(pulls, 1);
+  t.mock.timers.setTime(1004999);
+  await refresh(requestId);
+  assert.equal(pulls, 1);
+  t.mock.timers.setTime(1005000);
+  await refresh(requestId);
+  assert.equal(pulls, 2);
+
+  outcome = 'available';
+  t.mock.timers.setTime(1010000);
+  await refresh(requestId);
+  assert.equal(pulls, 3);
+  assert.equal(JSON.parse(h.launch().pr_json).number, 9);
+  t.mock.timers.setTime(1069999);
+  await refresh(requestId);
+  assert.equal(pulls, 3);
+  t.mock.timers.setTime(1070000);
+  await refresh(requestId);
+  assert.equal(pulls, 4);
+});
+
+test('a new work report resets pr_checked_at before the next enrichment', async t => {
+  const replies = {}, h = await workFixture(t, { rpcReplies: replies });
+  h.thread.environmentId = 'env';
+  replies['bb--github-pr-status/pullRequests'] = () => new Promise(() => {});
+  await h.report(done);
+  h.db.prepare('UPDATE assistant_work_launches SET pr_checked_at=123').run();
+  const second = await h.report({ ...done, summary: 'Новый итог' });
+  assert.equal(second.reportSeq, 2);
+  assert.equal(h.launch().pr_checked_at, null);
+});
+
 test('PR reads are single-flight, cached and nonfatal across invalid URL, absent, timeout and unavailable plugins', async t => {
   const replies = {}, h = await workFixture(t, { rpcReplies: replies });
   h.thread.environmentId = 'env';
