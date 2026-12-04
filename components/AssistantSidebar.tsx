@@ -89,7 +89,7 @@ function ResizeHandle({ asideId, disabled, width, setWidth }: {
   );
 }
 
-function ProfileRow({ profile, selected, status, badge, attention, inboxSelected, now, size, onOpen, onEdit, onInbox }: {
+function ProfileRow({ profile, selected, status, badge, attention, inboxSelected, now, size, onOpen, onOpenPath, onEdit, onInbox }: {
   profile: AssistantProfile;
   selected: boolean;
   status: ReturnType<typeof profileStatus>;
@@ -99,6 +99,7 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
   now: number;
   size: number;
   onOpen(): void;
+  onOpenPath(path: string): void;
   onEdit(): void;
   onInbox(): void;
 }) {
@@ -130,6 +131,16 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
           </span>
         </span>
       </button>
+      {attention && (attention.suggestedMemory > 0 || attention.routineSeeds > 0) && <span className="assistants-row-indicators">
+        {attention.suggestedMemory > 0 && <button type="button" className="assistants-neutral-chip"
+          title={t('memorySuggestionsCount', { count: attention.suggestedMemory })}
+          aria-label={t('memorySuggestionsCount', { count: attention.suggestedMemory })}
+          onClick={() => onOpenPath(profile.id + '/memory')}>{attention.suggestedMemory}</button>}
+        {attention.routineSeeds > 0 && <button type="button" className="assistants-neutral-chip"
+          title={t('routineSeedsCount', { count: attention.routineSeeds })}
+          aria-label={t('routineSeedsCount', { count: attention.routineSeeds })}
+          onClick={() => onOpenPath(profile.id + '/routines')}>{attention.routineSeeds}</button>}
+      </span>}
       {attention && (attention.open > 0 || attention.urgent > 0) && <button type="button" className="assistants-row-count"
         aria-label={inboxLabel} aria-current={inboxSelected ? 'page' : undefined} data-assistants-tip={inboxLabel}
         data-assistants-focus={'inbox:' + profile.id} data-urgent={!!attention?.urgent} onClick={onInbox}>
@@ -144,7 +155,7 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
 }
 
 export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading, selected, archiveOpen, onArchiveToggle, notice, badges, statusOf, now, onOpen, onEdit, onNew, onRetry,
-  loading, empty, error, fetching, inbox, attention, attentionStale, onToday, inboxSelected, assistantInboxId, onInbox }: {
+  loading, empty, error, fetching, inbox, attention, attentionStale, onToday, inboxSelected, assistantInboxId, onInbox, onOpenPath }: {
   groups: ReturnType<typeof groupProfiles>;
   mobile: boolean;
   autoScope?: string;
@@ -171,6 +182,7 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
   inboxSelected: boolean;
   assistantInboxId?: string;
   onInbox(id?: string): void;
+  onOpenPath(id: string, section: 'memory' | 'routines'): void;
 }) {
   const { locale, t } = useLocale();
   const id = useId();
@@ -262,7 +274,7 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
                   <ProfileRow key={profile.id} profile={profile} selected={profile.id === selectedId}
                     status={statusOf(profile)} badge={badges.get(profile.id)} now={now} size={collapsed ? 34 : 28}
                     attention={profile.archived ? undefined : attention?.byAssistant[profile.id]} inboxSelected={assistantInboxId === profile.id}
-                    onInbox={() => onInbox(profile.id)}
+                    onInbox={() => onInbox(profile.id)} onOpenPath={path => onOpenPath(profile.id, path.endsWith('/memory') ? 'memory' : 'routines')}
                     onOpen={() => onOpen(profile.id)} onEdit={() => onEdit(profile.id)} />
                 ))}
               </div>

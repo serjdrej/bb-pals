@@ -1499,3 +1499,17 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
   .today-person { align-items: start; gap: 4px; }
   .today-person .today-avatar > * { max-width: 26px; max-height: 26px; }
 }
+
+.assistants-neutral-chip, .today-neutral-chip {
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 999px;
+  color: var(--muted-foreground, currentColor);
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  text-decoration: none;
+}
+.assistants-row-indicators {
+  display: inline-flex;
+  gap: 3px;
+}

@@ -31,3 +31,5 @@ Open **Pals** to land on **Today**, a calm operational overview with two instant
 - GitHub watchers and PR actions use the `gh` CLI.
 - Bilingual English and Russian UI. Choose `Auto | EN | RU` in Settings. Auto uses Russian for Russian locales and defaults to English for other locales.
 - Source and changelog: [GitHub](https://github.com/serjdrej/bb-pals).
+
+Pals 0.9 adds full CLI lifecycle management, five-type GitHub watcher v2 targets, and neutral indicators for pending routine seeds and memory suggestions.

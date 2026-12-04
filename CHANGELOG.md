@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0]
+
+- Added Watcher v2 targets for tags, repository pull requests, and branch commits, including precise partial GraphQL error reporting and stale snapshot pruning.
+- Expanded `bb pals` with profile update/archive/session, memory list/set/remove, routine show/runs/run/enable/disable/retry/sync-model/delete, inbox list/show/resolve, and v2 watcher target flags.
+- Upgraded the routine editor with all five GitHub watcher target types and clearer watcher-versus-ritual copy.
+- Added neutral pending memory-suggestion and routine-seed indicators across Studio, Pulse, and the sidebar.
+
 All notable changes to Pals are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 

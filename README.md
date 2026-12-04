@@ -66,3 +66,8 @@ Before upgrading, make a consistent copy of the plugin database using the [SQLit
 ## License and release history
 
 [MIT](LICENSE) · [Changelog](CHANGELOG.md)
+
+
+## Pals 0.9 CLI and watcher v2
+
+`bb pals` now manages the full Pal lifecycle: `update`, `archive`, `unarchive`, `session --clear`, `memory list|set|remove`, routine inspection/control commands, and `inbox list|show|resolve`. Watchers can track releases, tags, individual PRs, all repository PRs, and branch commits with `--releases`, `--tags`, `--prs`, `--repo-prs`, and `--branches`. The CLI never raises autonomy above L1 and never edits `allowedTellThreads`.

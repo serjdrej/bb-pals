@@ -267,3 +267,25 @@ test('bb pals help exposes the full command tree and keeps the existing watcher 
   for (const command of ['list', 'show', 'create', 'start', 'routine', 'memory', 'watch run', 'watch-ingest'])
     assert.ok(help.includes(command), command);
 });
+
+test('bb pals v2 manages memory, watcher v2 targets, routines and inbox surface', async t => {
+  const h = fixture(t, { rpcReplies: automationReplies() });
+  let out = parse(await h.runCli(['memory', 'set', assistantId, '--key', 'note', '--title', 'Note', '--body', 'Body', '--json'], {}));
+  assert.equal(out.key, 'note');
+  out = parse(await h.runCli(['memory', 'list', assistantId, '--json'], {}));
+  assert.equal(out.blocks.length, 1);
+  assert.equal(out.blocks[0].includedInContext, true);
+  assert.equal(typeof out.usedPromptChars, 'number');
+  assert.equal(typeof out.omittedActiveCount, 'number');
+  out = parse(await h.runCli(['routine', 'add-watcher', assistantId, '--name', 'Watch', '--tags', 'o/r', '--repo-prs', 'o/r', '--branches', 'o/r@main', '--json'], {}));
+  assert.equal(out.kind, 'watcher');
+  assert.equal(out.spec.watchConfig.version, 2);
+  assert.deepEqual(out.spec.watchConfig.tags, ['o/r']);
+  assert.deepEqual(out.spec.watchConfig.repoPulls, ['o/r']);
+  assert.deepEqual(out.spec.watchConfig.branches, [{ repo: 'o/r', branch: 'main' }]);
+  const routine = parse(await h.runCli(['routine', 'show', assistantId, out.routineId ?? out.id, '--json'], {}));
+  assert.equal(routine.kind, 'watcher');
+  assert.ok(Array.isArray(parse(await h.runCli(['inbox', 'list', assistantId, '--json'], {})).items));
+  const removed = parse(await h.runCli(['memory', 'remove', assistantId, 'note', '--json'], {}));
+  assert.equal(removed.deleted, true);
+});

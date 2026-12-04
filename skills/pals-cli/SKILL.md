@@ -60,6 +60,50 @@ Use this skill when the user asks to create a new assistant or bot (especially a
      --content "Escalate only stable releases and PRs with failing checks." --pinned --json
    ```
 
+
+## Full management surface
+
+Profile lifecycle:
+
+```sh
+bb pals update <palId> [--name <name>] [--instructions <text> | --instructions-file <path>]   [--project <id>] [--host <id>] [--provider <id> --model <name> --reasoning <level>] [--json]
+bb pals archive <palId> [--json]
+bb pals unarchive <palId> [--json]
+bb pals session <palId> [--clear] [--json]
+```
+
+Memory:
+
+```sh
+bb pals memory list <palId> [--json]
+bb pals memory set <palId> --key <key> --title <title>   (--body <text> | --body-file <path>) [--active | --inactive] [--pinned | --unpinned] [--json]
+bb pals memory remove <palId> <keyOrBlockId> [--json]
+```
+
+Routines:
+
+```sh
+bb pals routine add-watcher <palId> --name <name>   [--releases owner/repo] [--tags owner/repo] [--prs owner/repo#123]   [--repo-prs owner/repo] [--branches owner/repo@branch]   [--schedule "*/30 * * * *"] [--timezone UTC] [--disabled] [--json]
+bb pals routine show <palId> <routineId> [--json]
+bb pals routine runs <palId> <routineId> [--limit 20] [--json]
+bb pals routine run <palId> <routineId> [--json]
+bb pals routine enable <palId> <routineId> [--json]
+bb pals routine disable <palId> <routineId> [--json]
+bb pals routine retry <palId> <routineId> [--json]
+bb pals routine sync-model <palId> <routineId> [--json]
+bb pals routine delete <palId> <routineId> [--json]
+```
+
+`--repo-prs`, `--tags`, or `--branches` creates watcher config version 2. Using only `--releases` and `--prs` keeps backward-compatible version 1. A watcher is a deterministic zero-LLM GitHub script; a ritual is a scheduled LLM turn in the Pal root chat.
+
+Inbox:
+
+```sh
+bb pals inbox list [<palId>] [--status open|snoozed|resolved]   [--kind event|launch_proposal|work_result] [--limit 30] [--json]
+bb pals inbox show <itemId> [--json]
+bb pals inbox resolve <itemId> [--json]
+```
+
 ## Explicit Autonomy Escalation Notice
 
 Pals created through `bb pals` always start at safe autonomy level **L1 (Propose only)**. The CLI intentionally cannot raise autonomy to **L2** or **L3**.

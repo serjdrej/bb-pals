@@ -66,6 +66,12 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
         className="today-inbox-count" data-urgent={att.urgent > 0} aria-label={inboxLabel} title={inboxLabel}>
         <PanelIcon name="inbox" size={13} />{att.open > 99 ? '99+' : att.open}
       </PanelLink>}
+      {att && att.suggestedMemory > 0 && <PanelLink subPath={p.id + '/memory'} onNavigate={() => onOpen(p.id + '/memory')}
+        className="today-neutral-chip" title={t('memorySuggestionsCount', { count: att.suggestedMemory })}>
+        {t('memorySuggestionsCount', { count: att.suggestedMemory })}</PanelLink>}
+      {att && att.routineSeeds > 0 && <PanelLink subPath={p.id + '/routines'} onNavigate={() => onOpen(p.id + '/routines')}
+        className="today-neutral-chip" title={t('routineSeedsCount', { count: att.routineSeeds })}>
+        {t('routineSeedsCount', { count: att.routineSeeds })}</PanelLink>}
       {link(p.id + '/routines', t('palRoutineLink', { name: p.name }), 'reset')}
       {link(p.id + '/edit', t('palSettingsLink', { name: p.name }), 'gear')}</span>;
   }

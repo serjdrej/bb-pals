@@ -97,6 +97,7 @@ function RoutineFields({ routine, projects, disabled, onChange }: {
   const { t } = useLocale();
   const trigger = routine.trigger;
   return <div className="assistants-blueprint-fields">
+    <p className="assistants-hint">{t('watcherVsRitualHint')}</p>
     <div className="assistants-columns">
       <label className="assistants-field">{t('routineKind')}
         <select className="assistants-control" value={routine.kind} onChange={event => {

@@ -297,3 +297,15 @@ test('watchConfig v2 branch uniqueness is case-sensitive and target count includ
   assert.equal(watchTargetCount({ version: 2, releases: [repo], tags: [repo], branches: [{ repo, branch: 'main' }],
     pulls: [{ repo, number: 7 }], repoPulls: [repo] }), 5);
 });
+
+test('watcher v2 recovers exact pull targets from gh partial errors written to stdout', async () => {
+  const config = { version: 2, releases: [repo], tags: [], branches: [], pulls: [{ repo, number: 7 }], repoPulls: [] };
+  const partial = { errors: [{ message: 'not found', path: ['repository', 'pull0'] }],
+    data: { repository: { latestRelease: { tagName: 'v1', url: `https://github.com/${repo}/releases/tag/v1` }, pull0: null } } };
+  const failure = Object.assign(new Error('gh exited'), { stdout: JSON.stringify(partial) });
+  await assert.rejects(collectV2(config, async () => { throw failure; }), error => {
+    assert.equal(error.code, 'GITHUB');
+    assert.equal(error.target, `${repo}#7`);
+    return true;
+  });
+});

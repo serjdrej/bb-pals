@@ -478,7 +478,7 @@ test('SOP CAS and exact serialized UTF-16 memory budget in configure and editor'
   assert.equal(overflow.omittedActiveCount, 1);
   assert.deepEqual(overflow.includedIds, exact.includedIds);
   assert.equal(configure(), instructions);
-  assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments, [['memory', assistantId]]);
+  assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments, [['memory', assistantId, 'attention']]);
 });
 
 test('manual unsnooze and reopen clear deadlines and preserve the work link on snoozed events', async t => {

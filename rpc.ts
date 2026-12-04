@@ -665,6 +665,7 @@ export const routineView = z.strictObject({
 export type RoutineView = z.infer<typeof routineView>;
 const attentionCounts = z.strictObject({
   ...counts, unreadRoots: revision, pendingRoots: revision, pendingApprovals: revision, tripped: revision, total: revision,
+  suggestedMemory: revision, routineSeeds: revision,
   tone: z.enum(['neutral', 'warning', 'critical']),
 });
 export type AttentionCounts = z.infer<typeof attentionCounts>;

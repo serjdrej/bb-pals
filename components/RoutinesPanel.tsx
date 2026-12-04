@@ -191,6 +191,7 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
       </label>}
       {kind === 'watcher' && <div className="assistants-watch-section">
         <h4>{t('githubTargets')}</h4>
+        <p className="assistants-hint">{t('watcherVsRitualHint')}</p>
         <WatchTargetEditor ref={targetEditor} config={config} disabled={action.busy} onChange={setConfig} />
       </div>}
     </fieldset>
@@ -474,6 +475,7 @@ export function RoutinesPanel({ profile, onOpenRoot, onBadgeChange }: {
   const error = list.data?.ok === false ? rpcMessage(list.data) : list.error ? t('routinesLoadFailed') : '';
   return <div className="assistants-main-scroll">
     <div className="assistants-watch assistants-routines">
+      <p className="assistants-hint">{t('watcherVsRitualHint')}</p>
       {!profile.archived && <div className="assistants-actions">
         <button type="button" className="assistants-button assistants-primary" disabled={!!form} onClick={() => setForm('create')}>{t('newRoutine')}</button>
         <button type="button" className="assistants-button" disabled={!profile.threadId || !!form || !routines}

@@ -91,7 +91,7 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
         return { assistantId, blockId: block.id, alreadyAccepted: false };
       });
       const { assistantId, ...result } = accepted;
-      invalidate(['memory', assistantId, 'work:' + itemId]);
+      invalidate(['memory', assistantId, 'work:' + itemId, 'attention']);
       return result;
     },
     context(id: string, locale?: Locale) {
@@ -133,11 +133,13 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
       return { block: decode(byId.get(assistantId, id)), changed: true, stateUsedChars };
     },
     suggest(assistantId: string, note: { key: string; title: string; body: string }) {
-      return put({ assistantId, ...note, pinned: false, active: false }, 'assistant');
+      const result = put({ assistantId, ...note, pinned: false, active: false }, 'assistant');
+      if (result.changed) invalidate(['memory', assistantId, 'attention']);
+      return result;
     },
     put(input: RpcInput<'memoryPut'>) {
       const { block, changed } = transaction(() => put(input, 'user'));
-      if (changed) invalidate(['memory', input.assistantId]);
+      if (changed) invalidate(['memory', input.assistantId, 'attention']);
       return block;
     },
     remove({ assistantId, blockId, expectedRevision }: RpcInput<'memoryDelete'>) {
@@ -146,7 +148,7 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
         if (block.revision !== expectedRevision) throw new WatchFault('CONFLICT');
         db.prepare('DELETE FROM assistant_memory_blocks WHERE id=?').run(blockId);
       });
-      invalidate(['memory', assistantId]);
+      invalidate(['memory', assistantId, 'attention']);
       return { deleted: true as const };
     },
     saveSop({ assistantId, expectedRevision, text }: RpcInput<'sopSave'>) {

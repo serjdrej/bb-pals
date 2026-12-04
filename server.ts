@@ -694,7 +694,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   }, getLocale);
 
   registerPalsCli(bb, {
-    service, routines, memory, models, transaction,
+    service, routines, memory, inbox, sessions, models, transaction,
     readProfile: id => readProfile.get(id) as PalsCliProfile | undefined,
     readProfiles: () => readProfiles.all() as PalsCliProfile[],
     routineCount: id => (db.prepare("SELECT count(*) AS count FROM assistant_routines WHERE assistant_id=? AND state NOT IN ('detached','deleted')")
@@ -702,6 +702,36 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     writeProfile,
     scan,
     startProfile,
+    setArchived: ({ id, expectedThreadId, archived, confirmCascade }) =>
+      mutate(id, async () => {
+        const thread = await requireThread(id);
+        if (thread.id !== expectedThreadId) throw new WatchFault('TARGET_CHANGED');
+        if (archived && thread.archivedAt === null) {
+          if (!confirmCascade)
+            throw new WatchFault('CONFLICT', 'Подтвердите архивацию с возможными зависимыми тредами.');
+          await cascade(thread.id);
+        }
+        const routineFailures = archived ? await routines.pauseForArchive(id) : [];
+        let affectedThreadIds: string[] = [];
+        if (archived !== (thread.archivedAt !== null)) {
+          const args = { threadId: thread.id };
+          if (archived) {
+            affectedThreadIds = (await bb.sdk.threads.archive(args)).archivedThreadIds;
+            for (const threadId of affectedThreadIds) trackMentionRoot(threadId, Date.now());
+          } else {
+            await bb.sdk.threads.unarchive(args);
+            trackMentionRoot(thread.id, null);
+            affectedThreadIds = [thread.id];
+          }
+          refresh();
+        }
+        const actual = await requireThread(id);
+        if (actual.id !== expectedThreadId) throw new WatchFault('TARGET_CHANGED');
+        const k = targetOf(profile(id));
+        if (k) adapter.invalidate(k.projectId);
+        return { id, archived: actual.archivedAt !== null, affectedThreadIds,
+          ...(routineFailures.length ? { routineFailures } : {}) };
+      }),
     ingestWatch: async signal => {
       const target = service.pilotTarget;
       if (!target) throw new WatchFault('UNSUPPORTED', 'Пилот bb Watch не настроен.');
@@ -726,7 +756,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       void push.evaluate(writes);
       return ack;
     },
-    invalidate,
+    invalidate: invalidateConfiguration,
     getLocale,
   });
 

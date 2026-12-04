@@ -1,16 +1,19 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { z } from 'zod';
 import { clippedExcerpt, failure, WatchFault } from './automations-adapter.ts';
 import type { StoredProfile, Transaction } from './assistant-storage.ts';
+import type { inboxService } from './inbox-service.ts';
 import type { memoryService } from './memory-service.ts';
 import { recommend, type modelAdvisor } from './model-advisor.ts';
 import type { routineService } from './routine-service.ts';
+import type { sessionFreshness } from './session-freshness.ts';
 import {
-  catalogId, catalogModelId, modelEffort, parseAllowedTellThreadsJson, preferences, profileId, routineId, routineSpec, watchConfig,
-  type AssistantPreferences, type MemoryBlock, type ModelCatalogEntry, type RoutineSpec,
-  type RoutineView, type WatchConfig,
+  catalogId, catalogModelId, maxStateMemoryChars, modelEffort, parseAllowedTellThreadsJson, preferences, profileId, routineId, routineSpec, watchConfig,
+  type AssistantPreferences, type MemoryBlock, type ModelCatalogEntry, type Result, type RoutineSpec,
+  type RoutineView, type RpcData, type RpcInput, type WatchConfig,
 } from './rpc.ts';
 import { serverTranslator } from './server-i18n.ts';
 import type { Locale } from './i18n.ts';
@@ -41,6 +44,8 @@ type Deps = {
   service: ReturnType<typeof watchService>;
   routines: ReturnType<typeof routineService>;
   memory: ReturnType<typeof memoryService>;
+  inbox: Pick<ReturnType<typeof inboxService>, 'list' | 'get' | 'setState'>;
+  sessions: Pick<ReturnType<typeof sessionFreshness>, 'status' | 'apply'>;
   models: ReturnType<typeof modelAdvisor>;
   transaction: Transaction;
   readProfile(id: string): PalsCliProfile | undefined;
@@ -50,6 +55,7 @@ type Deps = {
   scan(): Promise<ScanResult>;
   startProfile(id: string, request: NewThreadRequest): Promise<{ threadId: string }>;
   ingestWatch(signal?: AbortSignal): Promise<unknown>;
+  setArchived(input: RpcInput<'setArchived'>): Promise<Result<RpcData<'setArchived'>>>;
   invalidate(tags: string[]): void;
   getLocale(): Locale;
 };
@@ -137,15 +143,42 @@ function parsePullTargets(values: string[] | undefined, text: ReturnType<typeof 
   });
 }
 
-function parseWatchTargets(releases: string[] | undefined, pulls: string[] | undefined, text: ReturnType<typeof serverTranslator>): WatchConfig {
+function parseBranchTargets(values: string[] | undefined, text: ReturnType<typeof serverTranslator>) {
+  return (values ?? []).map(raw => {
+    const value = raw.trim();
+    const at = value.lastIndexOf('@');
+    const repo = at > 0 ? value.slice(0, at) : '';
+    const branch = at > 0 ? value.slice(at + 1) : '';
+    if (!repo || !branch) throw new WatchFault('INVALID_CONFIG', text('Некорректная цель ветки. Используйте owner/repo@branch.'));
+    return { repo, branch };
+  });
+}
+
+function parseWatchTargets(releases: string[] | undefined, pulls: string[] | undefined, text: ReturnType<typeof serverTranslator>,
+  v2: { tags?: string[]; repoPulls?: string[]; branches?: string[] } = {}): WatchConfig {
   const releaseTargets = (releases ?? []).map(value => value.trim());
-  const parsed = watchConfig.safeParse({
+  const hasV2 = !!(v2.tags?.length || v2.repoPulls?.length || v2.branches?.length);
+  const parsed = watchConfig.safeParse(hasV2 ? {
+    version: 2,
+    releases: releaseTargets,
+    pulls: parsePullTargets(pulls, text),
+    tags: (v2.tags ?? []).map(value => value.trim()),
+    repoPulls: (v2.repoPulls ?? []).map(value => value.trim()),
+    branches: parseBranchTargets(v2.branches, text),
+  } : {
     version: 1,
     releases: releaseTargets,
     pulls: parsePullTargets(pulls, text),
   });
   if (!parsed.success) throw new WatchFault('INVALID_CONFIG', text('Некорректный конфиг наблюдения.'));
   return parsed.data;
+}
+
+function readBody(textValue: string | undefined, file: string | undefined, message: string) {
+  if ((textValue === undefined) === (file === undefined)) throw new WatchFault('INVALID_CONFIG', message);
+  if (textValue !== undefined) return textValue;
+  try { return readFileSync(file!, 'utf8'); }
+  catch { throw new WatchFault('INVALID_CONFIG', message); }
 }
 
 async function sleep(ms: number, signal?: AbortSignal) {
@@ -340,7 +373,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
 
   async function routineSpecFor(assistant: string, options: Options & {
     name: string; schedule?: string; timezone?: string; disabled: boolean; prompt?: string;
-    releases?: string[]; prs?: string[];
+    releases?: string[]; prs?: string[]; tags?: string[]; repoPrs?: string[]; branches?: string[];
   }, kind: RoutineSpec['kind']) {
     palId(assistant);
     const row = deps.readProfile(assistant);
@@ -357,9 +390,57 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
       enabled: !options.disabled,
     };
     const value = kind === 'watcher'
-      ? { ...base, kind, watchConfig: parseWatchTargets(options.releases, options.prs, text) }
+      ? { ...base, kind, watchConfig: parseWatchTargets(options.releases, options.prs, text,
+        { tags: options.tags, repoPulls: options.repoPrs, branches: options.branches }) }
       : { ...base, kind, prompt: options.prompt };
     return parseSchema(routineSpec, value, text('Некорректные параметры рутины.'));
+  }
+
+  function existingProfile(id: string) {
+    palId(id);
+    const row = deps.readProfile(id);
+    if (!row) throw new WatchFault('NOT_FOUND');
+    return row;
+  }
+
+  function compactMemoryList(id: string) {
+    const view = deps.memory.list({ assistantId: id });
+    const included = new Set(view.includedIds);
+    const stateBlocks = view.blocks.filter(block => block.source === 'assistant_state');
+    return {
+      blocks: view.blocks.map(block => ({ ...compactMemory(block), includedInContext: included.has(block.id) })),
+      usedPromptChars: view.usedPromptChars,
+      budgetChars: 3000,
+      omittedActiveCount: view.omittedActiveCount,
+      stateUsedChars: stateBlocks.reduce((total, block) => total + block.body.length, 0),
+      stateBudgetChars: maxStateMemoryChars,
+    };
+  }
+
+  async function routineView(assistantId: string, id: string) {
+    const key = routineKey(assistantId, id);
+    return deps.routines.get(key);
+  }
+
+  function routineCas(view: RoutineView) {
+    return { assistantId: view.assistantId, routineId: view.routineId, expectedRevision: view.revision, requestId: randomUUID() };
+  }
+
+  async function archiveCommand(id: string, archived: boolean, json: boolean) {
+    const row = existingProfile(id);
+    const { threads } = await deps.scan();
+    const thread = threads.get(row.id);
+    if (!thread || thread.id !== row.root_thread_id) throw new WatchFault('NO_THREAD');
+    const result = await deps.setArchived({ id: row.id, expectedThreadId: thread.id, archived, confirmCascade: true });
+    if (!result.ok) throw new WatchFault(result.code, result.message, result.currentRevision);
+    const value = result.data;
+    return output(value, json, `${value.id}	${value.archived ? 'archived' : 'active'}
+`);
+  }
+
+  async function updateEnabled(assistantId: string, id: string, enabled: boolean) {
+    const view = await routineView(assistantId, id);
+    return deps.routines.setEnabled({ ...routineCas(view), enabled });
   }
 
   async function showPal(id: string) {
@@ -510,6 +591,87 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           });
         },
       }),
+      'update': cliCommand({
+        summary: text('Обновить профиль помощника.'),
+        positionals: [{ name: 'palId', required: true, description: text('ID помощника.') }],
+        options: {
+          name: { type: 'string', description: 'Имя помощника.' },
+          instructions: { type: 'string', description: 'Инструкции (SOP) помощника.', stdin: true },
+          'instructions-file': { type: 'string', description: 'Путь к файлу с инструкциями (SOP).' },
+          ...placementOptions,
+          ...modelOptions,
+          json: jsonOption,
+        },
+        constraints: [{ kind: 'at-most-one', options: ['instructions', 'instructions-file'] }],
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const row = existingProfile(positionals.palId);
+            const hasInstructions = options.instructions !== undefined || options['instructions-file'] !== undefined;
+            const modelParts = [options.provider, options.model, options.reasoning].filter(value => value !== undefined).length;
+            if (!options.name && !hasInstructions && !options.project && !options.host && !modelParts)
+              throw new WatchFault('INVALID_CONFIG', text('Укажите хотя бы одно изменение профиля.'));
+            if (modelParts > 0 && modelParts < 3)
+              throw new WatchFault('INVALID_CONFIG', text('Укажите --provider, --model и --reasoning вместе.'));
+            const previousPrefs = preferencesOf(row);
+            const instructions = hasInstructions
+              ? readBody(options.instructions, options['instructions-file'], text('Некорректные параметры помощника.')).trim()
+              : row.instructions;
+            const name = (options.name ?? row.name).trim();
+            if (!name || name.length > 80 || instructions.length > 3500)
+              throw new WatchFault('INVALID_CONFIG', text('Некорректные параметры помощника.'));
+            const selected = parseSchema(preferences, {
+              projectId: options.project ?? previousPrefs.projectId,
+              hostId: options.host ?? previousPrefs.hostId,
+              model: modelParts === 3
+                ? { providerId: options.provider!, model: options.model!, reasoningLevel: options.reasoning! }
+                : previousPrefs.model,
+            }, text('Некорректные параметры помощника.'));
+            deps.transaction(() => deps.writeProfile(row.id, name, instructions, selected, row.avatar_json));
+            deps.invalidate(['assistants', 'memory', row.id]);
+            const value = await showPal(row.id);
+            return output(value, options.json, `${text('Профиль обновлён: {id}', { id: row.id })}
+`);
+          });
+        },
+      }),
+      'archive': cliCommand({
+        summary: text('Архивировать помощника и приостановить его рутины.'),
+        positionals: [{ name: 'palId', required: true, description: text('ID помощника.') }],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => archiveCommand(positionals.palId, true, options.json));
+        },
+      }),
+      'unarchive': cliCommand({
+        summary: text('Восстановить помощника из архива.'),
+        positionals: [{ name: 'palId', required: true, description: text('ID помощника.') }],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => archiveCommand(positionals.palId, false, options.json));
+        },
+      }),
+      'session': cliCommand({
+        summary: text('Показать или сбросить свежесть корневой сессии.'),
+        positionals: [{ name: 'palId', required: true, description: text('ID помощника.') }],
+        options: {
+          clear: { type: 'boolean', description: 'Сбросить контекст корневого чата.' },
+          json: jsonOption,
+        },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const row = existingProfile(positionals.palId);
+            const status = await deps.sessions.status({ assistantId: row.id });
+            if (!options.clear)
+              return output(status, options.json, `${row.id}	${status.status}	omittedActiveCount: ${status.omittedActiveCount}
+`);
+            const applied = await deps.sessions.apply({ assistantId: row.id, expectedDigest: status.desiredDigest,
+              mode: 'clear', confirm: true, requestId: randomUUID() });
+            const value = { ...applied, session: await deps.sessions.status({ assistantId: row.id }) };
+            return output(value, options.json, `${row.id}	${applied.status}	${applied.mode}
+`);
+          });
+        },
+      }),
       'routine list': cliCommand({
         summary: text('Показать рутины помощника.'),
         positionals: [{ name: 'palId', required: true, description: text('ID помощника.') }],
@@ -531,13 +693,16 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           name: { type: 'string', required: true, description: 'Имя рутины.' },
           releases: { type: 'string', repeatable: true, split: ',', description: 'Репозитории owner/repo через запятую.' },
           prs: { type: 'string', repeatable: true, split: ',', description: 'PR owner/repo#number через запятую.' },
+          'repo-prs': { type: 'string', repeatable: true, split: ',', description: 'Репозитории owner/repo для всех PR через запятую.' },
+          branches: { type: 'string', repeatable: true, split: ',', description: 'Ветки owner/repo@branch через запятую.' },
+          tags: { type: 'string', repeatable: true, split: ',', description: 'Репозитории owner/repo для тегов через запятую.' },
           schedule: { type: 'string', description: 'Пятиполевое cron-расписание.' },
           timezone: { type: 'string', description: 'Часовой пояс IANA.' },
           ...routinePlacementOptions,
         },
         async run({ positionals, options }) {
           return guard(async () => {
-            const spec = await routineSpecFor(positionals.palId, options, 'watcher');
+            const spec = await routineSpecFor(positionals.palId, { ...options, repoPrs: options['repo-prs'] }, 'watcher');
             return createRoutine(positionals.palId, spec, options.json);
           });
         },
@@ -556,6 +721,137 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           return guard(async () => {
             const spec = await routineSpecFor(positionals.palId, options, 'ritual');
             return createRoutine(positionals.palId, spec, options.json);
+          });
+        },
+      }),
+      'routine show': cliCommand({
+        summary: text('Показать полную карточку рутины.'),
+        positionals: [
+          { name: 'palId', required: true, description: text('ID помощника.') },
+          { name: 'routineId', required: true, description: text('ID рутины.') },
+        ],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const view = await routineView(positionals.palId, positionals.routineId);
+            return output(view, options.json, `${view.routineId}	${view.kind}	${view.state}	${view.spec?.name ?? view.automation?.name ?? ''}
+`);
+          });
+        },
+      }),
+      'routine runs': cliCommand({
+        summary: text('Показать последние запуски рутины.'),
+        positionals: [
+          { name: 'palId', required: true, description: text('ID помощника.') },
+          { name: 'routineId', required: true, description: text('ID рутины.') },
+        ],
+        options: {
+          limit: { type: 'integer', min: 1, max: 50, description: 'Максимальное число запусков.' },
+          json: jsonOption,
+        },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const key = routineKey(positionals.palId, positionals.routineId);
+            const limit = options.limit ?? 20;
+            if (limit < 1 || limit > 50) throw new WatchFault('INVALID_CONFIG', text('Некорректный лимит.'));
+            const page = await deps.routines.history({ ...key, cursor: undefined });
+            const value = { ...page, runs: page.runs.slice(0, limit) };
+            const human = value.runs.map(run => `${run.id}	${run.status}	${run.outcome}	${run.summary ?? ''}`).join('\n') + (value.runs.length ? '\n' : '');
+            return output(value, options.json, human);
+          });
+        },
+      }),
+      'routine run': cliCommand({
+        summary: text('Запустить рутину немедленно.'),
+        positionals: [
+          { name: 'palId', required: true, description: text('ID помощника.') },
+          { name: 'routineId', required: true, description: text('ID рутины.') },
+        ],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const view = await routineView(positionals.palId, positionals.routineId);
+            const value = await deps.routines.runNow(routineCas(view));
+            return output(value, options.json, `${value.run.id}	${value.run.status}	${value.run.outcome}
+`);
+          });
+        },
+      }),
+      'routine enable': cliCommand({
+        summary: text('Включить рутину.'),
+        positionals: [
+          { name: 'palId', required: true, description: text('ID помощника.') },
+          { name: 'routineId', required: true, description: text('ID рутины.') },
+        ],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const view = await updateEnabled(positionals.palId, positionals.routineId, true);
+            return output(view, options.json, `${view.routineId}	enabled
+`);
+          });
+        },
+      }),
+      'routine disable': cliCommand({
+        summary: text('Выключить рутину.'),
+        positionals: [
+          { name: 'palId', required: true, description: text('ID помощника.') },
+          { name: 'routineId', required: true, description: text('ID рутины.') },
+        ],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const view = await updateEnabled(positionals.palId, positionals.routineId, false);
+            return output(view, options.json, `${view.routineId}	disabled
+`);
+          });
+        },
+      }),
+      'routine retry': cliCommand({
+        summary: text('Повторить незавершённую операцию рутины.'),
+        positionals: [
+          { name: 'palId', required: true, description: text('ID помощника.') },
+          { name: 'routineId', required: true, description: text('ID рутины.') },
+        ],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const key = routineKey(positionals.palId, positionals.routineId);
+            const view = await deps.routines.retry({ ...key, requestId: randomUUID() });
+            return output(view, options.json, `${view.routineId}	${view.state}
+`);
+          });
+        },
+      }),
+      'routine sync-model': cliCommand({
+        summary: text('Синхронизировать модель ритуала с корневым чатом.'),
+        positionals: [
+          { name: 'palId', required: true, description: text('ID помощника.') },
+          { name: 'routineId', required: true, description: text('ID рутины.') },
+        ],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const current = await routineView(positionals.palId, positionals.routineId);
+            const view = await deps.routines.syncExecution(routineCas(current));
+            return output(view, options.json, `${view.routineId}	${view.state}
+`);
+          });
+        },
+      }),
+      'routine delete': cliCommand({
+        summary: text('Удалить рутину.'),
+        positionals: [
+          { name: 'palId', required: true, description: text('ID помощника.') },
+          { name: 'routineId', required: true, description: text('ID рутины.') },
+        ],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const current = await routineView(positionals.palId, positionals.routineId);
+            const view = await deps.routines.delete({ ...routineCas(current), confirm: true });
+            return output(view, options.json, `${view.routineId}	${view.state}
+`);
           });
         },
       }),
@@ -582,6 +878,74 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           });
         },
       }),
+      'memory list': cliCommand({
+        summary: text('Показать блоки памяти помощника.'),
+        positionals: [{ name: 'palId', required: true, description: text('ID помощника.') }],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const row = existingProfile(positionals.palId);
+            const value = compactMemoryList(row.id);
+            const human = value.blocks.map(block => `${block.id}\t${block.key}\t${block.active ? 'active' : 'inactive'}\t${block.pinned ? 'pinned' : 'unpinned'}\t${block.title}`).join('\n')
+              + (value.blocks.length ? '\n' : '') + `usedPromptChars: ${value.usedPromptChars}/${value.budgetChars}\nomittedActiveCount: ${value.omittedActiveCount}\n`;
+            return output(value, options.json, human);
+          });
+        },
+      }),
+      'memory set': cliCommand({
+        summary: text('Идемпотентно создать или обновить блок памяти по ключу.'),
+        positionals: [{ name: 'palId', required: true, description: text('ID помощника.') }],
+        options: {
+          key: { type: 'string', required: true, description: 'Ключ блока памяти.' },
+          title: { type: 'string', required: true, description: 'Заголовок блока памяти.' },
+          body: { type: 'string', description: 'Текст блока памяти.', stdin: true },
+          'body-file': { type: 'string', description: 'Путь к файлу с текстом блока памяти.' },
+          active: { type: 'boolean', description: 'Сделать блок активным.' },
+          inactive: { type: 'boolean', description: 'Сделать блок неактивным.' },
+          pinned: { type: 'boolean', description: 'Закрепить блок памяти.' },
+          unpinned: { type: 'boolean', description: 'Открепить блок памяти.' },
+          json: jsonOption,
+        },
+        constraints: [
+          { kind: 'exactly-one', options: ['body', 'body-file'] },
+          { kind: 'at-most-one', options: ['active', 'inactive'] },
+          { kind: 'at-most-one', options: ['pinned', 'unpinned'] },
+        ],
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const row = existingProfile(positionals.palId);
+            const body = readBody(options.body, options['body-file'], text('Некорректные параметры памяти.'));
+            const input = parseSchema(memoryInput, { key: options.key, title: options.title, body }, text('Некорректные параметры памяти.'));
+            const existing = deps.memory.list({ assistantId: row.id }).blocks.find(block => block.key === input.key);
+            if (existing?.source === 'assistant_state') throw new WatchFault('CONFLICT', text('Ключ занят служебным состоянием помощника.'));
+            const active = options.inactive ? false : options.active ? true : existing?.active ?? true;
+            const pinned = options.unpinned ? false : options.pinned ? true : existing?.pinned ?? false;
+            const block = deps.memory.put(existing
+              ? { assistantId: row.id, ...input, active, pinned, blockId: existing.id, expectedRevision: existing.revision }
+              : { assistantId: row.id, ...input, active, pinned });
+            const value = compactMemory(block);
+            return output(value, options.json, `${block.id}\t${block.key}\t${block.title}\n`);
+          });
+        },
+      }),
+      'memory remove': cliCommand({
+        summary: text('Удалить блок памяти по ID или ключу.'),
+        positionals: [
+          { name: 'palId', required: true, description: text('ID помощника.') },
+          { name: 'keyOrBlockId', required: true, description: text('ID или ключ блока памяти.') },
+        ],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const row = existingProfile(positionals.palId);
+            const blocks = deps.memory.list({ assistantId: row.id }).blocks;
+            const block = blocks.find((item: any) => item.id === positionals.keyOrBlockId) ?? blocks.find((item: any) => item.key === positionals.keyOrBlockId);
+            if (!block) throw new WatchFault('NOT_FOUND');
+            const value = deps.memory.remove({ assistantId: row.id, blockId: block.id, expectedRevision: block.revision });
+            return output(value, options.json, `${text('Блок памяти удалён: {key}', { key: block.key })}\n`);
+          });
+        },
+      }),
       'memory add': cliCommand({
         summary: text('Добавить активный блок памяти помощника.'),
         positionals: [{ name: 'palId', required: true, description: text('ID помощника.') }],
@@ -600,6 +964,50 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
             const block = deps.memory.put({ assistantId: positionals.palId, ...input, active: true, pinned: options.pinned });
             const value = compactMemory(block);
             return output(value, options.json, `${block.id}\t${block.key}\t${block.title}\n`);
+          });
+        },
+      }),
+      'inbox list': cliCommand({
+        summary: text('Показать входящие карточки.'),
+        positionals: [{ name: 'palId', required: false, description: text('ID помощника.') }],
+        options: {
+          status: { type: 'enum', values: ['open', 'snoozed', 'resolved'], description: 'Статус карточек.' },
+          kind: { type: 'enum', values: ['event', 'launch_proposal', 'work_result'], description: 'Тип карточек.' },
+          limit: { type: 'integer', min: 1, max: 100, description: 'Максимальное число карточек.' },
+          json: jsonOption,
+        },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            if (positionals.palId) existingProfile(positionals.palId);
+            const limit = options.limit ?? 30;
+            const page = deps.inbox.list({ assistantId: positionals.palId, status: options.status ?? 'open', limit });
+            const items = page.items.filter((item: any) => !options.kind || item.kind === options.kind).slice(0, limit);
+            const value = { ...page, items };
+            const human = items.map((item: any) => `${item.id}\t${item.assistantId}\t${item.kind}\t${item.status}\t${item.title}`).join('\n') + (items.length ? '\n' : '');
+            return output(value, options.json, human);
+          });
+        },
+      }),
+      'inbox show': cliCommand({
+        summary: text('Показать входящую карточку.'),
+        positionals: [{ name: 'itemId', required: true, description: text('ID карточки.') }],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const item = deps.inbox.get({ itemId: positionals.itemId });
+            return output(item, options.json, `${item.id}\t${item.kind}\t${item.status}\t${item.title}\n`);
+          });
+        },
+      }),
+      'inbox resolve': cliCommand({
+        summary: text('Закрыть входящую карточку.'),
+        positionals: [{ name: 'itemId', required: true, description: text('ID карточки.') }],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const current = deps.inbox.get({ itemId: positionals.itemId });
+            const item = deps.inbox.setState({ itemId: current.id, expectedRevision: current.revision, action: 'resolve' });
+            return output(item, options.json, `${item.id}\tresolved\n`);
           });
         },
       }),

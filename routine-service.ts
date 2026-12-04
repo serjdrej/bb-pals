@@ -968,7 +968,10 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const consumeSeed = () => {
       const removed = db.prepare('DELETE FROM assistant_routine_seeds WHERE assistant_id=? AND id=? AND revision=?')
         .run(assistantId, seedId, input.expectedRevision);
-      if (removed.changes > 0) notify(assistantId);
+      if (removed.changes > 0) {
+        notify(assistantId);
+        invalidate(['attention']);
+      }
     };
     if (repeated) {
       const op = operation(requestId);
@@ -1007,6 +1010,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         removeSeed(assistantId, seedId);
       });
       notify(input.assistantId);
+      invalidate(['attention']);
       return { deleted: true as const };
     },
     activateSeed,

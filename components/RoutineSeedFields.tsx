@@ -16,6 +16,7 @@ export function RoutineSeedFields({ seed, disabled, onChange }: {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const emptyTargets: WatchConfig = { version: 1, releases: [], pulls: [] };
   return <>
+    <p className="assistants-hint">{t('watcherVsRitualHint')}</p>
     <label className="assistants-field">{t('seedName')}
       <input className="assistants-control" value={seed.name} required maxLength={200}
         onChange={event => onChange({ ...seed, name: event.target.value })} />

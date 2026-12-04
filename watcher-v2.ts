@@ -220,6 +220,16 @@ export async function collectV2(config: WatchConfigV2, runGh: (args: string[]) =
         payload = JSON.parse(await runGh(v2GraphqlArgs(group)));
       } catch (error) {
         if (error instanceof WatchV2Error) throw error;
+        const stdout = (error as { stdout?: unknown })?.stdout;
+        if (typeof stdout === 'string') {
+          try {
+            const parsed: unknown = JSON.parse(stdout);
+            const errors = (parsed as { errors?: unknown })?.errors;
+            if (Array.isArray(errors)) throw fail(explicitPullErrorTarget(group, errors) ?? group.firstTarget);
+          } catch (parseError) {
+            if (parseError instanceof WatchV2Error) throw parseError;
+          }
+        }
         throw fail(group.firstTarget);
       }
       const decoded = decodeV2Repository(group, payload);

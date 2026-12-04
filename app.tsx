@@ -611,7 +611,8 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         inbox={inboxCounts.data} attention={attention.data} attentionStale={attention.stale}
         onToday={() => open('today', 'heading')}
         inboxSelected={route.kind === 'inbox' && !route.id}
-        assistantInboxId={route.kind === 'inbox' ? selectedId : undefined} onInbox={openInbox} />}
+        assistantInboxId={route.kind === 'inbox' ? selectedId : undefined} onInbox={openInbox}
+        onOpenPath={(id, section) => open(id + '/' + section, 'section:' + section)} />}
       <PanelTooltip root={root} />
     </div>
   );

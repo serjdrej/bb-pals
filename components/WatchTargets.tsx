@@ -121,6 +121,29 @@ export type WatchTargetEditorHandle = {
   commitPending(): { ok: true; config: WatchConfig } | { ok: false };
 };
 
+type TargetKind = 'release' | 'tag' | 'pull' | 'repoPull' | 'branch';
+
+function asV2(config: WatchConfig): Extract<WatchConfig, { version: 2 }> {
+  return config.version === 2 ? config : { ...config, version: 2, tags: [], branches: [], repoPulls: [] };
+}
+
+export function normalizeWatchTargetConfig(config: WatchConfig): WatchConfig {
+  if (config.version !== 2) return config;
+  if (config.tags.length || config.branches.length || config.repoPulls.length) return config;
+  return { version: 1, releases: config.releases, pulls: config.pulls };
+}
+
+function targetParts(config: WatchConfig) {
+  const v2 = config.version === 2 ? config : null;
+  return {
+    releases: config.releases,
+    pulls: config.pulls,
+    tags: v2?.tags ?? [],
+    repoPulls: v2?.repoPulls ?? [],
+    branches: v2?.branches ?? [],
+  };
+}
+
 export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
   config: WatchConfig;
   editable?: boolean;
@@ -130,12 +153,14 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
   const { t } = useLocale();
   const [repo, setRepo] = useState('');
   const [number, setNumber] = useState('');
-  const [kind, setKind] = useState<'release' | 'pull'>('release');
+  const [branch, setBranch] = useState('');
+  const [kind, setKind] = useState<TargetKind>('release');
   const [error, setError] = useState('');
+  const parts = targetParts(config);
 
   function edit(next: WatchConfig) {
     setError('');
-    onChange(next);
+    onChange(normalizeWatchTargetConfig(next));
   }
 
   function keyAdd(event: React.KeyboardEvent<HTMLInputElement>) {
@@ -146,15 +171,22 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
 
   function pendingConfig() {
     const target = repo.trim();
-    const next = kind === 'release'
-      ? { ...config, releases: [...config.releases, target] }
-      : { ...config, pulls: [...config.pulls, { repo: target, number: Number(number) }] };
+    const base = kind === 'release' || kind === 'pull' ? normalizeWatchTargetConfig(config) : asV2(config);
+    let next: WatchConfig;
+    if (kind === 'release') next = { ...base, releases: [...base.releases, target] };
+    else if (kind === 'pull') next = { ...base, pulls: [...base.pulls, { repo: target, number: Number(number) }] };
+    else {
+      const v2 = asV2(base);
+      if (kind === 'tag') next = { ...v2, tags: [...v2.tags, target] };
+      else if (kind === 'repoPull') next = { ...v2, repoPulls: [...v2.repoPulls, target] };
+      else next = { ...v2, branches: [...v2.branches, { repo: target, branch: branch.trim() }] };
+    }
     return { target, next };
   }
 
   function commitPending() {
     const { target, next } = pendingConfig();
-    const hasPending = !!target || (kind === 'pull' && !!number.trim());
+    const hasPending = !!target || (kind === 'pull' && !!number.trim()) || (kind === 'branch' && !!branch.trim());
     if (!hasPending) return { ok: true as const, config };
     if (!watchConfig.safeParse(next).success) {
       setError(t('watchTargetInvalid'));
@@ -163,61 +195,95 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
     edit(next);
     setRepo('');
     setNumber('');
-    return { ok: true as const, config: next };
+    setBranch('');
+    return { ok: true as const, config: normalizeWatchTargetConfig(next) };
   }
 
-  useImperativeHandle(ref, () => ({ commitPending }), [config, repo, number, kind]);
+  useImperativeHandle(ref, () => ({ commitPending }), [config, repo, number, branch, kind]);
 
   function add() {
     commitPending();
   }
 
+  function removeRepo(field: 'releases' | 'tags' | 'repoPulls', value: string) {
+    if (config.version === 1 && field !== 'releases') return;
+    const values = field === 'releases' ? config.releases : config.version === 2 ? config[field] : [];
+    edit({ ...config, [field]: values.filter(item => item !== value) } as WatchConfig);
+  }
+  function removePull(value: { repo: string; number: number }) {
+    edit({ ...config, pulls: config.pulls.filter(item => item.repo !== value.repo || item.number !== value.number) });
+  }
+  function removeBranch(value: { repo: string; branch: string }) {
+    if (config.version !== 2) return;
+    edit({ ...config, branches: config.branches.filter(item => item.repo !== value.repo || item.branch !== value.branch) });
+  }
+  function repoList(title: string, field: 'releases' | 'tags' | 'repoPulls', values: string[]) {
+    return <div>
+      <h4>{title}</h4>
+      {values.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
+        <ul>{values.map(value => <li key={value}>
+          <code>{value}</code>
+          {editable && <button type="button" className="assistants-button assistants-quiet"
+            aria-label={t('removeReleaseTarget', { repo: value })} disabled={disabled}
+            onClick={() => removeRepo(field, value)}>{t('delete')}</button>}
+        </li>)}</ul>}
+    </div>;
+  }
+
   return (
     <>
-        <div className="assistants-watch-targets">
-          <div>
-            <h4>{t('releases')}</h4>
-            {config.releases.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
-              <ul>{config.releases.map(repo => (
-                <li key={repo}>
-                  <code>{repo}</code>
-                  {editable && <button type="button" className="assistants-button assistants-quiet"
-                    aria-label={t('removeReleaseTarget', { repo })} disabled={disabled}
-                    onClick={() => edit({ ...config, releases: config.releases.filter(item => item !== repo) })}>{t('delete')}</button>}
-                </li>
-              ))}</ul>}
-          </div>
-          <div>
-            <h4>{t('pullRequests')}</h4>
-            {config.pulls.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
-              <ul>{config.pulls.map(pull => (
-                <li key={`${pull.repo}#${pull.number}`}>
-                  <code>{pull.repo}#{pull.number}</code>
-                  {editable && <button type="button" className="assistants-button assistants-quiet"
-                    aria-label={t('removePrTarget', { repo: pull.repo, number: pull.number })} disabled={disabled}
-                    onClick={() => edit({ ...config, pulls: config.pulls.filter(item => item !== pull) })}>{t('delete')}</button>}
-                </li>
-              ))}</ul>}
-          </div>
+      <div className="assistants-watch-targets">
+        {repoList(t('releases'), 'releases', parts.releases)}
+        {repoList(t('tags'), 'tags', parts.tags)}
+        <div>
+          <h4>{t('pullRequests')}</h4>
+          {parts.pulls.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
+            <ul>{parts.pulls.map(pull => <li key={`${pull.repo}#${pull.number}`}>
+              <code>{pull.repo}#{pull.number}</code>
+              {editable && <button type="button" className="assistants-button assistants-quiet"
+                aria-label={t('removePrTarget', { repo: pull.repo, number: pull.number })} disabled={disabled}
+                onClick={() => removePull(pull)}>{t('delete')}</button>}
+            </li>)}</ul>}
         </div>
+        {repoList(t('repositoryPullRequests'), 'repoPulls', parts.repoPulls)}
+        <div>
+          <h4>{t('branchCommits')}</h4>
+          {parts.branches.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
+            <ul>{parts.branches.map(value => <li key={`${value.repo}@${value.branch}`}>
+              <code>{value.repo}@{value.branch}</code>
+              {editable && <button type="button" className="assistants-button assistants-quiet"
+                aria-label={t('removeReleaseTarget', { repo: `${value.repo}@${value.branch}` })} disabled={disabled}
+                onClick={() => removeBranch(value)}>{t('delete')}</button>}
+            </li>)}</ul>}
+        </div>
+      </div>
       {editable && (
-          <fieldset className="assistants-target-editor" disabled={disabled}>
-            <label className="assistants-field">{t('targetType')}
-              <select className="assistants-control" value={kind} onChange={event => setKind(event.target.value === 'pull' ? 'pull' : 'release')}>
-                <option value="release">{t('releases')}</option><option value="pull">{t('pullRequest')}</option>
-              </select>
-            </label>
-            <label className="assistants-field">{t('repository')}
-              <input className="assistants-control" placeholder="owner/repo" maxLength={140} value={repo}
-                onChange={event => setRepo(event.target.value)} onKeyDown={keyAdd} />
-            </label>
-            {kind === 'pull' && <label className="assistants-field">{t('prNumber')}
-              <input className="assistants-control" type="number" min={1} step={1} value={number}
-                onChange={event => setNumber(event.target.value)} onKeyDown={keyAdd} />
-            </label>}
-            <button type="button" className="assistants-button" disabled={!repo.trim() || (kind === 'pull' && !number)}
-              onClick={add}>{t('addTarget')}</button>
-          </fieldset>
+        <fieldset className="assistants-target-editor" disabled={disabled}>
+          <label className="assistants-field">{t('targetType')}
+            <select className="assistants-control" value={kind} onChange={event => setKind(event.target.value as TargetKind)}>
+              <option value="release">{t('releases')}</option>
+              <option value="tag">{t('tags')}</option>
+              <option value="pull">{t('pullRequest')}</option>
+              <option value="repoPull">{t('repositoryPullRequests')}</option>
+              <option value="branch">{t('branchCommits')}</option>
+            </select>
+          </label>
+          <label className="assistants-field">{t('repository')}
+            <input className="assistants-control" placeholder="owner/repo" maxLength={140} value={repo}
+              onChange={event => setRepo(event.target.value)} onKeyDown={keyAdd} />
+          </label>
+          {kind === 'pull' && <label className="assistants-field">{t('prNumber')}
+            <input className="assistants-control" type="number" min={1} step={1} value={number}
+              onChange={event => setNumber(event.target.value)} onKeyDown={keyAdd} />
+          </label>}
+          {kind === 'branch' && <label className="assistants-field">{t('branchName')}
+            <input className="assistants-control" placeholder="main" maxLength={128} value={branch}
+              onChange={event => setBranch(event.target.value)} onKeyDown={keyAdd} />
+          </label>}
+          <button type="button" className="assistants-button"
+            disabled={!repo.trim() || (kind === 'pull' && !number) || (kind === 'branch' && !branch.trim())}
+            onClick={add}>{t('addTarget')}</button>
+        </fieldset>
       )}
       {error && <p className="assistants-error" role="alert">{error}</p>}
     </>
