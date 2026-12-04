@@ -258,6 +258,7 @@ test('attention deduplicates an approval form and its inbox result and keeps the
 
 test('archived Pals are excluded from todayGet and routine health refreshes', async t => {
   const h = fixture(t, { rpcReplies: { 'automations/automations_list': [] } });
+  for (let i = 0; i < 5; i++) await flush();
   addRoutine(h.db, 1, 'ready');
   const automationLists = () => h.plugins.callRpc.mock.calls
     .filter(call => call.arguments[0].method === 'automations_list').length;
@@ -278,6 +279,38 @@ test('archived Pals are excluded from todayGet and routine health refreshes', as
   await h.rpc('todayRefreshRoutines');
   assert.equal(automationLists(), before + 1);
   assert.equal((await h.rpc('todayGet')).upcomingRoutines.length, 1);
+});
+
+test('startup routine health warmup waits for the initial root scan', async t => {
+  const root = makeThread('thr_startup_root');
+  const metadata = new Map([[root.id, { assistantId }]]);
+  const actual = { projectId: 'proj_test', enabled: true, origin: 'app', createdByThreadId: null,
+    trigger: architectRitual.trigger, execution: { mode: 'script', script: 'true', timeoutMs: 1000, workingDirectory: { type: 'project' } },
+    id: 'auto_1', name: 'Scheduled', nextRunAt: now + 1000, lastRunAt: null, runCount: 0, lastRunStatus: null,
+    lastRunThreadId: null, lastError: null, createdAt: 10, updatedAt: 10 };
+  const h = fixture(t, { rows: [root], metadata, rpcReplies: { 'automations/automations_list': [actual] } });
+  await h.call('list');
+  addRoutine(h.db, 1, 'ready');
+  const automationLists = () => h.plugins.callRpc.mock.calls
+    .filter(call => call.arguments[0].method === 'automations_list').length;
+  for (let i = 0; i < 5; i++) await flush();
+  const baseline = automationLists();
+  assert.equal(h.db.prepare('SELECT archived_at FROM assistant_profiles WHERE id=?').get(assistantId).archived_at, null);
+
+  const scanGate = Promise.withResolvers();
+  h.threads.experimental_listPluginMetadata.mock.mockImplementation(async ({ threadIds }) => {
+    await scanGate.promise;
+    return { threads: threadIds.filter(id => metadata.has(id)).map(threadId => ({ threadId, metadata: metadata.get(threadId) })) };
+  });
+  h.reload();
+  for (let i = 0; i < 5; i++) await flush();
+  assert.equal(automationLists(), baseline);
+
+  scanGate.resolve();
+  for (let i = 0; i < 8; i++) await flush();
+  assert.equal(automationLists(), baseline + 1);
+  assert.deepEqual((await h.rpc('todayGet')).upcomingRoutines.map(row => [row.name, row.scheduleState, row.nextRunAt]),
+    [['Scheduled', 'scheduled', now + 1000]]);
 });
 
 test('archiving working threads removes them from active work on the local dashboard', async t => {

@@ -156,7 +156,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   let mentionRootChanges: Map<string, number | null> | undefined;
   function trackMentionRoot(id: string, archivedAt: number | null) {
     mentionRootChanges?.set(id, archivedAt);
-    setMentionArchive.run(archivedAt, id, archivedAt);
+    if (setMentionArchive.run(archivedAt, id, archivedAt).changes) invalidate(['today']);
   }
   for (const event of ['thread.archived', 'thread.unarchived', 'thread.deleted'] as const)
     bb.events.on(event, ({ thread }) => {
@@ -257,6 +257,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         && (!marker || previousClaims.get(p.id) === p.id))
       .map(p => ({ threadId: p.id, assistantId: p.id }));
     const newlyBound: string[] = [];
+    let mentionArchiveChanged = false;
     transaction(() => {
       const candidates = new Map<string, { thread: Thread; nonce: string | null }[]>();
       for (const { thread, pluginMetadata } of entries.values()) {
@@ -291,9 +292,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       for (const thread of threads.values()) {
         const eventArchive = changed.get(thread.id);
         const archivedAt = eventArchive === undefined ? thread.deletedAt ?? thread.archivedAt : eventArchive;
-        setMentionArchive.run(archivedAt, thread.id, archivedAt);
+        if (setMentionArchive.run(archivedAt, thread.id, archivedAt).changes) mentionArchiveChanged = true;
       }
     });
+    if (mentionArchiveChanged) invalidate(['today']);
     if (newlyBound.length) {
       invalidate(['assistants', 'attention', ...newlyBound.map(id => handoffSourceTag(threads.get(id)!.id))]);
       for (const id of newlyBound) if (threads.get(id)?.archivedAt == null) resumeAfterBinding(id);
@@ -548,10 +550,12 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   const quotas = quotaService(bb, db, transaction, invalidate, options.now);
   const today = todayService(db, { approvals, pause, quotas, adapter, invalidate, now: options.now,
     isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived }, getLocale);
-  const warmup = setTimeout(() => {
-    void today.refreshRoutines().catch(() => bb.log.warn('Не удалось проверить рутины при старте.'));
-  }, 0).unref();
-  bb.onDispose(() => clearTimeout(warmup));
+  let warmupDisposed = false;
+  bb.onDispose(() => { warmupDisposed = true; });
+  void startupScan.then(() => {
+    if (!warmupDisposed)
+      void today.refreshRoutines().catch(() => bb.log.warn('Не удалось проверить рутины при старте.'));
+  }, () => {});
   const saveBlueprintProfile = (id: string, { name, instructions, preferences, avatar }: Parameters<
     Parameters<typeof architectService>[4]['saveProfile']>[1]) =>
     writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar));

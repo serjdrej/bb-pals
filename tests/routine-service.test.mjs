@@ -829,20 +829,23 @@ test('watcher execution keeps the legacy POSIX snapshot and uses an isolated nod
   assert.deepEqual(JSON.parse(readFileSync(capture, 'utf8')), ['pals', 'watch', 'run', id, '--project', projectId,
     '--automation', 'auto_test', '--run', 'run_test']);
 
-  mkdirSync(join(root, 'cmd-bb'));
-  const captureCmd = join(root, 'argv-cmd.json');
-  const captureJs = join(root, 'capture-argv.js');
-  writeFileSync(captureJs, `require('node:fs').writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));\n`);
-  writeFileSync(join(root, 'cmd-bb.cmd'), '@echo off\r\n"%NODE_EXE%" "%~dp0capture-argv.js" %*\r\n');
-  const viaCmd = spawnSync(process.execPath, [script], {
-    env: { ...process.env, PATH: root + delimiter + process.env.PATH, NODE_EXE: process.execPath,
-      BB_CLI: 'cmd-bb', CAPTURE: captureCmd, BB_PROJECT_ID: projectId,
-      BB_AUTOMATION_ID: 'auto_test', BB_AUTOMATION_RUN_ID: 'run_test' },
-    encoding: 'utf8',
-  });
-  assert.equal(viaCmd.status, 0, viaCmd.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(captureCmd, 'utf8')), ['pals', 'watch', 'run', id, '--project', projectId,
-    '--automation', 'auto_test', '--run', 'run_test']);
+  if (process.platform === 'win32') {
+    const cmdDirectory = join(root, 'cmd bin');
+    mkdirSync(cmdDirectory);
+    const captureCmd = join(root, 'argv-cmd.json');
+    const captureJs = join(root, 'capture-argv.js');
+    writeFileSync(captureJs, `require('node:fs').writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));\n`);
+    writeFileSync(join(cmdDirectory, 'cmd bb.cmd'), '@echo off\r\n"%NODE_EXE%" "' + captureJs + '" %*\r\n');
+    const viaCmd = spawnSync(process.execPath, [script], {
+      env: { ...process.env, PATH: '"' + cmdDirectory + '"' + delimiter + process.env.PATH, NODE_EXE: process.execPath,
+        BB_CLI: 'cmd bb', CAPTURE: captureCmd, BB_PROJECT_ID: projectId,
+        BB_AUTOMATION_ID: 'auto_test', BB_AUTOMATION_RUN_ID: 'run_test' },
+      encoding: 'utf8',
+    });
+    assert.equal(viaCmd.status, 0, viaCmd.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(captureCmd, 'utf8')), ['pals', 'watch', 'run', id, '--project', projectId,
+      '--automation', 'auto_test', '--run', 'run_test']);
+  }
 });
 
 for (const [tag, path] of [['lib@2.0.0', 'lib@2.0.0'], ['pkg/v1.0.0', 'pkg%2Fv1.0.0']]) {

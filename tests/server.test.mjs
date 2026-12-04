@@ -26,17 +26,24 @@ test('server registers @Pals and mirrors the root archive lifecycle for mentions
   assert.deepEqual(search(), []);
   await h.call('list');
   assert.deepEqual(search(), []);
+  const todayInvalidations = () => h.invalidate.mock.calls
+    .filter(call => call.arguments[0].includes('today')).length;
+  h.invalidate.mock.resetCalls();
   root.archivedAt = null;
   await h.emit('thread.unarchived', { thread: root });
   assert.deepEqual(search().map(item => item.id), [root.id]);
+  assert.equal(todayInvalidations(), 1);
   root.archivedAt = 600;
   await h.emit('thread.archived', { thread: root });
   assert.deepEqual(search(), []);
+  assert.equal(todayInvalidations(), 2);
   root.archivedAt = null;
   await h.emit('thread.unarchived', { thread: root });
+  assert.equal(todayInvalidations(), 3);
   root.deletedAt = 700;
   await h.emit('thread.deleted', { thread: root });
   assert.deepEqual(search(), []);
+  assert.equal(todayInvalidations(), 4);
 });
 
 test('v3 migration preserves the imported bb Watch binding, preferences and draft across reload', async t => {
@@ -746,7 +753,7 @@ test('list imports the configured hidden chat, paginates, and skips children and
     importThread(id);
     assert.equal((await call('list')).some(row => row.id === id), false);
   }
-  assert.equal(invalidate.mock.callCount(), 5);
+  assert.equal(invalidate.mock.callCount(), 6);
 });
 
 test('configuring an owned chat retains its single metadata-linked profile', async t => {

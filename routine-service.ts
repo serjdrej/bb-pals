@@ -79,9 +79,10 @@ function resolveCommand(command) {
   if (/[\\\\/]/.test(command)) return command;
   const extensions = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
   for (const directory of (process.env.PATH || '').split(delimiter)) {
-    if (!directory) continue;
+    const trimmed = process.platform === 'win32' ? directory.trim().replace(/^"(.*)"$/, '$1') : directory;
+    if (!trimmed) continue;
     for (const extension of extensions) {
-      const candidate = join(directory, command + extension);
+      const candidate = join(trimmed, command + extension);
       if (isFile(candidate)) return candidate;
     }
   }
@@ -90,6 +91,10 @@ function resolveCommand(command) {
 const cli = resolveCommand(process.env.BB_CLI || 'bb');
 const args = ['pals', 'watch', 'run', ${JSON.stringify(id)}, '--project', process.env.BB_PROJECT_ID,
   '--automation', process.env.BB_AUTOMATION_ID, '--run', process.env.BB_AUTOMATION_RUN_ID];
+function quoteCmdArg(value) {
+  return '"' + String(value).replace(/"/g, '""') + '"';
+}
+const spawnOptions = { stdio: 'inherit', shell: false, windowsHide: true };
 let command = cli;
 let commandArgs = args;
 if (process.platform === 'win32') {
@@ -103,13 +108,14 @@ if (process.platform === 'win32') {
     commandArgs = [nodeScript, ...args];
   } else if (extension === '.cmd' || extension === '.bat') {
     command = 'cmd.exe';
-    commandArgs = ['/d', '/s', '/c', cli, ...args];
+    commandArgs = ['/d', '/s', '/c', '"' + [quoteCmdArg(cli), ...args.map(quoteCmdArg)].join(' ') + '"'];
+    spawnOptions.windowsVerbatimArguments = true;
   } else if (extension !== '.exe') {
     console.error('BB_CLI must resolve to an executable or node script on Windows.');
     process.exit(2);
   }
 }
-const result = spawnSync(command, commandArgs, { stdio: 'inherit', shell: false, windowsHide: true });
+const result = spawnSync(command, commandArgs, spawnOptions);
 if (result.error) {
   console.error(result.error.message);
   process.exit(1);
