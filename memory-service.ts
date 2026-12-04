@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { buildInstructions } from './memory-context.ts';
 import { WatchFault } from './automations-adapter.ts';
 import type { Database, Invalidate, StoredProfile, Transaction } from './assistant-storage.ts';
-import { maxMemoryBlocks, type Blueprint, type MemoryBlock, type RpcInput } from './rpc.ts';
+import {
+  maxMemoryBlocks, maxStateMemoryBlocks, maxStateMemoryChars, stateMemoryKeyPattern,
+  type Blueprint, type MemoryBlock, type RpcInput,
+} from './rpc.ts';
 
 import { lastReport, resultLaunch, type Candidate } from './work-results.ts';
 import { readInboxItem } from './inbox-service.ts';
@@ -21,7 +24,7 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
   function snapshot(id: string, locale?: Locale) {
     const row = profile(id);
     const blocks: MemoryBlock[] = db.prepare(`SELECT ${fields} FROM assistant_memory_blocks WHERE assistant_id=?
-      ORDER BY pinned DESC, updated_at DESC, id ASC`).all(id).map(decode);
+      ORDER BY CASE WHEN source='assistant_state' THEN 1 ELSE 0 END, pinned DESC, updated_at DESC, id ASC`).all(id).map(decode);
     return { blocks, ...buildInstructions(row, blocks, locale) };
   }
   const byKey = db.prepare(`SELECT ${fields} FROM assistant_memory_blocks WHERE assistant_id=? AND key=?`);
@@ -98,6 +101,36 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
     list({ assistantId }: RpcInput<'memoryList'>) {
       const { instructions, ...view } = snapshot(assistantId);
       return { ...view, maxBlocks: maxMemoryBlocks };
+    },
+    upsertState(assistantId: string, input: { key: string; title: string; body: string }) {
+      const key = input.key.trim(), title = input.title.trim(), body = input.body.trim();
+      if (!stateMemoryKeyPattern.test(key) || key.length > 64 || !title || title.length > 80 || !body || body.length > maxStateMemoryChars)
+        throw new WatchFault('INVALID_CONFIG');
+      profile(assistantId);
+      const sameKey = byKey.get(assistantId, key);
+      const previous = sameKey ? decode(sameKey) : undefined;
+      if (previous && previous.source !== 'assistant_state') throw new WatchFault('CONFLICT');
+      const stateRows = db.prepare(`SELECT id,body FROM assistant_memory_blocks WHERE assistant_id=? AND source='assistant_state'`)
+        .all(assistantId) as { id: string; body: string }[];
+      const stateCount = stateRows.length + (previous ? 0 : 1);
+      const stateUsedChars = stateRows.reduce((total, row) =>
+        total + (previous && row.id === previous.id ? body.length : row.body.length), 0);
+      const total = (db.prepare('SELECT count(*) AS total FROM assistant_memory_blocks WHERE assistant_id=?')
+        .get(assistantId) as { total: number }).total;
+      if (stateCount > maxStateMemoryBlocks || stateUsedChars > maxStateMemoryChars || (!previous && total >= maxMemoryBlocks))
+        throw new WatchFault('LIMIT_REACHED');
+      if (previous) {
+        if (previous.title === title && previous.body === body && previous.active && !previous.pinned)
+          return { block: previous, changed: false, stateUsedChars };
+        db.prepare(`UPDATE assistant_memory_blocks SET title=?, body=?, source='assistant_state', pinned=0, active=1,
+          updated_at=?, revision=revision+1 WHERE id=?`).run(title, body, Date.now(), previous.id);
+        return { block: decode(byId.get(assistantId, previous.id)), changed: true, stateUsedChars };
+      }
+      const id = randomUUID(), now = Date.now();
+      db.prepare(`INSERT INTO assistant_memory_blocks (id, assistant_id, key, title, body, source, pinned, active,
+        created_at, updated_at, revision) VALUES (?,?,?,?,?,'assistant_state',0,1,?,?,0)`)
+        .run(id, assistantId, key, title, body, now, now);
+      return { block: decode(byId.get(assistantId, id)), changed: true, stateUsedChars };
     },
     suggest(assistantId: string, note: { key: string; title: string; body: string }) {
       return put({ assistantId, ...note, pinned: false, active: false }, 'assistant');

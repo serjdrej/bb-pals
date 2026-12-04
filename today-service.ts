@@ -7,7 +7,7 @@ import { readGlobalAutonomy, usedAutonomyToday } from './autonomy-service.ts';
 import { activeAutonomySlots } from './dispatch-hook.ts';
 import type { pauseService } from './pause-service.ts';
 import type { quotaService } from './quota-service.ts';
-import type { TodaySnapshot } from './rpc.ts';
+import type { RunView, TodaySnapshot } from './rpc.ts';
 import { cachedWorkPr } from './work-results.ts';
 
 type Owned = { assistantId: string; assistantName: string };
@@ -16,7 +16,10 @@ type Routine = Owned & {
   routineId: string; name: string; projectId: string | null; automationId: string | null; revision: number;
   state: string; enabled: number | null; uncertain: number;
 };
-type External = { name: string; nextRunAt: number | null; hasSchedule: boolean; problem: 'paused' | 'failed' | null } | 'unavailable';
+export type RoutineExternal = {
+  name: string; nextRunAt: number | null; hasSchedule: boolean; problem: 'paused' | 'failed' | null;
+  enabled: boolean; lastRunStatus: RunView['status'] | null;
+} | 'unavailable';
 type ActiveWork = TodaySnapshot['activeWork'][number];
 type Result = TodaySnapshot['recentResults'][number];
 const oneDayMs = 86_400_000;
@@ -85,7 +88,7 @@ export function todayService(db: Database, {
     const visible = visibleOwners();
     return readRoutines().filter(row => visible.has(row.assistantId));
   };
-  let cached: { at: number; entries: Map<string, { key: string; value: External }> } | undefined;
+  let cached: { at: number; entries: Map<string, { key: string; value: RoutineExternal }> } | undefined;
   let refreshing: Promise<RoutineHealth> | undefined;
 
   function routineSnapshot(rows: Routine[], pauseState: ReturnType<typeof pause.localSnapshot>) {
@@ -120,7 +123,7 @@ export function todayService(db: Database, {
   async function refreshRoutines() {
     const rows = readVisibleRoutines();
     const projects = [...new Set(rows.flatMap(({ projectId, automationId }) => projectId && automationId ? [projectId] : []))];
-    const entries = new Map<string, { key: string; value: External }>();
+    const entries = new Map<string, { key: string; value: RoutineExternal }>();
     for (let start = 0; start < projects.length; start += 3) {
       await Promise.all(projects.slice(start, start + 3).map(async projectId => {
         const automations = await adapter.list({ projectId }).catch(() => []);
@@ -128,10 +131,11 @@ export function todayService(db: Database, {
         for (const row of rows) {
           if (row.projectId !== projectId || !row.automationId) continue;
           const actual = byId.get(row.automationId);
-          const value: External = actual && !('problem' in actual)
+          const value: RoutineExternal = actual && !('problem' in actual)
             ? { name: actual.name, nextRunAt: actual.enabled ? actual.nextRunAt : null,
                 hasSchedule: actual.enabled && (actual.trigger.triggerType === 'schedule' || actual.trigger.runAt > now()),
-                problem: actual.lastRunStatus === 'failed' ? 'failed' : actual.enabled ? null : 'paused' }
+                problem: actual.lastRunStatus === 'failed' ? 'failed' : actual.enabled ? null : 'paused',
+                enabled: actual.enabled, lastRunStatus: actual.lastRunStatus }
             : 'unavailable';
           entries.set(row.routineId, { key: bindingKey(row), value });
         }
@@ -146,6 +150,12 @@ export function todayService(db: Database, {
 
   return {
     refreshRoutines: () => refreshing ??= refreshRoutines().finally(() => { refreshing = undefined; }),
+    cachedRoutine(assistantId: string, routineId: string) {
+      const row = readRoutines().find(entry => entry.assistantId === assistantId && entry.routineId === routineId);
+      if (!row) return undefined;
+      const measured = cached?.entries.get(routineId);
+      return measured?.key === bindingKey(row) ? measured.value : undefined;
+    },
     get(): TodaySnapshot {
       const asOf = now();
       const owners = (profiles.all() as Profile[]).filter(row => row.archivedAt === null);

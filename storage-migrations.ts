@@ -415,4 +415,19 @@ ALTER TABLE assistant_root_sessions ADD COLUMN idle_since INTEGER;`,
 ALTER TABLE assistant_profiles ADD COLUMN archived_at INTEGER;`,
 `ALTER TABLE assistant_profiles ADD COLUMN allowed_tell_threads_json TEXT NOT NULL DEFAULT '[]'
   CHECK(CASE WHEN json_valid(allowed_tell_threads_json) THEN json_type(allowed_tell_threads_json)='array' ELSE 0 END);`,
+`CREATE TABLE _m11_memory AS SELECT * FROM assistant_memory_blocks;
+DROP TABLE assistant_memory_blocks;
+
+CREATE TABLE assistant_memory_blocks (
+  id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+  key TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+  source TEXT NOT NULL CHECK(source IN ('user','assistant','assistant_state')),
+  pinned INTEGER NOT NULL CHECK(pinned IN (0,1)), active INTEGER NOT NULL CHECK(active IN (0,1)),
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL CHECK(revision >= 0),
+  UNIQUE(assistant_id,key)
+);
+INSERT INTO assistant_memory_blocks (id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision)
+  SELECT id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision FROM _m11_memory;
+CREATE INDEX memory_profile ON assistant_memory_blocks(assistant_id,active,pinned,updated_at,id);
+DROP TABLE _m11_memory;`,
 ];

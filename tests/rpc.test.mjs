@@ -85,7 +85,7 @@ test('routine automation lastError accepts exactly 240 chars and rejects 241', (
   assert.equal(assistantsRpc.routineGet.output.safeParse({ ok: true, data: tooLong }).success, false);
 });
 
-test('Step 4 upgrades existing v8 data and preserves ten pinned hashes plus migration #10', () => {
+test('migration #11 upgrades existing memory blocks and preserves twelve pinned hashes', () => {
   const hashes = [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
@@ -98,6 +98,7 @@ test('Step 4 upgrades existing v8 data and preserves ten pinned hashes plus migr
     'ce54a38d86dd9a768d10b44435568896196e1fdad6c2879506e2163f8168874c',
     '48dffd4c088a99c9c5795e6d565fc8096eee4ba6c92a816f431a01c1871636e2',
     '7ddfd905994542008f555cb97dc73ba3ad395cccdec9470af267db66c1ef7796',
+    '5e4ceafd8067d60625ea70effd1de42e6e83ea4fccac653b298642a5eac195e0',
   ];
   assert.deepEqual(storageMigrations.map(sql => createHash('sha256').update(sql).digest('hex')), hashes);
   const db = new DatabaseSync(':memory:');
@@ -105,6 +106,9 @@ test('Step 4 upgrades existing v8 data and preserves ten pinned hashes plus migr
     migrate(db, storageMigrations.slice(0, 8));
     db.exec(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at) VALUES ('p','Profile','SOP','{}',1);
       INSERT INTO assistant_root_sessions(assistant_id,root_thread_id,updated_at) VALUES ('p','thr_root',1);
+      INSERT INTO assistant_memory_blocks(id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision)
+      VALUES ('mu','p','note/user','User note','keep','user',1,1,1,1,0),
+        ('ma','p','note/assistant','Pal note','suggest','assistant',0,0,1,1,0);
       INSERT INTO assistant_pause_routines(epoch, routine_id,assistant_id,was_enabled,pause_result,created_at)
       VALUES (1,'pilot:p','p',1,'paused',1);`);
     migrate(db, storageMigrations);
@@ -118,6 +122,13 @@ test('Step 4 upgrades existing v8 data and preserves ten pinned hashes plus migr
     db.exec("UPDATE assistant_profiles SET allowed_tell_threads_json='[\"thr_orchestrator\"]' WHERE id='p'");
     assert.equal(db.prepare('SELECT status FROM assistant_root_sessions').get().status, 'unknown');
     assert.equal(db.prepare('SELECT pause_result FROM assistant_pause_routines').get().pause_result, 'paused');
+    assert.deepEqual(db.prepare('SELECT id,source,pinned,active,revision FROM assistant_memory_blocks ORDER BY id').all().map(row => ({ ...row })), [
+      { id: 'ma', source: 'assistant', pinned: 0, active: 0, revision: 0 },
+      { id: 'mu', source: 'user', pinned: 1, active: 1, revision: 0 },
+    ]);
+    db.exec("INSERT INTO assistant_memory_blocks(id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision) VALUES ('ms','p','state/cursor','State','cursor','assistant_state',0,1,2,2,0)");
+    assert.throws(() => db.exec("INSERT INTO assistant_memory_blocks(id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision) VALUES ('mx','p','x','x','x','system',0,1,2,2,0)"), /CHECK/i);
+    assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='memory_profile'").get());
     const applied = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(row => row.statement_hash);
     assert.deepEqual(applied, hashes);
   } finally { db.close(); }
@@ -861,12 +872,13 @@ test('all builder RPC inputs are strict and use JSON-safe contracts', () => {
   assert.equal(z.toJSONSchema(blueprintSet, { io: 'input' }).type, 'object');
 });
 
-test('all ten native tool schemas compile with Ajv 2020-12 and their patterns with re2-wasm', t => {
+test('all fourteen native tool schemas compile with Ajv 2020-12 and their patterns with re2-wasm', t => {
   const { tools } = harness(t);
   assert.deepEqual([...tools.keys()].sort(), [
     'bb_pals_autonomy_launch', 'bb_pals_autonomy_status', 'bb_pals_blueprint_set',
-    'bb_pals_catalog_summary', 'bb_pals_diagnostic_claim', 'bb_pals_inbox_upsert',
-    'bb_pals_memory_suggest', 'bb_pals_propose_thread', 'bb_pals_request_approval', 'bb_pals_work_report',
+    'bb_pals_catalog_summary', 'bb_pals_diagnostic_claim', 'bb_pals_inbox_list', 'bb_pals_inbox_upsert',
+    'bb_pals_memory_suggest', 'bb_pals_memory_upsert_state', 'bb_pals_propose_thread', 'bb_pals_request_approval',
+    'bb_pals_self_status', 'bb_pals_work_report', 'bb_pals_work_result_get',
   ]);
 
   function checkPatterns(schema, path) {

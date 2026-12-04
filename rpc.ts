@@ -169,38 +169,49 @@ export const watchView = z.discriminatedUnion('state', [
 export type WatchView = z.infer<typeof watchView>;
 
 // Keep these rules aligned with the standalone automation, which only imports Node modules.
-const githubRepo = z.string().regex(/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\/[A-Za-z0-9._][A-Za-z0-9._-]*$/).refine(value => {
+export const githubRepo = z.string().regex(/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\/[A-Za-z0-9._][A-Za-z0-9._-]*$/).refine(value => {
   const [owner, repo] = value.split('/');
   return !/[\r\n]/.test(value) && repo !== undefined && owner.length <= 39 && repo.length <= 100 && repo !== '.' && repo !== '..';
 });
 
 const unique = (keys: string[]) => new Set(keys).size === keys.length;
-export const watchConfig = z.strictObject({
+const watchConfigV1 = z.strictObject({
   version: z.literal(1),
   releases: z.array(githubRepo).max(10),
   pulls: z.array(z.strictObject({ repo: githubRepo, number: positiveInt })).max(30),
 }).refine(({ releases, pulls }) => releases.length + pulls.length > 0, 'At least one target is required')
   .refine(({ releases }) => unique(releases.map(repo => repo.toLowerCase())), 'Duplicate release target')
   .refine(({ pulls }) => unique(pulls.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`)), 'Duplicate pull target');
+const githubBranch = z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/)
+  .refine(value => !value.includes('..') && !value.includes('@{') && !value.endsWith('.') && !value.endsWith('.lock')
+    && value.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock')));
+const watchConfigV2 = z.strictObject({
+  version: z.literal(2),
+  releases: z.array(githubRepo).max(10),
+  tags: z.array(githubRepo).max(10),
+  branches: z.array(z.strictObject({ repo: githubRepo, branch: githubBranch })).max(10),
+  pulls: z.array(z.strictObject({ repo: githubRepo, number: positiveInt })).max(30),
+  repoPulls: z.array(githubRepo).max(10),
+}).refine(config => {
+  const total = config.releases.length + config.tags.length + config.branches.length + config.pulls.length + config.repoPulls.length;
+  return total > 0 && total <= 40;
+}, 'Watch configuration requires 1-40 targets')
+  .refine(({ releases }) => unique(releases.map(repo => repo.toLowerCase())), 'Duplicate release target')
+  .refine(({ tags }) => unique(tags.map(repo => repo.toLowerCase())), 'Duplicate tag target')
+  .refine(({ repoPulls }) => unique(repoPulls.map(repo => repo.toLowerCase())), 'Duplicate repository pull target')
+  .refine(({ branches }) => unique(branches.map(({ repo, branch }) => repo.toLowerCase() + '@' + branch)), 'Duplicate branch target')
+  .refine(({ pulls }) => unique(pulls.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`)), 'Duplicate pull target');
+export const watchConfig = z.discriminatedUnion('version', [watchConfigV1, watchConfigV2]);
 export type WatchConfig = z.infer<typeof watchConfig>;
 
 export const watchAlert = z.strictObject({
-  kind: z.enum(['release', 'merged', 'closed', 'changes_requested', 'ci_failed']),
+  kind: z.enum(['release', 'tag', 'branch_commits', 'pr_opened', 'merged', 'closed', 'changes_requested', 'ci_failed']),
   repo: githubRepo,
   number: positiveInt.optional(),
   url: z.string(),
   text: z.string(),
-}).refine(({ repo, url }) => {
-  if (!/^https:\/\//i.test(url) || /[\s\\\p{Cc}]/u.test(url)) return false;
-  try {
-    const parsed = new URL(url);
-    const [, owner, name] = parsed.pathname.split('/');
-    return parsed.hostname === 'github.com' && !parsed.port && !parsed.username && !parsed.password
-      && `${owner}/${name}`.toLowerCase() === repo.toLowerCase();
-  } catch {
-    return false;
-  }
-}, { error: 'Expected an HTTPS GitHub URL for this repository', path: ['url'] });
+}).refine(({ repo, url }) => githubSourceMatches(url, repo),
+  { error: 'Expected an HTTPS GitHub URL for this repository', path: ['url'] });
 export type WatchAlert = z.infer<typeof watchAlert>;
 
 export const dryReport = z.strictObject({
@@ -210,7 +221,11 @@ export const dryReport = z.strictObject({
   checkedAt: z.iso.datetime(),
   baseline: z.enum(['existing', 'missing']),
   previousCheckedAt: z.iso.datetime().nullable(),
-  targets: z.strictObject({ releases: z.int().min(0).max(10), pulls: z.int().min(0).max(30) }),
+  targets: z.strictObject({
+    releases: z.int().min(0).max(10), pulls: z.int().min(0).max(30),
+    tags: z.int().min(0).max(10).optional(), branches: z.int().min(0).max(10).optional(),
+    repoPulls: z.int().min(0).max(10).optional(),
+  }),
   alerts: z.array(watchAlert),
   wouldNotify: z.boolean(),
 }).refine(report => report.wouldNotify === (report.alerts.length > 0), {
@@ -365,16 +380,42 @@ export const approvalTags = ['approvals', 'attention', 'decisions'];
 export const autonomyTag = (assistantId: string) => 'autonomy:' + assistantId;
 const inboxStatus = z.enum(['open', 'snoozed', 'resolved']);
 export function githubSourceMatches(url: string, repo: string, path?: string) {
-  const match = /^https:\/\/github\.com(?::443)?\/([^/]+\/[^/]+)\/(?:pull\/([1-9]\d*)(#(?:discussion_r|issuecomment-|pullrequestreview-)\d+)?|releases\/tag\/([^?#]+))$/.exec(url);
-  if (!match || match[1].toLowerCase() !== repo.toLowerCase() || /[\s\\\p{Cc}]/u.test(url)) return false;
-  if (match[2]) return path === undefined || (!match[3] && path === 'pull/' + match[2]);
+  if (!/^https:\/\//i.test(url) || /[\s\\\p{Cc}]/u.test(url)) return false;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return false; }
+  if (parsed.hostname !== 'github.com' || parsed.port || parsed.username || parsed.password || parsed.search) return false;
+  const encodedPath = parsed.pathname;
+  const parts = encodedPath.split('/').slice(1);
+  if (parts.length < 3 || `${parts[0]}/${parts[1]}`.toLowerCase() !== repo.toLowerCase()) return false;
+  const rest = parts.slice(2);
+  const exact = (expected: string) => path === undefined || path === expected;
   try {
-    const tag = decodeURIComponent(match[4]);
-    return tag !== '@' && !tag.endsWith('.') && !tag.includes('..') && !tag.includes('@{')
-      && !/[\s\\~^:?*\[\p{Cc}]/u.test(tag) && !/%(?:25)*(?:2e|2f|5c)/i.test(tag)
-      && tag.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))
-      && (path === undefined || path === 'releases/tag/' + tag);
+    if (rest[0] === 'pull' && rest.length === 2 && /^[1-9]\d*$/.test(rest[1])) {
+      const fragment = parsed.hash;
+      if (fragment && !/^#(?:discussion_r|issuecomment-|pullrequestreview-)\d+$/.test(fragment)) return false;
+      return path === undefined || (!fragment && exact('pull/' + rest[1]));
+    }
+    if (parsed.hash) return false;
+    if (rest[0] === 'releases' && rest[1] === 'tag' && rest.length >= 3) {
+      const tag = decodeURIComponent(rest.slice(2).join('/'));
+      return tag !== '@' && !tag.endsWith('.') && !tag.includes('..') && !tag.includes('@{')
+        && !/[\s\\~^:?*\[\p{Cc}]/u.test(tag) && !/%(?:25)*(?:2e|2f|5c)/i.test(tag)
+        && tag.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))
+        && exact('releases/tag/' + tag);
+    }
+    if (rest[0] === 'tree' && rest.length >= 2) {
+      const branch = decodeURIComponent(rest.slice(1).join('/'));
+      return !!branch && !branch.includes('..') && !branch.includes('@{') && !branch.endsWith('.') && !branch.endsWith('.lock')
+        && !/[\s\\~^:?*\[\p{Cc}]/u.test(branch) && !/%(?:25)*(?:2e|2f|5c)/i.test(branch)
+        && branch.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))
+        && exact('tree/' + branch);
+    }
+    if (rest[0] === 'compare' && rest.length === 2 && /^[0-9a-f]{7,40}\.\.\.[0-9a-f]{7,40}$/.test(rest[1]))
+      return exact('compare/' + rest[1]);
+    if (rest[0] === 'commit' && rest.length === 2 && /^[0-9a-f]{7,40}$/.test(rest[1]))
+      return exact('commit/' + rest[1]);
   } catch { return false; }
+  return false;
 }
 
 export const sourceRef = z.discriminatedUnion('kind', [
@@ -401,8 +442,11 @@ const memoryContent = {
 };
 const memoryFields = { ...owner, ...memoryContent };
 export const maxMemoryBlocks = 32;
+export const maxStateMemoryBlocks = 4;
+export const maxStateMemoryChars = 600;
+export const stateMemoryKeyPattern = /^state\/[a-z0-9][a-z0-9._-]{0,57}$/;
 const memoryBlock = z.strictObject({
-  ...memoryFields, id: entityId, source: z.enum(['user', 'assistant']), createdAt: ms, updatedAt: ms, revision,
+  ...memoryFields, id: entityId, source: z.enum(['user', 'assistant', 'assistant_state']), createdAt: ms, updatedAt: ms, revision,
 });
 export type MemoryBlock = z.infer<typeof memoryBlock>;
 const branch = z.discriminatedUnion('kind', [

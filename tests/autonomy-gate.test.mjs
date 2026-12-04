@@ -147,7 +147,7 @@ for (const reason of ['paused', 'epoch', 'expired', 'dirty', 'unavailable', 'unk
 test('L0 only creates event cards even through an old propose_thread tool, and L1 retains proposals', async t => {
   const h = await autonomyFixture(t, { level: 'L0' });
   h.db.exec("UPDATE assistant_profiles SET autonomy_tripped_at=1,autonomy_tripped_reason='previous trip'");
-  assert.deepEqual(h.configure(context(h, h.root)).tools, [rootToolNames[0], rootToolNames[2], tools.status]);
+  assert.deepEqual(h.configure(context(h, h.root)).tools, rootToolNames.filter(name => name !== rootToolNames[1]).concat(tools.status));
   const proposal = { key: h.task.key, title: h.task.title, objective: h.task.objective, expectedResult: h.task.expectedResult };
   const old = await h.invokeTool(rootToolNames[1], proposal);
   assert.equal((await h.rpc('inboxGet', { itemId: old.itemId })).kind, 'event');

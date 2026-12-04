@@ -3,11 +3,14 @@ import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { panelPath, type Database, type Transaction } from './assistant-storage.ts';
 import { effectiveLevel } from './autonomy-policy.ts';
-import { readAutonomy } from './autonomy-service.ts';
+import { readAutonomy, readGlobalAutonomy } from './autonomy-service.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
-import { eventFields, inboxTags, writeInboxItem, type InboxWrite } from './inbox-service.ts';
+import { eventFields, inboxTags, readInboxItem, writeInboxItem, type InboxWrite } from './inbox-service.ts';
 import type { memoryService } from './memory-service.ts';
+import { maxStateMemoryBlocks, maxStateMemoryChars, stateMemoryKeyPattern, type GuardState, type InboxItem } from './rpc.ts';
 import type { ThreadRoleInput, ThreadRole } from './thread-roles.ts';
+import { cachedWorkPr, lastReport, resultLaunch, type Candidate, type WorkLaunch } from './work-results.ts';
+import type { RoutineExternal } from './today-service.ts';
 
 import { rootToolNames } from './work-roles.ts';
 export { toolNames } from './work-roles.ts';
@@ -15,7 +18,8 @@ import type { PushItem } from './push-service.ts';
 type RoleOf = (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['pluginMetadata'], pluginOrigin: boolean) => ThreadRole;
 
 export function registerAssistantTools(bb: BbPluginApi, db: Database, transaction: Transaction, roleOf: RoleOf,
-  memory: ReturnType<typeof memoryService>, evaluate: (items: PushItem[]) => Promise<void>, getLocale = defaultServerLocale) {
+  memory: ReturnType<typeof memoryService>, evaluate: (items: PushItem[]) => Promise<void>, getLocale = defaultServerLocale,
+  cachedRoutine: (assistantId: string, routineId: string) => RoutineExternal | undefined = () => undefined) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_tool_writes (root TEXT NOT NULL, at INTEGER NOT NULL)');
   const localOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
   type WriteResult = { data: object; changed: boolean; tags: string[]; push?: PushItem };
@@ -60,6 +64,99 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
       push: item.kind === 'event' && item.importance === 'urgent' ? { itemId: item.id, revision: item.revision } : undefined,
       changed, tags: inboxTags };
   }
+
+  function selfStatus(assistantId: string) {
+    const profile = db.prepare('SELECT name FROM assistant_profiles WHERE id=?').get(assistantId) as { name: string };
+    const autonomy = readAutonomy(db, assistantId).state;
+    const globalState = readGlobalAutonomy(db);
+    const view = memory.list({ assistantId });
+    const activeBlocks = view.blocks.filter(block => block.active);
+    const stateBlocks = view.blocks.filter(block => block.source === 'assistant_state');
+    const routines = (db.prepare(`SELECT r.id,r.kind,r.state,json_extract(r.desired_config_json,'$.enabled') AS enabled,
+      coalesce(json_extract(r.desired_config_json,'$.name'),'bb Watch') AS name
+      FROM assistant_routines r WHERE r.assistant_id=? AND r.state NOT IN ('detached','deleted')
+      UNION ALL
+      SELECT 'pilot:' || p.id,'watcher','ready',NULL,'bb Watch' FROM assistant_profiles p
+      WHERE p.id=? AND p.watch_project_id IS NOT NULL AND p.watch_automation_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM assistant_routines r WHERE r.project_id=p.watch_project_id AND r.automation_id=p.watch_automation_id)
+      ORDER BY name,id`).all(assistantId, assistantId) as {
+        id: string; kind: 'watcher' | 'ritual'; state: string; enabled: number | null; name: string;
+      }[]).map(row => {
+        const cached = cachedRoutine(assistantId, row.id);
+        const actual = cached && cached !== 'unavailable' ? cached : null;
+        const enabled = actual?.enabled ?? row.enabled === 1;
+        const health = cached === 'unavailable' ? 'UNAVAILABLE'
+          : row.state === 'uncertain' ? 'ROUTINE_UNCERTAIN'
+          : row.state === 'failed' ? 'UNBOUND' : null;
+        return { id: row.id, kind: row.kind, name: actual?.name ?? row.name, enabled, state: row.state,
+          health, lastRunStatus: actual?.lastRunStatus ?? null };
+      });
+    return {
+      assistantId, name: profile.name, autonomyLevel: autonomy.level,
+      effectiveLevel: effectiveLevel(autonomy.level, autonomy.trippedAt), tripped: autonomy.trippedAt !== null,
+      paused: globalState.paused, allowedTellThreads: autonomy.allowedTellThreads,
+      memory: {
+        activeCount: activeBlocks.length, includedCount: view.includedIds.length,
+        omittedActiveCount: view.omittedActiveCount, usedPromptChars: view.usedPromptChars, budgetChars: 3000,
+        suggestedCount: view.blocks.filter(block => block.source === 'assistant' && !block.active).length,
+        stateCount: stateBlocks.length, stateUsedChars: stateBlocks.reduce((total, block) => total + block.body.length, 0),
+        stateMaxBlocks: maxStateMemoryBlocks, stateBudgetChars: maxStateMemoryChars,
+      },
+      routines,
+    };
+  }
+
+  function listInbox(assistantId: string, input: { status?: InboxItem['status']; kind?: InboxItem['kind']; limit?: number }) {
+    const status = input.status ?? 'open', limit = input.limit ?? 10;
+    const clauses = ['assistant_id=?', 'status=?'];
+    const args: (string | number)[] = [assistantId, status];
+    if (input.kind) { clauses.push('kind=?'); args.push(input.kind); }
+    const ids = db.prepare(`SELECT id FROM assistant_inbox_items WHERE ${clauses.join(' AND ')}
+      ORDER BY importance DESC,updated_at DESC,id ASC LIMIT ?`).all(...args, limit) as { id: string }[];
+    const totalOpenCount = (db.prepare(`SELECT count(*) AS count FROM assistant_inbox_items WHERE assistant_id=? AND status='open'`)
+      .get(assistantId) as { count: number }).count;
+    return { items: ids.map(({ id }) => {
+      const item = readInboxItem(db, id);
+      return { id: item.id, kind: item.kind, status: item.status, importance: item.importance, title: item.title,
+        evidence: item.evidence, recommendation: item.recommendation, workThreadId: item.workThreadId,
+        workOutcome: item.workOutcome, updatedAt: item.updatedAt, revision: item.revision };
+    }), totalOpenCount };
+  }
+
+  function workResult(assistantId: string, input: { itemId?: string; workThreadId?: string }) {
+    if (!input.itemId && !input.workThreadId) throw new WatchFault('INVALID_CONFIG');
+    let item: InboxItem | null = null;
+    let launch: WorkLaunch | undefined;
+    if (input.itemId) {
+      item = readInboxItem(db, input.itemId);
+      if (item.assistantId !== assistantId || item.kind !== 'work_result') throw new WatchFault('NOT_FOUND');
+      launch = resultLaunch(db, item.id);
+    }
+    if (!launch && input.workThreadId) {
+      launch = db.prepare('SELECT * FROM assistant_work_launches WHERE thread_id=? AND assistant_id=?')
+        .get(input.workThreadId, assistantId) as WorkLaunch | undefined;
+    }
+    if (!launch || launch.assistant_id !== assistantId || (input.itemId && launch.result_item_id !== input.itemId)
+      || (input.workThreadId && launch.thread_id !== input.workThreadId)) throw new WatchFault('NOT_FOUND');
+    if (!item && launch.result_item_id) {
+      const stored = readInboxItem(db, launch.result_item_id);
+      if (stored.assistantId !== assistantId) throw new WatchFault('NOT_FOUND');
+      item = stored;
+    }
+    const latest = lastReport(db, launch.request_id);
+    return {
+      itemId: item?.id ?? null, workThreadId: launch.thread_id, status: launch.observe_state,
+      workOutcome: item?.workOutcome ?? null, title: item?.title ?? null,
+      guardState: (launch.guard_state ?? (launch.autonomy_level ? 'unknown' : null)) as GuardState | null,
+      pr: cachedWorkPr(launch.pr_json),
+      latestReport: latest ? {
+        id: latest.id, seq: latest.seq, status: latest.status, summary: latest.summary,
+        artifacts: JSON.parse(latest.artifacts_json), followups: JSON.parse(latest.followups_json),
+        memoryCandidates: JSON.parse(latest.memory_json) as Candidate[], createdAt: latest.created_at,
+      } : null,
+    };
+  }
+
   bb.agents.registerTool({
     name: rootToolNames[0], description: 'Сохранить факты и рекомендацию во входящих помощника.',
     parameters: z.strictObject(eventFields),
@@ -82,6 +179,38 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     execute: (params, ctx) => execute(ctx, assistantId => {
       const { block, changed } = memory.suggest(assistantId, params);
       return { data: { blockId: block.id, revision: block.revision }, changed, tags: ['memory', assistantId] };
+    }),
+  });
+  bb.agents.registerTool({
+    name: rootToolNames[3], description: 'Прочитать компактный статус помощника, его памяти и рутин.',
+    parameters: z.strictObject({}),
+    execute: (_params, ctx) => execute(ctx, assistantId => ({ data: selfStatus(assistantId), changed: false, tags: [] })),
+  });
+  bb.agents.registerTool({
+    name: rootToolNames[4], description: 'Прочитать компактный список карточек входящих помощника.',
+    parameters: z.strictObject({
+      status: z.enum(['open', 'snoozed', 'resolved']).optional(),
+      kind: z.enum(['event', 'launch_proposal', 'work_result']).optional(),
+      limit: z.int().min(1).max(25).optional(),
+    }),
+    execute: (params, ctx) => execute(ctx, assistantId => ({ data: listInbox(assistantId, params), changed: false, tags: [] })),
+  });
+  bb.agents.registerTool({
+    name: rootToolNames[5], description: 'Прочитать полный результат рабочего треда помощника.',
+    parameters: z.strictObject({ itemId: z.string().trim().min(1).max(128).optional(), workThreadId: z.string().trim().min(1).max(128).optional() }),
+    execute: (params, ctx) => execute(ctx, assistantId => ({ data: workResult(assistantId, params), changed: false, tags: [] })),
+  });
+  bb.agents.registerTool({
+    name: rootToolNames[6], description: 'Сохранить краткое состояние помощника в выделенной памяти состояния.',
+    parameters: z.strictObject({
+      key: z.string().trim().min(1).max(64).regex(stateMemoryKeyPattern),
+      title: z.string().trim().min(1).max(80), body: z.string().trim().min(1).max(maxStateMemoryChars),
+    }),
+    execute: (params, ctx) => execute(ctx, assistantId => {
+      const { block, changed, stateUsedChars } = memory.upsertState(assistantId, params);
+      return { data: { blockId: block.id, revision: block.revision, key: block.key, stateUsedChars,
+        stateBudgetChars: maxStateMemoryChars, changed },
+        changed, tags: ['memory', assistantId] };
     }),
   });
 }

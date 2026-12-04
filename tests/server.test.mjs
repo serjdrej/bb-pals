@@ -138,7 +138,7 @@ test('v4 indexes scope dedupe by profile and keep a single active launch per ite
   block.run('second', otherId);
 });
 
-test('migration through v10 preserves the profile and all pinned SQL hashes', async t => {
+test('migration through v11 preserves the profile and all pinned SQL hashes', async t => {
   const { call, db, reload } = harness(t, { legacy: true });
   const expected = [{ ...profileInput, ...initialSop, ...initialProfile, threadId: null, avatar: null, archived: false, updatedAt: 123 }];
   assert.deepEqual(await call('list'), expected);
@@ -163,7 +163,7 @@ test('migration through v10 preserves the profile and all pinned SQL hashes', as
   assert.deepEqual(ledger(), applied064.map(row => ({ ...row, applied_at: 123 })));
   assert.deepEqual(db.prepare('SELECT * FROM assistant_profiles').all(), profile064);
   const hashes = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(r => r.statement_hash);
-  assert.equal(hashes.length, 11);
+  assert.equal(hashes.length, 12);
   assert.deepEqual(hashes, [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
@@ -176,6 +176,7 @@ test('migration through v10 preserves the profile and all pinned SQL hashes', as
     'ce54a38d86dd9a768d10b44435568896196e1fdad6c2879506e2163f8168874c',
     '48dffd4c088a99c9c5795e6d565fc8096eee4ba6c92a816f431a01c1871636e2',
     '7ddfd905994542008f555cb97dc73ba3ad395cccdec9470af267db66c1ef7796',
+    '5e4ceafd8067d60625ea70effd1de42e6e83ea4fccac653b298642a5eac195e0',
   ]);
 });
 

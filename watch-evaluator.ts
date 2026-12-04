@@ -1,6 +1,7 @@
 import type { Locale } from './i18n.ts';
 import { serverText } from './server-i18n.ts';
 import type { DryReport, WatchAlert, WatchConfig, WatchErrorCode } from './rpc.ts';
+import { collectV2, compareV2Maps, WatchV2Error, type BranchState, type TagState, type V2SnapshotMaps } from './watcher-v2.ts';
 
 type Release = { tag: string; url: string };
 type Pull = {
@@ -14,22 +15,28 @@ type Pull = {
 
 export type WatchSample = {
   pulls: Record<string, Pull>;
+  tags?: Record<string, TagState[]>;
+  branches?: Record<string, BranchState>;
+  repoPulls?: Record<string, Record<string, Pull>>;
 } & (
   | { release: Release; releases?: never }
   | { release?: Release; releases: Record<string, Release | null> }
 );
 
 export type WatchSnapshot = WatchSample & {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   checkedAt: string;
   lastAlertAt: string | null;
 };
 
 type ReleaseObject = { repo: string; url: string };
 type PullObject = ReleaseObject & { number: number };
+type BranchObject = ReleaseObject & { branch: string };
 type PullState = Pull['state'];
 export type WatchEvent =
-  | { kind: 'release'; object: ReleaseObject; evidence: { tag: string } }
+  | { kind: 'release' | 'tag'; object: ReleaseObject; evidence: { tag: string } }
+  | { kind: 'branch_commits'; object: BranchObject; evidence: { from: string; to: string; count: number; subjects: string[] } }
+  | { kind: 'pr_opened'; object: PullObject; evidence: { head: string } }
   | { kind: 'merged'; object: PullObject; evidence: { from: PullState; to: 'MERGED' } }
   | { kind: 'closed'; object: PullObject; evidence: { from: PullState; to: 'CLOSED' } }
   | { kind: 'changes_requested'; object: PullObject; evidence: { reviewIds: string[] } }
@@ -166,18 +173,31 @@ function isTimestamp(value: unknown): value is string {
   return Number.isFinite(+parsed) && parsed.toISOString().slice(0, 19) === value.slice(0, 19);
 }
 
+function repoPath(value: unknown, repo: string) {
+  if (!isRepoUrl(value, repo)) return null;
+  try {
+    const url = new URL(value as string);
+    if (url.search || url.hash) return null;
+    return decodeURIComponent(url.pathname.split('/').slice(3).join('/'));
+  } catch { return null; }
+}
+
 function isRelease(value: unknown, repo: string): value is Release {
-  return isObject(value) && typeof value.tag === 'string' && value.tag.length > 0 && isRepoUrl(value.url, repo);
+  if (!isObject(value) || typeof value.tag !== 'string' || value.tag.length === 0) return false;
+  const path = repoPath(value.url, repo);
+  return path !== null && path.startsWith('releases/tag/') && path.slice('releases/tag/'.length) === value.tag;
 }
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(entry => typeof entry === 'string');
 }
 
-function isPullSnapshot(value: unknown, repo: string): value is Pull {
-  return isObject(value) && pullStates.has(value.state) && isRepoUrl(value.url, repo)
-    && typeof value.head === 'string' && value.head.length > 0 && typeof value.reviewDecision === 'string'
-    && isStringArray(value.changesRequested) && isStringArray(value.failures);
+function isPullSnapshot(value: unknown, repo: string, number?: number): value is Pull {
+  if (!isObject(value) || !pullStates.has(value.state) || typeof value.head !== 'string' || value.head.length === 0
+    || typeof value.reviewDecision !== 'string' || !isStringArray(value.changesRequested) || !isStringArray(value.failures)) return false;
+  const path = repoPath(value.url, repo);
+  const match = path && /^pull\/([1-9]\d*)$/.exec(path);
+  return match !== null && match !== undefined && (number === undefined || Number(match[1]) === number);
 }
 
 function isUnique(values: string[]) {
@@ -194,26 +214,43 @@ function parseJson(contents: NonNullable<FileContents>, limit: number, code: Err
   }
 }
 
+function isBranch(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(value)
+    && !value.includes('..') && !value.includes('@{') && !value.endsWith('.') && !value.endsWith('.lock')
+    && value.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
 /** Parse a sidecar verbatim, or select the built-in targets when it is absent. */
 export function parseWatchConfig(contents: FileContents): WatchConfig {
   if (contents === null) return structuredClone(defaultConfig);
   const config = parseJson(contents, configLimit, 'INVALID_CONFIG');
-  if (!hasKeys(config, ['version', 'releases', 'pulls']) || config.version !== 1
-      || !Array.isArray(config.releases) || config.releases.length > 10
-      || !Array.isArray(config.pulls) || config.pulls.length > 30
-      || config.releases.length + config.pulls.length === 0
-      || !config.releases.every(isRepo) || !isUnique(config.releases)
-      || !config.pulls.every((pull): pull is WatchConfig['pulls'][number] => hasKeys(pull, ['repo', 'number']) && isRepo(pull.repo) && isPullNumber(pull.number))
-      || !isUnique(config.pulls.map(pullRef))) {
-    throw new WatchError('INVALID_CONFIG');
+  const validPulls = (pulls: unknown): pulls is WatchConfig['pulls'] => Array.isArray(pulls) && pulls.length <= 30
+    && pulls.every((pull): pull is WatchConfig['pulls'][number] => hasKeys(pull, ['repo', 'number']) && isRepo(pull.repo) && isPullNumber(pull.number))
+    && isUnique(pulls.map(pullRef));
+  if (hasKeys(config, ['version', 'releases', 'pulls']) && config.version === 1
+      && Array.isArray(config.releases) && config.releases.length <= 10
+      && config.releases.length + (Array.isArray(config.pulls) ? config.pulls.length : 0) > 0
+      && config.releases.every(isRepo) && isUnique(config.releases) && validPulls(config.pulls)) {
+    return { version: 1, releases: config.releases, pulls: config.pulls };
   }
-  return { version: config.version, releases: config.releases, pulls: config.pulls };
+  if (hasKeys(config, ['version', 'releases', 'tags', 'branches', 'pulls', 'repoPulls']) && config.version === 2
+      && Array.isArray(config.releases) && config.releases.length <= 10 && config.releases.every(isRepo) && isUnique(config.releases)
+      && Array.isArray(config.tags) && config.tags.length <= 10 && config.tags.every(isRepo) && isUnique(config.tags)
+      && Array.isArray(config.repoPulls) && config.repoPulls.length <= 10 && config.repoPulls.every(isRepo) && isUnique(config.repoPulls)
+      && Array.isArray(config.branches) && config.branches.length <= 10
+      && config.branches.every((target): target is { repo: string; branch: string } => hasKeys(target, ['repo', 'branch']) && isRepo(target.repo) && isBranch(target.branch))
+      && isUnique(config.branches.map(target => target.repo.toLowerCase() + '@' + target.branch))
+      && validPulls(config.pulls)) {
+    const total = config.releases.length + config.tags.length + config.branches.length + config.pulls.length + config.repoPulls.length;
+    if (total > 0 && total <= 40) return config as WatchConfig;
+  }
+  throw new WatchError('INVALID_CONFIG');
 }
 
 function parseSnapshot(contents: FileContents): WatchSnapshot | null {
   if (contents === null) return null;
   const snapshot = parseJson(contents, snapshotLimit, 'INVALID_SNAPSHOT');
-  if (!isObject(snapshot) || snapshot.schemaVersion !== 1 || !isTimestamp(snapshot.checkedAt)
+  if (!isObject(snapshot) || (snapshot.schemaVersion !== 1 && snapshot.schemaVersion !== 2) || !isTimestamp(snapshot.checkedAt)
       || (snapshot.lastAlertAt !== null && !isTimestamp(snapshot.lastAlertAt))
       || !isObject(snapshot.pulls) || (!Object.hasOwn(snapshot, 'release') && !Object.hasOwn(snapshot, 'releases'))
       || (Object.hasOwn(snapshot, 'release') && !isRelease(snapshot.release, legacyRepo))) {
@@ -227,9 +264,28 @@ function parseSnapshot(contents: FileContents): WatchSnapshot | null {
   }
   if (!isUnique(Object.keys(snapshot.pulls)) || !Object.entries(snapshot.pulls).every(([ref, pull]) => {
     const target = parsePullRef(ref);
-    return target && isPullSnapshot(pull, target.repo);
+    return target && isPullSnapshot(pull, target.repo, target.number);
   })) {
     throw new WatchError('INVALID_SNAPSHOT');
+  }
+  if (snapshot.schemaVersion === 2) {
+    if (!Object.hasOwn(snapshot, 'tags') && !Object.hasOwn(snapshot, 'branches') && !Object.hasOwn(snapshot, 'repoPulls'))
+      throw new WatchError('INVALID_SNAPSHOT');
+    const validTags = !Object.hasOwn(snapshot, 'tags') || (isObject(snapshot.tags) && Object.entries(snapshot.tags).every(([repo, values]) =>
+      isRepo(repo) && Array.isArray(values) && values.length <= 5 && values.every(value => isRelease(value, repo))));
+    const validBranches = !Object.hasOwn(snapshot, 'branches') || (isObject(snapshot.branches) && Object.entries(snapshot.branches).every(([key, value]) => {
+      const at = key.lastIndexOf('@');
+      const repo = key.slice(0, at), branch = key.slice(at + 1);
+      return at > 0 && isRepo(repo) && isBranch(branch) && isObject(value)
+        && typeof value.headOid === 'string' && /^[a-f0-9]{40}$/i.test(value.headOid) && repoPath(value.url, repo) === 'tree/' + branch
+        && Array.isArray(value.commits) && value.commits.length <= 5
+        && value.commits.every(commit => isObject(commit) && typeof commit.oid === 'string' && /^[a-f0-9]{40}$/i.test(commit.oid)
+          && typeof commit.subject === 'string' && commit.subject.length <= 180);
+    }));
+    const validRepoPulls = !Object.hasOwn(snapshot, 'repoPulls') || (isObject(snapshot.repoPulls) && Object.entries(snapshot.repoPulls).every(([repo, values]) =>
+      isRepo(repo) && isObject(values) && Object.entries(values).every(([number, pull]) => isPullNumber(Number(number)) && String(Number(number)) === number
+        && isPullSnapshot(pull, repo, Number(number)))));
+    if (!validTags || !validBranches || !validRepoPulls) throw new WatchError('INVALID_SNAPSHOT');
   }
   return snapshot as WatchSnapshot;
 }
@@ -278,7 +334,23 @@ function compareSnapshots(previous: WatchSample | null, current: WatchSample): W
       alerts.push({ kind: 'ci_failed', object, evidence: { head: pr.head, failures: pr.failures } });
     }
   }
-  return alerts;
+  if (current.tags || current.branches || current.repoPulls) {
+    const maps = (sample: WatchSample): V2SnapshotMaps => ({
+      releases: sample.releases ?? {}, pulls: sample.pulls as V2SnapshotMaps['pulls'],
+      tags: sample.tags ?? {}, branches: sample.branches ?? {}, repoPulls: (sample.repoPulls ?? {}) as V2SnapshotMaps['repoPulls'],
+    });
+    alerts.push(...compareV2Maps(maps(current), maps(previous), 'checkedAt') as unknown as WatchEvent[]);
+  }
+  const deduped: WatchEvent[] = [], seen = new Set<string>();
+  for (const alert of alerts) {
+    const number = 'number' in alert.object ? alert.object.number : null;
+    const key = number === null ? null : `${alert.object.repo.toLowerCase()}#${number}:${alert.kind}`;
+    if (key === null || !seen.has(key)) {
+      if (key !== null) seen.add(key);
+      deduped.push(alert);
+    }
+  }
+  return deduped;
 }
 
 function alertMessage({ kind, object, evidence }: WatchEvent, locale: Locale) {
@@ -289,6 +361,14 @@ function alertMessage({ kind, object, evidence }: WatchEvent, locale: Locale) {
       const label = repo.toLowerCase() === legacyRepo ? 'bb' : repo;
       return serverText(locale, 'Вышел {link}. Посмотреть изменения и решить, когда обновить сервер.', { link: `[${label} ${evidence.tag}](${url})` });
     }
+    case 'tag':
+      return serverText(locale, 'Вышел тег {link}. Проверьте изменения перед обновлением.', { link: `[${repo} ${evidence.tag}](${url})` });
+    case 'branch_commits':
+      return serverText(locale, 'Ветка {link} получила новые коммиты ({count}): {subjects}', {
+        link: `[${repo}@${object.branch}](${url})`, count: evidence.count,
+        subjects: evidence.subjects.slice(0, 5).join('; ') || evidence.to.slice(0, 7),
+      });
+    case 'pr_opened': return serverText(locale, 'Открыт {link}. Проверьте новый PR.', { link });
     case 'merged': return serverText(locale, '{link} принят. Для локального форка проверьте, когда изменение попадёт в релиз.', { link });
     case 'closed': return serverText(locale, '{link} закрыт без слияния. Проверьте причину закрытия.', { link });
     case 'changes_requested': return serverText(locale, '{link} получил запрос на правки. Откройте замечания ревью.', { link });
@@ -298,6 +378,14 @@ function alertMessage({ kind, object, evidence }: WatchEvent, locale: Locale) {
 
 const asAlert = (event: WatchEvent, locale: Locale): WatchAlert => ({ kind: event.kind, ...event.object, text: alertMessage(event, locale) });
 
+export function compareWatchEvents(previous: WatchSample | null, current: WatchSample): WatchEvent[] {
+  return compareSnapshots(previous, current);
+}
+
+export function alertForEvent(event: WatchEvent, locale: Locale = 'en'): WatchAlert {
+  return asAlert(event, locale);
+}
+
 export function evaluateAlerts(previous: WatchSample | null, current: WatchSample, locale: Locale = 'en'): WatchAlert[] {
   return compareSnapshots(previous, current).map(event => asAlert(event, locale));
 }
@@ -306,7 +394,7 @@ export function findAlerts(previous: WatchSample, current: WatchSample, locale: 
   return evaluateAlerts(previous, current, locale).map(alert => alert.text);
 }
 
-function decodePull(pr: unknown, repo: string): Pull {
+function decodePull(pr: unknown, repo: string, number?: number): Pull {
   if (!isObject(pr) || !Array.isArray(pr.reviews) || !Array.isArray(pr.statusCheckRollup)
       || !pr.reviews.every(review => isObject(review) && typeof review.state === 'string'
         && (review.state !== 'CHANGES_REQUESTED' || typeof review.id === 'string'))
@@ -324,7 +412,7 @@ function decodePull(pr: unknown, repo: string): Pull {
       .filter(check => failedChecks.has(check.conclusion ?? check.state))
       .map(check => check.name ?? check.context ?? 'CI'))].sort(),
   };
-  if (!isPullSnapshot(pull, repo)) throw new WatchError('GITHUB');
+  if (!isPullSnapshot(pull, repo, number)) throw new WatchError('GITHUB');
   return pull;
 }
 
@@ -362,7 +450,7 @@ async function collect(config: WatchConfig, runGh: DryRunDependencies['runGh'], 
     ...config.pulls.map(target => async () => {
       const { repo, number } = target;
       const ref = pullRef(target);
-      pulls[ref] = decodePull(await github(['pr', 'view', String(number), '--repo', repo, '--json', prFields], ref), repo);
+      pulls[ref] = decodePull(await github(['pr', 'view', String(number), '--repo', repo, '--json', prFields], ref), repo, number);
     }),
   ];
 
@@ -415,9 +503,30 @@ async function evaluate({ readConfig, readSnapshot, runGh }: DryRunDependencies,
   if (options.signal?.aborted) throw new WatchError('TIMEOUT');
   const config = parseWatchConfig(await readInput(readConfig, 'INVALID_CONFIG'));
   const previous = parseSnapshot(await readInput(readSnapshot, 'INVALID_SNAPSHOT'));
-  const legacyFormat = isDefaultConfig(config);
-  const { releases, pulls } = await collect(legacyFormat ? defaultConfig : config, runGh, options);
+  const legacyFormat = config.version === 1 && isDefaultConfig(config);
   const checkedAt = (options.now?.() ?? new Date()).toISOString();
+  if (config.version === 2) {
+    const runner = async (args: string[]) => {
+      try {
+        return await runGh(args, {
+          signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? deadlineMs),
+          timeoutMs: Math.min(options.timeoutMs ?? deadlineMs, githubTimeoutMs),
+        });
+      } catch (error) {
+        const timedOut = options.signal?.aborted || (error as NodeJS.ErrnoException | null)?.code === 'ETIMEDOUT';
+        if (timedOut) throw new WatchV2Error('TIMEOUT', 'Timed out waiting for GitHub data.');
+        throw error;
+      }
+    };
+    const maps = await collectV2(config, runner);
+    const current: WatchSample = { ...maps, pulls: maps.pulls as WatchSample['pulls'], repoPulls: maps.repoPulls as WatchSample['repoPulls'] };
+    const events = compareSnapshots(previous, current);
+    return { previous, checkedAt, events, targets: {
+      releases: config.releases.length, pulls: config.pulls.length, tags: config.tags.length,
+      branches: config.branches.length, repoPulls: config.repoPulls.length,
+    } };
+  }
+  const { releases, pulls } = await collect(legacyFormat ? defaultConfig : config, runGh, options);
   const legacyRelease = releases[legacyRepo];
   const current = legacyFormat && legacyRelease ? { release: legacyRelease, pulls } : { releases, pulls };
   const events = compareSnapshots(previous, current);
@@ -456,14 +565,31 @@ function identifier(value: unknown, prefix: string): value is string {
 }
 
 function validEvent({ kind, object, evidence }: Record<'kind' | 'object' | 'evidence', unknown>) {
-  if (!hasKeys(object, kind === 'release' ? ['repo', 'url'] : ['repo', 'number', 'url'])
-    || !isRepo(object.repo) || !boundedString(object.url, 2048) || !isRepoUrl(object.url, object.repo)) return false;
+  const releaseLike = kind === 'release' || kind === 'tag';
+  const keys = releaseLike ? ['repo', 'url'] : kind === 'branch_commits' ? ['repo', 'branch', 'url'] : ['repo', 'number', 'url'];
+  if (!hasKeys(object, keys) || !isRepo(object.repo) || !boundedString(object.url, 2048) || !isRepoUrl(object.url, object.repo)) return false;
   const url = new URL(object.url);
   if (url.search || url.hash) return false;
   const target = url.pathname.split('/').slice(3).join('/');
-  if (kind === 'release') {
-    return hasKeys(evidence, ['tag']) && boundedString(evidence.tag, 256)
-      && target.startsWith('releases/tag/') && decodeURIComponent(target.slice('releases/tag/'.length)) === evidence.tag;
+  if (releaseLike) {
+    try {
+      return hasKeys(evidence, ['tag']) && boundedString(evidence.tag, 256)
+        && target.startsWith('releases/tag/') && decodeURIComponent(target.slice('releases/tag/'.length)) === evidence.tag;
+    } catch { return false; }
+  }
+  if (kind === 'branch_commits') {
+    const compare = /^compare\/([0-9a-f]{7,40})\.\.\.([0-9a-f]{7,40})$/.exec(target);
+    return isBranch(object.branch) && compare !== null
+      && hasKeys(evidence, ['from', 'to', 'count', 'subjects']) && typeof evidence.from === 'string' && typeof evidence.to === 'string'
+      && /^[a-f0-9]{40}$/i.test(evidence.from) && /^[a-f0-9]{40}$/i.test(evidence.to)
+      && evidence.from.startsWith(compare[1]) && evidence.to.startsWith(compare[2])
+      && typeof evidence.count === 'number' && Number.isInteger(evidence.count) && evidence.count >= 0 && evidence.count <= 5
+      && Array.isArray(evidence.subjects) && evidence.subjects.length <= evidence.count
+      && evidence.subjects.every(subject => boundedString(subject, 180));
+  }
+  if (kind === 'pr_opened') {
+    return hasKeys(evidence, ['head']) && typeof evidence.head === 'string' && /^[a-f0-9]{40}$/i.test(evidence.head)
+      && 'number' in object && isPullNumber(object.number) && target === `pull/${object.number}`;
   }
   if (!('number' in object) || !isPullNumber(object.number) || target !== `pull/${object.number}`) return false;
   const strings = (items: unknown, max: number): items is string[] => Array.isArray(items) && items.length <= 256
@@ -490,7 +616,7 @@ function validBatch(batch: unknown): batch is WatchBatch {
     && identifier(batch.recipientThreadId, 'thr_') && isTimestamp(batch.checkedAt)
     && Array.isArray(batch.events) && batch.events.length > 0 && batch.events.length <= 100
     && batch.events.every(event => hasKeys(event, ['kind', 'object', 'evidence']) && validEvent(event))
-    && new Set(batch.events.map(event => JSON.stringify([event.object.repo.toLowerCase(), event.object.number, event.kind])))
+    && new Set(batch.events.map(event => JSON.stringify([event.object.repo.toLowerCase(), event.object.number ?? null, 'branch' in event.object ? event.object.branch : null, 'tag' in event.evidence ? event.evidence.tag : null, event.kind])))
       .size === batch.events.length;
 }
 

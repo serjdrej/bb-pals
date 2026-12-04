@@ -3,12 +3,14 @@ import type { AssistantBlueprint } from './rpc.ts';
 
 type Seed = AssistantBlueprint['memory'][number];
 
-// The caller supplies the same SQLite order for both the editor and configure.
-export function buildInstructions(profile: Pick<AssistantBlueprint['profile'], 'name' | 'instructions'>, blocks: (Seed & { id: string })[], locale: Locale = 'ru') {
+// State cursors keep their relative order but never crowd out user-curated notes.
+export function buildInstructions(profile: Pick<AssistantBlueprint['profile'], 'name' | 'instructions'>,
+  blocks: (Seed & { id: string; source?: 'user' | 'assistant' | 'assistant_state' })[], locale: Locale = 'ru') {
   const base = [t(locale, 'memoryPalIdentity', { name: JSON.stringify(profile.name.slice(0, 80)) }), profile.instructions.slice(0, 3500)].filter(Boolean).join('\n\n');
   const includedIds: string[] = [];
   let memory = '', omittedActiveCount = 0;
-  for (const block of blocks) {
+  const prioritized = [...blocks.filter(block => block.source !== 'assistant_state'), ...blocks.filter(block => block.source === 'assistant_state')];
+  for (const block of prioritized) {
     if (!block.active) continue;
     const { key, title, body } = block;
     const entry = (memory ? '\n' : '\n\n' + t(locale, 'memoryForReference') + '\n') + JSON.stringify({ key, title, body });

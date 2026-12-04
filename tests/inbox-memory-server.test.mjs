@@ -9,6 +9,7 @@ import { autonomyToolNames } from '../work-roles.ts';
 const owner = { assistantId };
 const second = 'asst_00000000-0000-4000-8000-000000000002';
 const names = ['bb_pals_inbox_upsert', 'bb_pals_propose_thread', 'bb_pals_memory_suggest'];
+const newRootNames = ['bb_pals_self_status', 'bb_pals_inbox_list', 'bb_pals_work_result_get', 'bb_pals_memory_upsert_state'];
 const event = { key: 'checks', title: 'Проверки', evidence: 'CI failed' };
 const proposal = { key: event.key, title: 'Обновить CI', objective: 'Investigate', expectedResult: 'Green build' };
 const note = { key: 'lang', title: 'Язык', body: 'Русский' };
@@ -55,9 +56,9 @@ async function setup(t) {
 
 test('native registration, trusted owner and cancellation across the SDK boundary', async t => {
   const h = await setup(t);
-  assert.deepEqual([...h.tools.keys()], [...names, 'bb_pals_work_report',
+  assert.deepEqual([...h.tools.keys()], [...names, ...newRootNames, 'bb_pals_work_report',
     ...Object.values(autonomyToolNames), 'bb_pals_catalog_summary', 'bb_pals_blueprint_set']);
-  assert.deepEqual(h.configure({ thread: h.root, pluginMetadata: owner }).tools, [...names, autonomyToolNames.status]);
+  assert.deepEqual(h.configure({ thread: h.root, pluginMetadata: owner }).tools, [...names, ...newRootNames, autonomyToolNames.status]);
   const params = [event, proposal, note];
   for (const [i, name] of names.entries()) {
     for (const field of ['threadId', 'assistantId', 'source', 'permissionMode']) {

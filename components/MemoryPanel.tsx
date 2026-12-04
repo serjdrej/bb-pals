@@ -19,7 +19,7 @@ function noteFields({ title, body, active, pinned }: Fields): Fields {
 }
 
 function author(block: MemoryBlock, t: Translate) {
-  return block.source === 'assistant' ? t('pal') : t('user');
+  return block.source === 'assistant' ? t('pal') : block.source === 'assistant_state' ? t('stateMemory') : t('user');
 }
 
 function BlockForm({ editor, busy, onFields, onSubmit, onCancel, onRebase }: {

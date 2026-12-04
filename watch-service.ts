@@ -96,6 +96,9 @@ function readOptional(directory: string, name: string, limit: number, staging = 
 
 const titles = {
   release: 'Вышел релиз',
+  tag: 'Вышел тег',
+  branch_commits: 'Новые коммиты',
+  pr_opened: 'Открыт PR',
   merged: 'PR принят',
   closed: 'PR закрыт без слияния',
   changes_requested: 'Запрошены правки',
@@ -116,8 +119,19 @@ export function watchInboxEvent(event: WatchEvent, transitionId: string, locale:
   let evidence;
   switch (event.kind) {
     case 'release':
+    case 'tag':
       identity.push(event.evidence.tag);
       evidence = serverText(locale, 'Тег {tag}', { tag: event.evidence.tag });
+      break;
+    case 'branch_commits':
+      identity.push(event.evidence.to);
+      evidence = serverText(locale, 'Ветка {branch}: {count}. {subjects}', {
+        branch: event.object.branch, count: event.evidence.count, subjects: event.evidence.subjects.join('; '),
+      });
+      break;
+    case 'pr_opened':
+      identity.push(event.evidence.head.toLowerCase());
+      evidence = serverText(locale, 'Head {head}', { head: event.evidence.head.toLowerCase() });
       break;
     case 'ci_failed': {
       const head = event.evidence.head.toLowerCase();
