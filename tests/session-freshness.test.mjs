@@ -347,3 +347,13 @@ test('an SOP edit still strands a session that carries a content digest', async 
   await h.edit('Обновлённый SOP');
   assert.equal((await h.status()).status, 'stale');
 });
+
+test('a pre-upgrade fresh session backfills its missing content digest', async t => {
+  const h = await startedFreshRoot(t);
+  const before = await h.status();
+  assert.equal(before.status, 'fresh');
+  h.db.prepare('UPDATE assistant_root_sessions SET content_digest=NULL WHERE assistant_id=?').run(assistantId);
+  const upgraded = await h.status();
+  assert.equal(upgraded.status, 'fresh');
+  assert.ok(h.db.prepare('SELECT content_digest FROM assistant_root_sessions WHERE assistant_id=?').get(assistantId).content_digest);
+});

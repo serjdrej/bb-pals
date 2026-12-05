@@ -43,8 +43,8 @@ function asDraft(settings: Saved) {
 }
 type Draft = ReturnType<typeof asDraft>;
 
-function AutonomyForm({ assistantId, settings, refetch, headingId }: {
-  assistantId: string; settings: Settings; refetch(): Promise<void>; headingId: string;
+function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }: {
+  assistantId: string; settings: Settings; refetch(): Promise<void>; headingId: string; projectName: string | null;
 }) {
   const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
@@ -64,6 +64,9 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
   const promotion = elevated && autonomyRanks[draft.level] > autonomyRanks[latest.level];
   const warningKey = environmentWarnings[settings.availability.status];
   const warning = warningKey && t(warningKey);
+  const projectLabel = settings.availability.projectId
+    ? projectName ? `${projectName} (${settings.availability.projectId})` : settings.availability.projectId
+    : '—';
 
   function edit(change: Partial<Draft>) {
     setEdits({ ...draft, ...change });
@@ -170,12 +173,15 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
         <span><strong>{level}</strong> · {t(description)}</span>
       </label>)}
       {elevated && warning && <div className="assistants-query-error">
+        {settings.availability.projectId && <p className="assistants-hint">
+          {t('autonomyRootProject', { projectId: projectLabel })}
+        </p>}
         <p className="assistants-hint" role="status">{warning}</p>
         <button type="button" className="assistants-button" onClick={() => void refetch()}>{t('checkAvailability')}</button>
       </div>}
       {promotion && <label className="assistants-snooze-option">
         <input type="checkbox" checked={draft.confirm} onChange={event => edit({ confirm: event.target.checked })} />
-        {t('confirmAutoLaunch')}
+        {t(draft.level === 'L3' ? 'confirmAutoLaunchL3' : 'confirmAutoLaunchL2', { projectId: projectLabel })}
       </label>}
     </fieldset>
     <fieldset className="assistants-autonomy-group" disabled={busy}>
@@ -249,6 +255,7 @@ export function AutonomySettings({ assistantId, now }: { assistantId: string; no
   const { t, rpcMessage } = useLocale();
   const headingId = useId();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'autonomyGet', input: { assistantId } });
+  const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {} });
   const settings = query.data?.ok ? query.data.data : null;
   const refreshedDay = useRef<string | null>(null);
   const { refetch } = query;
@@ -264,7 +271,8 @@ export function AutonomySettings({ assistantId, now }: { assistantId: string; no
   const error = query.data?.ok === false ? rpcMessage(query.data) : query.error ? t('autonomyLoadFailed') : '';
   return <section className="assistants-autonomy-settings" aria-labelledby={headingId}>
     <h2 id={headingId} className="assistants-page-title">{t('autonomy')}</h2>
-    {settings && <AutonomyForm assistantId={assistantId} settings={settings} refetch={refetch} headingId={headingId} />}
+    {settings && <AutonomyForm assistantId={assistantId} settings={settings} refetch={refetch} headingId={headingId}
+      projectName={catalog.data?.projects.find(project => project.id === settings.availability.projectId)?.name ?? null} />}
     {error && <div className="assistants-query-error">
       <p role="alert" className="assistants-error">{error}</p>
       <button type="button" className="assistants-button" disabled={query.isFetching} onClick={() => void refetch()}>{t('retry')}</button>

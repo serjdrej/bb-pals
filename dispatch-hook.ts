@@ -3,7 +3,7 @@ import type { BbPluginApi, MessageDispatchHookContext, MessageDispatchHookDecisi
 import type { Database, Transaction } from './assistant-storage.ts';
 import { autonomyRanks, effectiveLevel, localDayStartMs, type AutonomyLevel } from './autonomy-policy.ts';
 import { readGlobalAutonomy } from './autonomy-service.ts';
-import { recordDecision } from './decision-log.ts';
+import { recordDecision, type NewDecision } from './decision-log.ts';
 import { parseAllowedTellThreadsJson } from './rpc.ts';
 
 export const ticketTtlMs = 120_000;
@@ -35,7 +35,7 @@ export function activeAutonomySlots(db: Database, excludeDecision: string | null
 type Binding = {
   id: string; level: AutonomyLevel; trippedAt: number | null; allowedTellThreads: string[];
   egressScope: 'allowlist_and_children' | 'project' | 'any'; dailyEgressLimit: number;
-  rootThreadId: string; projectId: string | null; timezone: string | null;
+  rootThreadId: string | null; projectId: string | null; timezone: string | null;
 };
 type ThreadInfo = { id: string; parentThreadId: string | null; projectId: string };
 
@@ -50,21 +50,21 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
   const binding = db.prepare(`SELECT p.id, p.autonomy_level AS level, p.autonomy_tripped_at AS trippedAt,
       p.allowed_tell_threads_json AS allowedTellThreadsJson,
       p.autonomy_egress_scope AS egressScope, p.autonomy_daily_egress_limit AS dailyEgressLimit,
-      NULL AS projectId, p.push_timezone AS timezone
+      p.root_thread_id AS rootThreadId, NULL AS projectId, p.push_timezone AS timezone
     FROM assistant_profiles p WHERE p.root_thread_id=?
     UNION ALL
     SELECT p.id, min(p.autonomy_level,l.autonomy_level),
       CASE WHEN l.guard_state='tripped' THEN l.guard_checked_at ELSE p.autonomy_tripped_at END,
       p.allowed_tell_threads_json, p.autonomy_egress_scope, p.autonomy_daily_egress_limit,
-      l.project_id, p.push_timezone
+      p.root_thread_id AS rootThreadId, l.project_id, p.push_timezone
     FROM assistant_work_launches l JOIN assistant_profiles p ON p.id=l.assistant_id
       LEFT JOIN assistant_decisions d ON d.id=l.decision_id AND d.outcome='allowed'
     WHERE l.autonomy_level IS NOT NULL AND ((l.state='linked' AND l.thread_id=?) OR
       (l.state='submitting' AND d.thread_id=?)) LIMIT 1`);
   const findBinding = (id: string): Binding | undefined => {
     const row = binding.get(id, id, id) as
-      (Omit<Binding, 'allowedTellThreads' | 'rootThreadId'> & { allowedTellThreadsJson: string }) | undefined;
-    return row && { ...row, rootThreadId: id, allowedTellThreads: parseAllowedTellThreadsJson(row.allowedTellThreadsJson) };
+      (Omit<Binding, 'allowedTellThreads'> & { allowedTellThreadsJson: string }) | undefined;
+    return row && { ...row, allowedTellThreads: parseAllowedTellThreadsJson(row.allowedTellThreadsJson) };
   };
 
   // message.dispatch runs under a server-wide lock, so parent resolution relies on
@@ -89,8 +89,8 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
       const thread = await bb.sdk.threads.get({ threadId: id, signal: AbortSignal.timeout(1500) });
       warm(thread);
       return threads.get(id)?.thread ?? null;
-    } catch {
-      remember(id, null);
+    } catch (error) {
+      if ((error as { status?: number } | null)?.status === 404) remember(id, null);
       return null;
     }
   }
@@ -115,44 +115,69 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
 
   async function projectOf(sender: Binding): Promise<string | null> {
     if (sender.projectId) return sender.projectId;
+    if (!sender.rootThreadId) return null;
     return (await lookupThread(sender.rootThreadId))?.projectId ?? null;
   }
 
   // A human writing into any thread of either Pal resets their bot-to-bot streak.
   const humanResetAt = new Map<string, number>();
-  function noteHumanActivity(threadId: string) {
-    const owner = findBinding(threadId);
+  async function noteHumanActivity(threadId: string) {
+    const owner = await resolveBinding(threadId);
     if (owner) humanResetAt.set(owner.id, now());
   }
 
-  function pairLoopReached(sender: Binding, targetOwner: Binding, at: number): boolean {
-    const since = Math.max(at - botLoopWindowMs, humanResetAt.get(sender.id) ?? 0, humanResetAt.get(targetOwner.id) ?? 0);
-    const rows = db.prepare(`SELECT assistant_id,thread_id FROM assistant_decisions
+  function pairLoopReached(sender: Binding, targetOwner: Binding, at: number,
+    pending: { senderId: string; targetId: string }[] = []): boolean {
+    const windowStart = at - botLoopWindowMs;
+    const resetAt = Math.max(humanResetAt.get(sender.id) ?? 0, humanResetAt.get(targetOwner.id) ?? 0);
+    const rows = db.prepare(`SELECT assistant_id,thread_id,created_at,
+        json_extract(metadata_json,'$.targetAssistantId') AS targetAssistantId
+      FROM assistant_decisions
       WHERE action='egress' AND outcome='allowed' AND created_at>=? AND assistant_id IN (?,?)
-      ORDER BY created_at DESC,id DESC LIMIT 20`).all(since, sender.id, targetOwner.id) as
-      { assistant_id: string; thread_id: string | null }[];
-    let consecutive = 0;
-    for (const row of rows) {
-      const otherId = row.assistant_id === sender.id ? targetOwner.id : sender.id;
-      if (!row.thread_id || findBinding(row.thread_id)?.id !== otherId) continue;
-      consecutive += 1;
-      if (consecutive >= maxConsecutiveBotTells) return true;
+      ORDER BY created_at DESC,id DESC LIMIT 20`).all(windowStart, sender.id, targetOwner.id) as
+      { assistant_id: string; thread_id: string | null; created_at: number; targetAssistantId: string | null }[];
+    let forward = 0;
+    let backward = 0;
+    function count(from: string, to: string | undefined) {
+      if (from === sender.id && to === targetOwner.id) forward += 1;
+      if (from === targetOwner.id && to === sender.id) backward += 1;
     }
-    return false;
+    for (const row of rows) {
+      if (row.created_at <= resetAt) continue;
+      const targetId = row.targetAssistantId ?? (row.thread_id ? findBinding(row.thread_id)?.id : undefined);
+      count(row.assistant_id, targetId);
+    }
+    for (const event of pending) count(event.senderId, event.targetId);
+    return forward > 0 && backward > 0 && forward + backward >= maxConsecutiveBotTells + 1;
   }
 
-  async function egress(threadId: string, thread: ThreadInfo & { projectId: string }, senderThreadId: string,
-    sender: Binding, paused: boolean, epoch: number): Promise<MessageDispatchHookDecision> {
-    const at = now();
+  type BatchState = {
+    usedToday: Map<string, number>;
+    pairEvents: { senderId: string; targetId: string }[];
+  };
+  type EvaluatedMessage = {
+    decision: MessageDispatchHookDecision;
+    record?: NewDecision;
+    pairEvent?: { senderId: string; targetId: string };
+  };
+  type PreparedMessage =
+    | { kind: 'proceed' }
+    | { kind: 'egress'; threadId: string; thread: ThreadInfo & { projectId: string }; senderThreadId: string;
+        sender: Binding; projectId: string | null; targetOwner: Binding | undefined }
+    | { kind: 'automation'; threadId: string; senderThreadId: string | null | undefined; originPluginId: string | null | undefined };
+
+  function evaluateEgress(threadId: string, thread: ThreadInfo & { projectId: string }, senderThreadId: string,
+    sender: Binding, projectId: string | null, targetOwner: Binding | undefined,
+    global: { paused: boolean; epoch: number }, batch: BatchState, at: number): EvaluatedMessage {
     const tripped = sender.trippedAt !== null;
     const level = effectiveLevel(sender.level, sender.trippedAt);
     const elevated = autonomyRanks[level] >= 2;
-    const directChild = thread.parentThreadId !== null && thread.parentThreadId === sender.rootThreadId;
+    const directChild = sender.rootThreadId !== null && thread.parentThreadId === sender.rootThreadId;
     const allowlisted = sender.allowedTellThreads.includes(threadId);
     let allowed = false;
     let policy = 'thread_tell';
     let reason = 'Для отправки в другой тред нужен уровень L2/L3 или явное разрешение целевого треда в настройках автономности.';
-    if (paused) {
+    if (global.paused) {
       policy = 'global_pause';
       reason = pausedMessage;
     } else if (tripped) {
@@ -172,7 +197,6 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
         policy = 'egress_scope';
         reason = 'Отправка из автономного треда разрешена.';
       } else if (sender.egressScope === 'project') {
-        const projectId = await projectOf(sender);
         scoped = projectId !== null && thread.projectId === projectId;
         policy = 'egress_scope';
         reason = 'Отправка из автономного треда разрешена.';
@@ -190,53 +214,73 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
         const dayStart = localDayStartMs(at, timezone);
         const usedToday = (db.prepare(`SELECT count(*) AS count FROM assistant_decisions
           WHERE assistant_id=? AND action='egress' AND outcome='allowed' AND created_at BETWEEN ? AND ?`)
-          .get(sender.id, dayStart, at) as { count: number }).count;
+          .get(sender.id, dayStart, at) as { count: number }).count + (batch.usedToday.get(sender.id) ?? 0);
         if (usedToday >= sender.dailyEgressLimit) {
           policy = 'egress_budget';
           reason = 'Дневной лимит отправок в другие треды исчерпан.';
+        } else if (targetOwner && targetOwner.id !== sender.id && pairLoopReached(sender, targetOwner, at, [...batch.pairEvents, { senderId: sender.id, targetId: targetOwner.id }])) {
+          policy = 'egress_loop';
+          reason = 'Обмен сообщениями между помощниками приостановлен во избежание цикла.';
         } else {
-          const targetOwner = await resolveBinding(threadId);
-          if (targetOwner && targetOwner.id !== sender.id && pairLoopReached(sender, targetOwner, at)) {
-            policy = 'egress_loop';
-            reason = 'Обмен сообщениями между помощниками приостановлен во избежание цикла.';
-          } else {
-            allowed = true;
-          }
+          allowed = true;
         }
       }
     }
-    recordDecision(db, { epoch, assistantId: sender.id, level, action: 'egress', policy,
-      outcome: allowed ? 'allowed' : 'rejected', reason,
-      threadId, metadata: { senderThreadId } }, at);
-    return allowed ? proceed : reject(reason);
+    const metadata: Record<string, string> = { senderThreadId };
+    if (targetOwner) metadata.targetAssistantId = targetOwner.id;
+    return {
+      decision: allowed ? proceed : reject(reason),
+      record: { epoch: global.epoch, assistantId: sender.id, level, action: 'egress', policy,
+        outcome: allowed ? 'allowed' : 'rejected', reason, threadId, metadata },
+      pairEvent: allowed && targetOwner && targetOwner.id !== sender.id ? { senderId: sender.id, targetId: targetOwner.id } : undefined,
+    };
   }
 
-  async function checkMessage(thread: MessageDispatchHookContext['thread'],
-    { initiator, senderThreadId, originPluginId }: Pick<MessageDispatchHookContext, 'initiator' | 'senderThreadId' | 'originPluginId'>) {
-    const threadId = thread.id;
-    if (initiator === 'system' || (initiator === 'user' && originPluginId !== 'automations')) {
-      if (initiator === 'user') noteHumanActivity(threadId);
-      return proceed;
-    }
-    const { paused, epoch } = readGlobalAutonomy(db);
-    if (initiator === 'agent' && senderThreadId && senderThreadId !== threadId) {
-      const sender = await resolveBinding(senderThreadId);
-      if (sender) return egress(threadId, thread, senderThreadId, sender, paused, epoch);
-    }
-    if (paused && ((originPluginId === 'automations' &&
-      db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=?').get(threadId)) ||
+  function evaluateAutomation(plan: Extract<PreparedMessage, { kind: 'automation' }>,
+    global: { paused: boolean; epoch: number }, at: number): EvaluatedMessage {
+    const owned = global.paused && ((plan.originPluginId === 'automations' &&
+      db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=?').get(plan.threadId)) ||
       db.prepare(`SELECT 1 FROM assistant_work_launches
         WHERE thread_id=? AND autonomy_level IS NOT NULL
         UNION ALL SELECT 1 FROM assistant_decisions d JOIN assistant_work_launches l ON l.decision_id=d.id
-        WHERE d.thread_id=? AND l.state='submitting' AND l.autonomy_level IS NOT NULL LIMIT 1`).get(threadId, threadId))) {
-      const owner = findBinding(threadId);
-      recordDecision(db, { epoch, assistantId: owner?.id ?? null, level: owner?.level ?? null,
+        WHERE d.thread_id=? AND l.state='submitting' AND l.autonomy_level IS NOT NULL LIMIT 1`).get(plan.threadId, plan.threadId));
+    if (!owned) return { decision: proceed };
+    const owner = findBinding(plan.threadId);
+    return {
+      decision: reject(pausedMessage),
+      record: { epoch: global.epoch, assistantId: owner?.id ?? null, level: owner?.level ?? null,
         action: 'egress', policy: 'global_pause', outcome: 'rejected', reason: pausedMessage,
-        threadId, metadata: { senderThreadId, originPluginId } }, now());
-      return reject(pausedMessage);
-    }
-    return proceed;
+        threadId: plan.threadId, metadata: {
+          ...(plan.senderThreadId ? { senderThreadId: plan.senderThreadId } : {}),
+          ...(plan.originPluginId ? { originPluginId: plan.originPluginId } : {}),
+        } },
+    };
   }
+
+  async function prepareMessage(thread: MessageDispatchHookContext['thread'],
+    { initiator, senderThreadId, originPluginId }: Pick<MessageDispatchHookContext, 'initiator' | 'senderThreadId' | 'originPluginId'>): Promise<PreparedMessage> {
+    const threadId = thread.id;
+    if (initiator === 'system' || (initiator === 'user' && originPluginId !== 'automations')) {
+      if (initiator === 'user') await noteHumanActivity(threadId);
+      return { kind: 'proceed' };
+    }
+    if (initiator === 'agent' && senderThreadId && senderThreadId !== threadId) {
+      const sender = await resolveBinding(senderThreadId);
+      if (sender) {
+        const [projectId, targetOwner] = await Promise.all([projectOf(sender), resolveBinding(threadId)]);
+        return { kind: 'egress', threadId, thread, senderThreadId, sender, projectId, targetOwner };
+      }
+    }
+    return { kind: 'automation', threadId, senderThreadId, originPluginId };
+  }
+
+  function evaluateMessage(plan: PreparedMessage, global: { paused: boolean; epoch: number }, batch: BatchState, at: number): EvaluatedMessage {
+    if (plan.kind === 'proceed') return { decision: proceed };
+    if (plan.kind === 'automation') return evaluateAutomation(plan, global, at);
+    return evaluateEgress(plan.threadId, plan.thread, plan.senderThreadId, plan.sender, plan.projectId,
+      plan.targetOwner, global, batch, at);
+  }
+
   return async (ctx: MessageDispatchHookContext): Promise<MessageDispatchHookDecision> => {
     let ours = false;
     try {
@@ -277,12 +321,30 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
           .run(ctx.thread.id, at, row.id);
         return proceed;
       });
-      let rejected: ReturnType<typeof reject> | undefined;
-      for (const message of ctx.queuedMessages?.length ? ctx.queuedMessages : [ctx]) {
-        const decision = await checkMessage(ctx.thread, message);
-        if (decision.action === 'reject') rejected ??= decision;
-      }
-      return rejected ?? proceed;
+      const messages = ctx.queuedMessages?.length ? ctx.queuedMessages : [ctx];
+      const plans: PreparedMessage[] = [];
+      for (const message of messages) plans.push(await prepareMessage(ctx.thread, message));
+      return transaction(() => {
+        const global = readGlobalAutonomy(db);
+        const at = now();
+        const batch: BatchState = { usedToday: new Map(), pairEvents: [] };
+        const records: NewDecision[] = [];
+        let rejected: ReturnType<typeof reject> | undefined;
+        for (const plan of plans) {
+          const evaluated = evaluateMessage(plan, global, batch, at);
+          if (evaluated.record) records.push(evaluated.record);
+          if (evaluated.decision.action === 'reject') rejected ??= evaluated.decision as ReturnType<typeof reject>;
+          if (evaluated.record?.outcome === 'allowed') {
+            batch.usedToday.set(String(evaluated.record.assistantId), (batch.usedToday.get(String(evaluated.record.assistantId)) ?? 0) + 1);
+            if (evaluated.pairEvent) batch.pairEvents.push(evaluated.pairEvent);
+          }
+        }
+        for (const record of records) {
+          if (rejected && record.action === 'egress' && record.outcome === 'allowed') continue;
+          recordDecision(db, record, at);
+        }
+        return rejected ?? proceed;
+      });
     } catch {
       return ours ? reject('Не удалось проверить билет автономного запуска.') : proceed;
     }

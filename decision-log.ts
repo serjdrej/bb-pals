@@ -6,7 +6,7 @@ import { hashDto, type Database } from './assistant-storage.ts';
 import { WatchFault } from './automations-adapter.ts';
 import type { DecisionView, RpcInput } from './rpc.ts';
 
-type NewDecision = Pick<DecisionView, 'epoch' | 'action' | 'policy' | 'outcome' | 'reason'> &
+export type NewDecision = Pick<DecisionView, 'epoch' | 'action' | 'policy' | 'outcome' | 'reason'> &
   Partial<Pick<DecisionView, 'id' | 'assistantId' | 'level' | 'sourceItemId' | 'threadId' | 'dedupeKey' |
     'deferredUntil' | 'expiresAt' | 'metadata'>> & { ticket?: string | null; claimTicket?: string | null };
 

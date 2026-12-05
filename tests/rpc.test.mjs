@@ -1059,3 +1059,17 @@ test('blueprints validate all outcomes and apply the profile, memory, push and r
     { ...one, preferences: { ...one.preferences, model: { providerId: 'codex', model: 'm', reasoningLevel: 'low', extra: true } } },
   ]) assert.equal(blueprintSchema.safeParse(blueprint).success, false, JSON.stringify(blueprint).slice(0, 100));
 });
+
+test('legacy autonomySave receipts replay with non-empty allowed targets and no egress fields', async t => {
+  const h = harness(t, { legacy: true });
+  const legacyInput = { assistantId, requestId: '9b28fa63-df2e-4f82-a661-b33f43ec52d9', expectedRevision: 0,
+    level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true,
+    allowedTellThreads: ['thr_orchestrator'], confirm: true };
+  const legacyReceipt = { level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait',
+    respectQuiet: true, allowedTellThreads: ['thr_orchestrator'], autonomyRevision: 1, trippedAt: null, trippedReason: null };
+  h.db.prepare('INSERT INTO assistant_autonomy_receipts(request_id,request_hash,result_json,created_at) VALUES (?,?,?,?)')
+    .run(legacyInput.requestId, hashDto({ method: 'autonomySave', input: legacyInput }), JSON.stringify(legacyReceipt), 123);
+  const reply = await h.call('autonomySave', { ...legacyInput, egressScope: 'allowlist_and_children', dailyEgressLimit: 20 });
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.deepEqual(reply.data, { ...legacyReceipt, egressScope: 'allowlist_and_children', dailyEgressLimit: 20 });
+});

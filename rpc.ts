@@ -1250,7 +1250,7 @@ export const assistantsRpc = defineRpcContract({
       routineFailures: z.array(z.strictObject({ routineId, code: watchErrorCode })).optional() })),
   },
   detachDeletedRoot: {
-    input: z.strictObject({ ...idInput, expectedRootId: entityId }),
+    input: z.strictObject({ ...idInput, expectedRootId: entityId.optional() }),
     output: resultSchema(z.strictObject({ ...idInput, detached: z.literal(true) })),
   },
   deleteProfile: {

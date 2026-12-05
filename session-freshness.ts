@@ -84,6 +84,12 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
       // plugin's internal tool list or wrapper changed stays fresh while its user-visible
       // content (instructions and autonomy level) matches the confirmed content digest.
       const confirmed = confirmedDigest(previous);
+      if (confirmed !== null && confirmed === target.digest && previous.pending_apply_at === null &&
+        previous.content_digest === null) {
+        db.prepare('UPDATE assistant_root_sessions SET content_digest=?,updated_at=? WHERE assistant_id=?')
+          .run(target.contentDigest, now(), id);
+        return;
+      }
       if (confirmed !== null && confirmed !== target.digest && previous.pending_apply_at === null &&
         previous.content_digest !== null && previous.content_digest === target.contentDigest) {
         db.prepare(`UPDATE assistant_root_sessions SET desired_digest=?,confirmed_digest=?,content_digest=?,
@@ -143,7 +149,7 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
                 row.prepared_digest === digest ? 'fresh' : 'stale', at, id);
           } else if (event === 'idle' && pendingClearAt !== null && row.last_active_at !== null &&
             row.last_active_at >= pendingClearAt) {
-            db.prepare(`UPDATE assistant_root_sessions SET pending_apply_at=NULL,confirmed_digest=NULL,confirmed_by=NULL,
+            db.prepare(`UPDATE assistant_root_sessions SET pending_apply_at=NULL,confirmed_digest=NULL,confirmed_by=NULL,content_digest=NULL,
               status='stale',updated_at=? WHERE assistant_id=?`).run(at, id);
           }
         }

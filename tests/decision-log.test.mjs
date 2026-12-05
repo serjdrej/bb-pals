@@ -290,6 +290,12 @@ test('operational pruning sweeps aged receipts and finished ops but never pendin
   receipts('assistant_template_receipts', 'tr');
   h.db.prepare('INSERT INTO assistant_watch_receipts(batch_id,payload_hash,assistant_id,created_at) VALUES (?,?,?,?)').run('wr/old', 'h', assistantId, now - 31 * day);
   h.db.prepare('INSERT INTO assistant_watch_receipts(batch_id,payload_hash,assistant_id,created_at) VALUES (?,?,?,?)').run('wr/recent', 'h', assistantId, recent);
+  h.db.prepare(`INSERT INTO assistant_inbox_items(id,assistant_id,source,kind,dedupe_key,title,evidence,source_ref_json,importance,status,
+    created_at,updated_at,last_seen_at,revision) VALUES ('item_push',?,'assistant','event','push','Push','{}','{}','urgent','open',1,1,1,0)`).run(assistantId);
+  const delivery = h.db.prepare(`INSERT INTO assistant_push_deliveries(item_id,item_revision,assistant_id,reason,state,local_day,created_at,updated_at)
+    VALUES ('item_push',?,?,'urgent','sent','2026-11-01',?,?)`);
+  delivery.run(0, assistantId, now - 31 * day, now - 31 * day);
+  delivery.run(1, assistantId, recent, recent);
   pruneOperationalTables(h.db, now);
   const opIds = h.db.prepare('SELECT request_id FROM assistant_routine_ops ORDER BY request_id').all().map(row => row.request_id);
   assert.deepEqual(opIds, ['op/pending-old', 'op/uncertain-old', 'tick/recent']);
@@ -298,7 +304,9 @@ test('operational pruning sweeps aged receipts and finished ops but never pendin
     const ids = h.db.prepare(`SELECT ${key} AS id FROM ${table} ORDER BY ${key}`).all().map(row => row.id);
     assert.deepEqual(ids.map(id => id.split('/')[1]), ['recent'], table);
   }
+  assert.deepEqual(h.db.prepare('SELECT created_at FROM assistant_push_deliveries ORDER BY created_at').all().map(row => row.created_at), [recent]);
   // A second pass is a no-op and aged pending work still survives.
   pruneOperationalTables(h.db, now);
   assert.equal(h.count('assistant_routine_ops'), 3);
+  assert.equal(h.count('assistant_push_deliveries'), 1);
 });

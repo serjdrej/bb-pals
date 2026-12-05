@@ -333,3 +333,55 @@ test('a direct child thread is tellable on L1+ but not on L0, tripped or paused'
   const { items } = await h.rpc('decisionList', { action: 'egress', policy: 'thread_tell_child' });
   assert.equal(items.filter(item => item.outcome === 'allowed').length, 3);
 });
+
+test('one-way bot notifications do not trigger egress_loop', async t => {
+  const h = await fixture(t);
+  const other = makeThread('thr_digest_pal', { projectId: target.projectId });
+  h.rows.push(other);
+  h.db.prepare('INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,root_thread_id,autonomy_level,autonomy_egress_scope) VALUES (?,?,?,?,?,?,?,?)')
+    .run('asst_digest', 'Digest', 'SOP', '{}', 1, other.id, 'L3', 'any');
+  h.db.prepare("UPDATE assistant_profiles SET autonomy_level='L3',autonomy_egress_scope='any' WHERE id=?").run(assistantId);
+  const toOther = { initiator: 'agent', senderThreadId: h.root.id, thread: other, experimental_submission: null, originPluginId: null };
+  for (let index = 0; index < 4; index++) assert.equal(await h.answer(toOther), 'proceed');
+  const { items } = await h.rpc('decisionList', { action: 'egress', policy: 'egress_loop' });
+  assert.equal(items.length, 0);
+});
+
+test('bot ping-pong is caught through child threads and human activity resets it', async t => {
+  const h = await fixture(t);
+  const other = makeThread('thr_child_pal', { projectId: target.projectId });
+  const otherChild = makeThread('thr_child_pal_work', { parentThreadId: other.id, projectId: target.projectId });
+  const rootChild = makeThread('thr_root_child_work', { parentThreadId: h.root.id, projectId: target.projectId });
+  h.rows.push(other, otherChild, rootChild);
+  h.db.prepare('INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,root_thread_id,autonomy_level,autonomy_egress_scope) VALUES (?,?,?,?,?,?,?,?)')
+    .run('asst_child', 'Other', 'SOP', '{}', 1, other.id, 'L3', 'any');
+  h.db.prepare("UPDATE assistant_profiles SET autonomy_level='L3',autonomy_egress_scope='any' WHERE id=?").run(assistantId);
+  const toOtherChild = { initiator: 'agent', senderThreadId: h.root.id, thread: otherChild, experimental_submission: null, originPluginId: null };
+  const toRootChild = { initiator: 'agent', senderThreadId: other.id, thread: rootChild, experimental_submission: null, originPluginId: null };
+  assert.equal(await h.answer(toOtherChild), 'proceed');
+  assert.equal(await h.answer(toRootChild), 'proceed');
+  assert.equal(await h.answer(toOtherChild), 'reject');
+  const loop = await h.rpc('decisionList', { action: 'egress', policy: 'egress_loop' });
+  assert.equal(loop.items.length, 1);
+  const allowed = await h.rpc('decisionList', { action: 'egress', outcome: 'allowed' });
+  assert.ok(allowed.items.some(item => item.metadata.targetAssistantId === 'asst_child'));
+
+  h.db.exec("DELETE FROM assistant_decisions WHERE action='egress'");
+  assert.equal(await h.answer(toOtherChild), 'proceed');
+  assert.equal(await h.answer(toRootChild), 'proceed');
+  assert.equal(await h.answer({ thread: otherChild, initiator: 'user', senderThreadId: null, experimental_submission: null, originPluginId: null }), 'proceed');
+  assert.equal(await h.answer(toOtherChild), 'proceed');
+});
+
+test('a rejected queued batch does not burn the daily egress budget', async t => {
+  const h = await fixture(t);
+  h.db.prepare("UPDATE assistant_profiles SET autonomy_level='L3',autonomy_egress_scope='any',autonomy_daily_egress_limit=1").run();
+  const agent = { initiator: 'agent', senderThreadId: h.root.id, originPluginId: null };
+  const queued = { thread: target, attempt: 'join-turn', initiator: 'mixed', senderThreadId: 'mixed', originPluginId: 'mixed',
+    experimental_submission: null, queuedMessages: [agent, agent] };
+  assert.equal(await h.answer(queued), 'reject');
+  const { items } = await h.rpc('decisionList', { action: 'egress' });
+  assert.equal(items.filter(item => item.outcome === 'allowed').length, 0);
+  assert.equal(items.filter(item => item.policy === 'egress_budget' && item.outcome === 'rejected').length, 1);
+  assert.equal(await h.answer({ initiator: 'agent', senderThreadId: h.root.id, experimental_submission: null, originPluginId: null }), 'proceed');
+});

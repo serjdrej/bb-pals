@@ -1067,6 +1067,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     delete: (input: RpcInput<'routineDelete'>) => mutate(input, { action: 'delete' }),
     retry, resumeWaiting, executeWatcherTick, archivePreview, pauseForArchive, cloneDrafts, removeForProfileDeletion,
     hasPending: (id: string) => !!unfinished(id),
+    hasPendingForAssistant: (assistantId: string) => !!db.prepare(`SELECT 1 FROM assistant_routine_ops o
+      JOIN assistant_routines r ON r.id=o.routine_id WHERE r.assistant_id=? AND o.state<>'done' LIMIT 1`).get(assistantId),
     dispose() {
       for (const job of dry.values()) job.controller.abort();
       dry.clear();

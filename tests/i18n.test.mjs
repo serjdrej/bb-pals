@@ -272,3 +272,9 @@ test('settings descriptor and CLI help use the locale loaded at registration', a
   assert.match((await h.runCli(['--help'])).stdout, /Pals — помощники BB/);
   assert.equal((await h.call('templateList', { source: 'builtin' })).data.items[0].name, 'Наблюдатель релизов и PR');
 });
+
+test('server English translates bb pals delete CLI copy', () => {
+  assert.equal(serverText('en', 'Удалить помощника безвозвратно.'), 'Delete the Pal permanently.');
+  assert.equal(serverText('en', 'Подтвердить удаление без интерактивного запроса.'), 'Confirm deletion without an interactive prompt.');
+  assert.equal(serverText('en', 'Удаление необратимо. Повторите с флагом --yes.'), 'Deletion is irreversible. Repeat with the --yes flag.');
+});

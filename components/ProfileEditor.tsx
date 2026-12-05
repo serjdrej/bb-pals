@@ -201,7 +201,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   const archiveButton = useRef<HTMLButtonElement>(null);
   const cancelArchiveButton = useRef<HTMLButtonElement>(null);
   const restoreArchiveFocus = useRef(false);
-  const isDraft = !profile?.threadId && !profile?.archived;
+  const isDraft = !profile?.threadId && !profile?.archived && !profile?.rootUnavailable;
   const canDiscard = isDraft && !!profile?.id.startsWith('asst_');
   const confirming = canDiscard && confirmDiscard;
   const canArchive = !!profile?.threadId;
@@ -410,6 +410,17 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
     }, t('deleteProfileFailed'));
   }
 
+  function startNewRootChat() {
+    void apply(async () => {
+      const response = await rpc.call('detachDeletedRoot', { id });
+      if (!response.ok) {
+        if (response.code === 'CONFLICT' || response.code === 'TARGET_CHANGED') await onRefresh();
+        throw new ProfileActionError(rpcMessage(response));
+      }
+      await onSaved(response.data.id);
+    }, t('detachRootFailed'));
+  }
+
   return (
     <div className="assistants-main-scroll">
       <form className="assistants-form" onSubmit={save} aria-busy={busy || undefined} onKeyDown={event => {
@@ -485,6 +496,20 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           )}
         </div>
         {profile && <div className="assistants-profile-lifecycle">
+          {profile.rootUnavailable && (
+            <div className="assistants-item-inset assistants-root-recovery">
+              <p><strong>{t('rootChatUnavailableTitle')}</strong></p>
+              <p className="assistants-hint">{t('rootChatUnavailableCopy')}</p>
+              <div className="assistants-actions">
+                <button type="button" className="assistants-button assistants-primary" disabled={busy || confirming || !!preview}
+                  onClick={startNewRootChat}>{t('startNewRootChat')}</button>
+                {profile.id.startsWith('asst_') && !confirmDelete && (
+                  <button type="button" className="assistants-button assistants-quiet assistants-danger" disabled={busy || confirming || !!preview}
+                    onClick={() => setConfirmDelete(true)}>{t('deletePal')}</button>
+                )}
+              </div>
+            </div>
+          )}
           {onAdapt && !profile.archived && <button type="button" className="assistants-button"
             disabled={busy || dirty || confirming || !!preview || !!profile.rootStartPending} onClick={onAdapt}>{t('adaptViaInterview')}</button>}
           <button type="button" className="assistants-button" disabled={busy || confirming || !!preview}
@@ -492,7 +517,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           <button type="button" className="assistants-button" disabled={busy || confirming || !!preview} onClick={clone}>
             {dirty ? t('cloneSavedProfile') : t('cloneProfile')}
           </button>
-          {!canDiscard && (profile.archived || !profile.threadId) && !confirmDelete && (
+          {!canDiscard && profile.id.startsWith('asst_') && !profile.rootUnavailable && (profile.archived || !profile.threadId) && !confirmDelete && (
             <button type="button" className="assistants-button assistants-quiet assistants-danger" disabled={busy || confirming || !!preview}
               onClick={() => setConfirmDelete(true)}>{t('deletePal')}</button>
           )}

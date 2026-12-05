@@ -981,19 +981,41 @@ test('deleteProfile rejects a live root and accepts it once archived or deleted'
 
 test('thread.delete_finalize detaches the root binding, pauses routines and proceeds', async t => {
   const rows = [];
-  const h = harness(t, { rows, legacy: true });
+  const paused = [];
+  const automation = ({ automationId, projectId }) => ({ id: automationId, projectId, name: 'Routine', enabled: false,
+    trigger: { triggerType: 'once', runAt: 1 },
+    execution: { mode: 'script', script: 'echo ok', timeoutMs: 120000, workingDirectory: { type: 'automation-storage' } },
+    origin: 'agent', createdByThreadId: null, nextRunAt: null, lastRunAt: null, runCount: 0,
+    lastRunStatus: null, lastRunThreadId: null, lastError: null, createdAt: 1, updatedAt: 1 });
+  const h = harness(t, { rows, legacy: true, rpcReplies: {
+    'automations/automations_pause': async ({ input }) => { paused.push(input); return automation(input); },
+  } });
   const root = makeThread('thr_doomed_root');
   rows.push(root);
   h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run(root.id, assistantId);
-  h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,state,revision,created_at,updated_at)
-    VALUES ('rt','${assistantId}','watcher','proj_test','ready',0,1,1)`).run();
+  h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,automation_id,state,external_fingerprint,revision,created_at,updated_at)
+    VALUES ('rt_watch','${assistantId}','watcher','proj_test','auto_watch','ready','fp',0,1,1),
+      ('rt_ritual','${assistantId}','ritual','proj_test','auto_ritual','ready','fp',0,1,1)`).run();
+  h.db.prepare(`INSERT INTO assistant_work_launches(request_id,assistant_id,kind,project_id,request_hash,state,thread_id,
+    created_at,updated_at,observe_state,observe_revision,idle_due_at)
+    VALUES ('wl','${assistantId}','launched-thread','proj_test','hash','linked',?,1,1,'waiting',3,50)`).run(root.id);
+  h.db.prepare(`INSERT INTO assistant_interviews(interview_id,request_id,request_hash,project_id,nonce,thread_id,state,revision,created_at,updated_at)
+    VALUES ('iv','req','hash','proj_test','nonce',?,'open',2,1,1)`).run(root.id);
   const hook = h.dispatchHooks.get('thread.delete_finalize');
   const decision = await hook({ threadId: root.id, projectId: root.projectId });
   assert.deepEqual(decision, { action: 'proceed' });
   const row = h.db.prepare('SELECT root_thread_id,root_start_nonce FROM assistant_profiles WHERE id=?').get(assistantId);
   assert.equal(row.root_thread_id, null);
   assert.equal(row.root_start_nonce, null);
-  assert.equal(h.db.prepare('SELECT state FROM assistant_routines WHERE id=?').get('rt').state, 'waiting_root');
+  assert.deepEqual(h.db.prepare(`SELECT id,state,automation_id,external_fingerprint FROM assistant_routines ORDER BY id`).all().map(row => ({ ...row })), [
+    { id: 'rt_ritual', state: 'waiting_root', automation_id: null, external_fingerprint: null },
+    { id: 'rt_watch', state: 'ready', automation_id: 'auto_watch', external_fingerprint: 'fp' },
+  ]);
+  assert.deepEqual(paused.map(input => input.automationId).sort(), ['auto_ritual', 'auto_watch']);
+  const launch = h.db.prepare('SELECT observe_state,observe_revision,idle_due_at FROM assistant_work_launches WHERE request_id=?').get('wl');
+  assert.deepEqual({ ...launch }, { observe_state: 'gone', observe_revision: 4, idle_due_at: null });
+  assert.equal(h.db.prepare('SELECT state FROM assistant_interviews WHERE interview_id=?').get('iv').state, 'archived');
+  assert.ok(h.invalidate.mock.calls.some(call => JSON.stringify(call.arguments[0]) === JSON.stringify(['today', 'inbox'])));
   const again = await hook({ threadId: 'thr_unknown', projectId: 'proj_test' });
   assert.deepEqual(again, { action: 'proceed' });
 });

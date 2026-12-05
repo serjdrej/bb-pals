@@ -658,8 +658,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
             if (!options.yes) throw new WatchFault('INVALID_CONFIG', text('Удаление необратимо. Повторите с флагом --yes.'));
             const result = await deps.deleteProfile({ id: row.id, expectedProfileRevision: row.profile_revision, confirm: true });
             if (!result.ok) throw new WatchFault(result.code, result.message, result.currentRevision);
-            return output(result.data, options.json, `${result.data.id}	deleted
-`);
+            return output(result.data, options.json, `${result.data.id}\tdeleted\n`);
           });
         },
       }),

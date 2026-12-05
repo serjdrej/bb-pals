@@ -866,3 +866,32 @@ for (const [tag, path] of [['lib@2.0.0', 'lib@2.0.0'], ['pkg/v1.0.0', 'pkg%2Fv1.
     assert.deepEqual(h.rows('assistant_inbox_items'), items);
   });
 }
+
+test('detachDeletedRoot resets a ritual so a new root recreates it cleanly', async t => {
+  const h = await fixture(t, { root: true });
+  const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summarize updates.' };
+  const row = unwrap(await h.create(ritual));
+  assert.equal(row.state, 'ready');
+  const oldAutomation = h.records.get(row.automationId);
+  h.thread.deletedAt = 500;
+  const detached = await h.call('detachDeletedRoot', { id: assistantId });
+  assert.equal(detached.ok, true, JSON.stringify(detached));
+  assert.equal(oldAutomation.enabled, false);
+  const waiting = h.db.prepare('SELECT state,automation_id,external_fingerprint FROM assistant_routines WHERE id=?').get(row.routineId);
+  assert.deepEqual({ ...waiting }, { state: 'waiting_root', automation_id: null, external_fingerprint: null });
+
+  const spawn = h.threads.spawn;
+  h.threads.spawn = async input => {
+    const thread = await spawn(input);
+    Object.assign(thread, { providerId: 'codex', environmentId: 'env_new_root' });
+    return thread;
+  };
+  const started = await h.call('start', { id: assistantId, request: composerRequest });
+  assert.ok(started.threadId, JSON.stringify(started));
+  await flush();
+  const recovered = unwrap(await h.call('routineGet', key(row)));
+  assert.equal(recovered.state, 'ready');
+  assert.notEqual(recovered.automationId, row.automationId);
+  assert.equal(h.records.get(recovered.automationId).execution.targetThreadId, started.threadId);
+  assert.equal(h.records.size, 2);
+});

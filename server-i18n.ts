@@ -417,6 +417,10 @@ const english = new Map(Object.entries({
   'Текст блока памяти.': 'Memory block content.',
   'Закрепить блок памяти.': 'Pin the memory block.',
   'Некорректные параметры памяти.': 'Invalid memory parameters.',
+  'Удалить помощника безвозвратно.': 'Delete the Pal permanently.',
+  'Подтвердить удаление без интерактивного запроса.': 'Confirm deletion without an interactive prompt.',
+  'Удаление необратимо. Повторите с флагом --yes.': 'Deletion is irreversible. Repeat with the --yes flag.',
+
 }));
 
 export function serverText(locale: Locale, message: string, params?: Record<string, string | number>): string {

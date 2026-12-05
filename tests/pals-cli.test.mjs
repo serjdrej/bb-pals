@@ -486,7 +486,7 @@ test('bb pals memory set is idempotent and rejects assistant_state keys', async 
 test('bb pals delete requires --yes, removes a draft and refuses a live pal', async t => {
   const h = fixture(t);
   const refused = await failed(h, ['delete', assistantId]);
-  assert.match(refused.stderr, /--yes/);
+  assert.match(refused.stderr, /Deletion is irreversible. Repeat with the --yes flag./);
   assert.equal((parse(await h.runCli(['delete', assistantId, '--yes', '--json'], {}))).deleted, true);
   assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles WHERE id=?').get(assistantId).n, 0);
   await failed(h, ['delete', assistantId, '--yes']);
