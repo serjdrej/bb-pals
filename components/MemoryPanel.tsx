@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type MemoryBlock, type RpcInput } from '../rpc.ts';
 import { pluralKey, type Translate } from '../i18n.ts';
 import { fullTime } from '../ui-logic.ts';
@@ -53,8 +53,8 @@ function BlockForm({ editor, busy, onFields, onSubmit, onCancel, onRebase }: {
       </label>
       <label className="assistants-field">
         <span className="assistants-field-line">{t('note')} <span className="assistants-counter">{fields.body.length.toLocaleString(locale)} / {(1000).toLocaleString(locale)}</span></span>
-        <textarea className="assistants-control" rows={4} required maxLength={1000} value={fields.body} disabled={busy}
-          onChange={event => onFields({ body: event.target.value })} />
+        <VoiceInputTextarea className="assistants-control" rows={4} required maxLength={1000} value={fields.body} disabled={busy}
+          onValueChange={body => onFields({ body })} />
       </label>
       <div className="assistants-actions">
         <label className="assistants-memory-check"><input type="checkbox" checked={fields.active} disabled={busy}

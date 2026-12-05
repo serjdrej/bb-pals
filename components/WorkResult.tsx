@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useRpc } from '@get-bb/plugin-sdk/app';
+import { UrlLink, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData, type RpcInput } from '../rpc.ts';
 import { hostOf, prChip, workOutcomeLabel, workOutcomeTone } from '../ui-logic.ts';
 import { PanelIcon, PanelLink } from './PanelUi.tsx';
@@ -21,10 +21,10 @@ export function WorkPrChip({ pr }: { pr: ResultView['pr'] }) {
   const chip = prChip(pr, locale);
   if (!chip) return null;
   const description = [t('environmentBranchPr'), chip.attention].filter(Boolean).join(' · ');
-  return <a className="assistants-watch-link assistants-pr-chip" href={chip.url} target="_blank" rel="noreferrer noopener"
+  return <UrlLink className="assistants-watch-link assistants-pr-chip" href={chip.url} target="_blank" rel="noreferrer noopener"
     title={description} aria-description={description}>
     <span>{chip.label}</span><PanelIcon name="external" size={12} /><small>{t('fromBb')}</small>
-  </a>;
+  </UrlLink>;
 }
 
 function Artifact({ artifact }: { artifact: Report['artifacts'][number] }) {
@@ -37,7 +37,7 @@ function Artifact({ artifact }: { artifact: Report['artifacts'][number] }) {
   const label = artifact.label ?? 'Pull request';
   return <>
     {host ? <>
-      <a className="assistants-watch-link" href={artifact.url} target="_blank" rel="noreferrer noopener">{label}</a>
+      <UrlLink className="assistants-watch-link" href={artifact.url} target="_blank" rel="noreferrer noopener">{label}</UrlLink>
       {' '}<small className="assistants-hint">{host}</small>
     </> : <span>{label}</span>}
     {artifact.kind === 'pull_request' && <>{' '}<small className="assistants-hint">{t('workerReported')}</small></>}

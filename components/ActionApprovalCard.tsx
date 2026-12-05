@@ -1,9 +1,9 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useRef, useState, type ReactNode } from 'react';
-import { experimental_useRpcQuery, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
+import { experimental_Diff as Diff, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
 import { approvalFormPayload, assistantsRpc, type ApprovalFormPayload, type ApprovalParameters, type RpcInput } from '../rpc.ts';
 import type { MessageKey } from '../i18n.ts';
-import { approvalFormSubmission, approvalTargetDetails, fullTime } from '../ui-logic.ts';
+import { approvalDiffPatch, approvalFormSubmission, approvalTargetDetails, fullTime } from '../ui-logic.ts';
 
 const labels: Record<ApprovalParameters['kind'], MessageKey> = {
   git_commit: 'commitAction', git_push: 'pushAction', pr_create: 'createPr',
@@ -19,6 +19,13 @@ export function ActionApprovalTarget({ payload }: { payload: ApprovalParameters 
   </div>;
 }
 
+
+function DiffExcerpt({ payload }: { payload: ApprovalParameters }) {
+  if (!payload.diffExcerpt) return null;
+  const path = payload.files?.[0] ?? 'approval.diff';
+  return <Diff path={path} patch={approvalDiffPatch(payload.diffExcerpt, path)} overflow="scroll" />;
+}
+
 export function ActionApprovalCard({ payload, expiresAt, showTarget = true, children }: {
   payload: ApprovalParameters; expiresAt: number; showTarget?: boolean; children?: ReactNode;
 }) {
@@ -32,7 +39,9 @@ export function ActionApprovalCard({ payload, expiresAt, showTarget = true, chil
     {!!files?.length && <details><summary>{t('affectedFiles', { count: files.length })}</summary>
       <ul>{files.map((file, index) => <li key={index}><code>{file}</code></li>)}</ul>
     </details>}
-    {diffExcerpt && <details><summary>{t('diffExcerpt')}</summary><pre>{diffExcerpt}</pre></details>}
+    {diffExcerpt && <details><summary>{t('diffExcerpt')}</summary>
+      <DiffExcerpt payload={payload} />
+    </details>}
     <div><strong>{t('risk')}</strong><p>{risk}</p></div>
     {rollback && <div><strong>{t('rollback')}</strong><p>{rollback}</p></div>}
     <small>{t('replyBy')} <time dateTime={expires.toISOString()}>{fullTime(expiresAt, locale)}</time></small>
@@ -66,7 +75,7 @@ function ApprovalForm({ payload, submit, cancel }: Pick<PluginPendingInteraction
   const closed = data !== null && data.status !== 'pending';
   return <ActionApprovalCard payload={payload} expiresAt={payload.expiresAt}>
     <label>{t('decisionNote')}
-      <textarea value={note} maxLength={1000} rows={2} disabled={busy || closed} onChange={e => setNote(e.target.value)} />
+      <VoiceInputTextarea value={note} maxLength={1000} rows={2} disabled={busy || closed} onValueChange={setNote} />
     </label>
     {data?.status === 'pending' && !data.canApprove && <p role="status">{t('approvalUnavailable')}</p>}
     {error && <p role="alert">{t('approvalReplyFailed')}</p>}

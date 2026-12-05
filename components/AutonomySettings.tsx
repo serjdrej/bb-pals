@@ -1,9 +1,10 @@
 import { useLocale } from './LocaleContext.tsx';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { experimental_searchPickerOptions, experimental_useRpcQuery, experimental_useSidebarThreads, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { autonomyRanks, effectiveLevel } from '../autonomy-policy.ts';
 import { assistantsRpc, tellThreadIdPattern, type AutonomyPolicy, type RpcData } from '../rpc.ts';
 import { autonomySaveInput } from '../ui-logic.ts';
+import { formatClock } from '../i18n.ts';
 
 type Settings = RpcData<'autonomyGet'>;
 type Saved = RpcData<'autonomySave'>;
@@ -46,7 +47,7 @@ type Draft = ReturnType<typeof asDraft>;
 function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }: {
   assistantId: string; settings: Settings; refetch(): Promise<void>; headingId: string; projectName: string | null;
 }) {
-  const { t, rpcMessage } = useLocale();
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const levelName = useId();
   const pending = useRef(false);
@@ -58,6 +59,20 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [threadInput, setThreadInput] = useState('');
+  const navigate = useBbNavigate();
+  const sidebar = experimental_useSidebarThreads();
+  const quotas = experimental_useRpcQuery({ contract: assistantsRpc, method: 'quotaList', input: { refresh: false } });
+  const threadsById = useMemo(() => new Map(sidebar.threads.map(thread => [thread.id, thread])), [sidebar.threads]);
+  const projectsById = useMemo(() => new Map(sidebar.projects.map(project => [project.id, project.name])), [sidebar.projects]);
+  const threadOptions = experimental_searchPickerOptions({
+    options: sidebar.threads,
+    query: threadInput,
+    getLabel: thread => thread.displayTitle,
+    getAliases: thread => [thread.id, projectsById.get(thread.projectId) ?? thread.projectId],
+  }).slice(0, 6);
+  const quotaRows = quotas.data?.ok ? quotas.data.data.items : [];
+  const visibleQuotas = useMemo(() => [...quotaRows]
+    .sort((a, b) => (a.remainingPct ?? 101) - (b.remainingPct ?? 101)).slice(0, 4), [quotaRows]);
   const latest = saved && saved.autonomyRevision > settings.autonomyRevision ? saved : settings;
   const draft = edits ?? asDraft(latest);
   const elevated = autonomyRanks[draft.level] >= autonomyRanks.L2;
@@ -118,15 +133,16 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }
     return null;
   }
 
-  function addAllowedThread() {
-    const id = threadInput.trim();
+  function addAllowedThread(candidate = threadInput.trim()) {
+    const id = candidate.trim();
     const problem = allowedThreadProblem(id, draft.allowedTellThreads);
     if (problem) {
       setError(t(problem));
-      return;
+      return false;
     }
     edit({ allowedTellThreads: [...draft.allowedTellThreads, id] });
     setThreadInput('');
+    return true;
   }
 
   function removeAllowedThread(id: string) {
@@ -196,25 +212,43 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }
       <p className="assistants-hint">{t('egressScopeHint')}</p>
       <div className="assistants-autonomy-thread-add">
         <label className="assistants-field">{t('allowedTargetThreadInput')}
-          <input className="assistants-control" value={threadInput} placeholder="thr_…" maxLength={128}
+          <input className="assistants-control" value={threadInput} placeholder={t('threadPickerPlaceholder')} maxLength={128}
             onChange={event => setThreadInput(event.target.value)}
             onKeyDown={event => {
               if (event.key !== 'Enter') return;
               event.preventDefault();
-              addAllowedThread();
+              if (threadOptions[0] && !tellThreadIdPattern.test(threadInput.trim())) addAllowedThread(threadOptions[0].id);
+              else addAllowedThread();
             }} />
         </label>
-        <button type="button" className="assistants-button" disabled={!threadInput.trim()} onClick={addAllowedThread}>
+        <button type="button" className="assistants-button" disabled={!threadInput.trim()} onClick={() => addAllowedThread()}>
           {t('addAllowedThread')}
         </button>
       </div>
+      {threadInput.trim() && <div className="assistants-thread-picker" role="listbox" aria-label={t('allowedTargetThreads')}>
+        {threadOptions.map(thread => <button type="button" role="option" aria-selected="false" key={thread.id}
+          onClick={() => addAllowedThread(thread.id)}>
+          <span>{thread.displayTitle}</span>
+          <small>{projectsById.get(thread.projectId) ?? thread.projectId} · <code>{thread.id}</code></small>
+        </button>)}
+        {threadOptions.length === 0 && <p className="assistants-hint">{t('threadPickerNoMatches')}</p>}
+      </div>}
       {draft.allowedTellThreads.length > 0 && <ul className="assistants-autonomy-thread-list">
-        {draft.allowedTellThreads.map(id => <li key={id}>
-          <code>{id}</code>
-          <button type="button" className="assistants-button" onClick={() => removeAllowedThread(id)}>
-            {t('removeAllowedThread')}
-          </button>
-        </li>)}
+        {draft.allowedTellThreads.map(id => {
+          const thread = threadsById.get(id);
+          return <li key={id}>
+            <span className="assistants-autonomy-thread-copy">
+              <strong>{thread?.displayTitle ?? t('unknownThread')}</strong>
+              <code>{id}</code>
+            </span>
+            <button type="button" className="assistants-button assistants-quiet" onClick={() => navigate.toThread(id, { split: true })}>
+              {t('openThreadSplit')}
+            </button>
+            <button type="button" className="assistants-button" onClick={() => removeAllowedThread(id)}>
+              {t('removeAllowedThread')}
+            </button>
+          </li>;
+        })}
       </ul>}
     </fieldset>
     <fieldset className="assistants-autonomy-group" disabled={busy}>
@@ -223,6 +257,20 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }
         {numericFields.map(([field, label, min, max]) => <label key={field} className="assistants-field">{t(label)}
           <input className="assistants-control" type="number" min={min} max={max} step={1} required value={draft[field]}
             onChange={event => edit({ [field]: event.target.value })} />
+          {field === 'quotaFloorPct' && <span className="assistants-quota-summary">
+            <strong>{t('quotaSnapshot')}</strong>
+            {visibleQuotas.length === 0 && <small>{t('quotaUnavailable', { provider: '—' })}</small>}
+            {visibleQuotas.map(row => {
+              const provider = row.providerId + (row.hostId ? ' · ' + row.hostId : '');
+              const low = row.remainingPct !== null && row.remainingPct <= Number(draft.quotaFloorPct || 0);
+              return <small key={row.resourceId} data-low={low || undefined}>
+                {row.remainingPct === null ? t('quotaUnavailable', { provider }) :
+                  t('quotaRemaining', { provider, remaining: Math.round(row.remainingPct) })}
+                {low && ' · ' + t('quotaLow')}
+                {row.observedAt !== null && ' · ' + t('quotaObserved', { time: formatClock(locale, row.observedAt) })}
+              </small>;
+            })}
+          </span>}
         </label>)}
         <label className="assistants-field">{t('lowQuotaAction')}
           <select className="assistants-control" value={draft.quotaAction} disabled={draft.quotaFloorPct === '0'}

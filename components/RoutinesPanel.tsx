@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useCallback, useId, useRef, useState, type FormEvent } from 'react';
-import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, useRpc } from '@get-bb/plugin-sdk/app';
 import {
   assistantsRpc, routineSeed, routineSpec, routineTrigger, type AssistantProfile, type Result, type RoutineSpec,
   type RoutineSeedView, type RoutineView, type RpcData, type WatchConfig, type WatchTrigger,
@@ -10,6 +10,7 @@ import { useVisiblePolling } from '../use-visible-polling.ts';
 import { AutomationLink, DryRunReport, RunTable } from './RoutineRunWidgets.tsx';
 import { WatchTargetEditor, type WatchTargetEditorHandle } from './WatchTargets.tsx';
 import { RoutineSeedFields, seedKindKeys, seedScheduleLabel } from './RoutineSeedFields.tsx';
+import { TimezoneSelect, browserTimezone } from './TimezoneSelect.tsx';
 
 const kinds = { ...seedKindKeys, legacy: 'legacyRoutine' } as const;
 const runStatuses = { running: 'running', succeeded: 'completed', failed: 'error', skipped: 'skipped' } as const;
@@ -78,7 +79,7 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
     (definition?.kind === 'watcher' ? definition.watchConfig : undefined) ?? { version: 1, releases: [], pulls: [] });
   const [cron, setCron] = useState(original?.triggerType === 'schedule' ? original.cron : presets[0][0]);
   const [preset, setPreset] = useState(presets.some(([value]) => value === cron) ? cron : 'custom');
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const zone = browserTimezone;
   const [timezone, setTimezone] = useState(original?.triggerType === 'schedule' ? original.timezone : zone);
   const [once, setOnce] = useState(original?.triggerType === 'once');
   const [date, setDate] = useState(localDateTime(original?.triggerType === 'once' ? original.runAt : undefined));
@@ -161,8 +162,8 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
       {kind === 'ritual' && !profile.threadId &&
         <p className="assistants-hint">{t('ritualScheduleAfterFirstChat')}</p>}
       {kind === 'ritual' && <label className="assistants-field">{t('ritualPrompt')}
-        <textarea className="assistants-control" required rows={5} maxLength={3500} value={prompt}
-          onChange={event => setPrompt(event.target.value)} />
+        <VoiceInputTextarea className="assistants-control" required rows={5} maxLength={3500} value={prompt}
+          onValueChange={setPrompt} />
       </label>}
       <label className="assistants-field">{t('schedule')}
         <select className="assistants-control" value={once ? 'once' : preset} onChange={event => {
@@ -183,7 +184,7 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
           <input className="assistants-control" required maxLength={100} value={cron} onChange={event => setCron(event.target.value)} />
         </label>}
         <label className="assistants-field">{t('timezone')}
-          <input className="assistants-control" required maxLength={100} value={timezone} onChange={event => setTimezone(event.target.value)} />
+          <TimezoneSelect value={timezone} onChange={setTimezone} />
         </label>
       </div>}
       {!row && <label className="assistants-routine-check">

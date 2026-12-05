@@ -48,7 +48,7 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
     return <div className="today-status">
       {waiting.has(profile.id) && <span className="today-wait">{t('waitingForApproval')}</span>}
       {jobs.map(row => row.threadId
-        ? <button key={row.requestId} title={t(workStates[row.status])} onClick={() => navigate.toThread(row.threadId!)}>
+        ? <button type="button" key={row.requestId} title={t(workStates[row.status])} onClick={() => navigate.toThread(row.threadId!)}>
             {row.level && row.level + ' · '}{row.title} ↗</button>
         : <span key={row.requestId}>{t(workStates[row.status])} · {row.title}</span>)}
       {chatTone && <span className="today-chat-badge">{t(chatTone === 'warning' ? 'todayChatWaiting' : 'todayUnreadReply')}</span>}
@@ -104,7 +104,7 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
         </article>)}</div>}
     {work.filter(row => !visible.has(row.assistantId)).map(row => <p key={row.requestId}>
       {row.assistantName} · {row.title} · {t(workStates[row.status])} {row.threadId &&
-        <button onClick={() => navigate.toThread(row.threadId!)}>{t('openThreadArrow')}</button>}</p>)}
+        <button type="button" onClick={() => navigate.toThread(row.threadId!)}>{t('openThreadArrow')}</button>}</p>)}
     {archive.length > 0 && <details className="today-archive"><summary>{t('archiveWithCount', { count: archive.length })}</summary>
       {archive.map(p => <PanelLink key={p.id} subPath={p.id} onNavigate={() => onOpen(p.id)}>{p.name}</PanelLink>)}</details>}
   </>;

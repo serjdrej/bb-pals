@@ -2,7 +2,7 @@
 
 Pals adds persistent, named AI assistants to BB. Instead of starting from scratch in disposable chats, each Pal keeps its own hidden root conversation, standard operating procedure (SOP), curated memory, scheduled routines, and inbox.
 
-> Current release: **0.9.1** — SQLite-first routines, removal of the legacy bb Watch pilot, safer bot-loop controls, and automatic migration of old watcher bindings.
+> Current release: **0.9.2** — native BB 0.51 UI-kit integration, container-aware UX, searchable thread targeting, localized schedules, timezone previews, and live provider-quota visibility.
 
 ## Today Command Center
 
@@ -32,4 +32,4 @@ Open **Pals** to land on **Today**, a calm operational overview with two instant
 - Bilingual English and Russian UI. Choose `Auto | EN | RU` in Settings. Auto uses Russian for Russian locales and defaults to English for other locales.
 - Source and changelog: [GitHub](https://github.com/serjdrej/bb-pals).
 
-Pals 0.9 adds full CLI lifecycle management, five-type GitHub watcher v2 targets, and neutral indicators for pending routine seeds and memory suggestions. Version 0.9.1 completes the SQLite routines transition by migrating legacy watcher bindings and removing the 0.5.0 pilot surface.
+Pals 0.9 adds full CLI lifecycle management and five-type GitHub watcher v2 targets. Version 0.9.2 modernizes the panel with native BB diff, voice, link, clipboard, and thread-picker surfaces; adaptive container layouts; settings sub-tabs; first-run onboarding; localized schedule summaries; reusable timezone selection; and quota-state visibility.

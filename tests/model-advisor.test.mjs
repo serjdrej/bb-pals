@@ -27,13 +27,13 @@ function sdkFor(t, {
   projectProvider = antigravity, defaultProvider = null, order = ['codex', 'opencode2'], lookup, execution,
 } = {}) {
   const hosts = [mac, lm].map(({ hostId }) => ({
-    id: hostId, name: hostId === lm.hostId ? 'LM_station' : 'owner@example.org /home/owner',
+    id: hostId, name: hostId === lm.hostId ? 'Windows workstation' : 'owner@example.org /home/owner',
     status: 'connected', lifecycle: { phase: 'active' }, threadStorageRootPath: '/home/owner',
   }));
   const projects = [
     { id: 'proj_bb', kind: 'standard', name: 'ssh://git.example.org/private', gitRemoteUrl: 'ssh://git.example.org/private',
       sources: hosts.map(host => ({ hostId: host.id, path: '/home/owner/checkouts' })) },
-    { id: 'proj_single', kind: 'standard', name: 'On MacBook', sources: [{ hostId: mac.hostId, path: '/Users/owner' }] },
+    { id: 'proj_single', kind: 'standard', name: 'On laptop', sources: [{ hostId: mac.hostId, path: '/Users/owner' }] },
     { id: 'proj_personal', kind: 'personal', name: 'Local account', sources: [] },
   ];
   return {

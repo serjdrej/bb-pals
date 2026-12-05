@@ -1,7 +1,7 @@
 import { modelRationaleText, pluralKey } from '../i18n.ts';
 import { useLocale } from './LocaleContext.tsx';
 import { useState, type FormEvent } from 'react';
-import { experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, useRpc } from '@get-bb/plugin-sdk/app';
 import {
   assistantsRpc, templateContent, templateDraft, type AssistantTemplate, type ModelRoute, type RpcData, type TemplateContent,
 } from '../rpc.ts';
@@ -114,7 +114,7 @@ export function TemplateScreen({ templateId, editing, staged, onOpen, onCreated,
   const error = query.data?.ok === false ? rpcMessage(query.data) : query.error ? t('templateLoadFailed') : '';
   return <div className="assistants-main-scroll"><div className="assistants-template-page">
     {!data ? <TemplateStatus error={error} onRetry={() => void query.refetch()} /> : editing
-      ? <TemplateEditor key={data.id + ':' + data.revision} template={data} onSaved={() => onOpen('new')} />
+      ? <TemplateEditor key={data.id + ':' + data.revision} template={data} onSaved={() => onOpen('new')} onCancel={() => onOpen('new')} />
       : <TemplateProfile key={data.id + ':' + data.revision} template={data}
         staged={staged?.expectedRevision === data.revision ? staged : undefined} onOpen={onOpen} onCreated={onCreated} onAdapt={onAdapt} />}
   </div></div>;
@@ -259,7 +259,7 @@ function contentOf({ id: _id, revision: _revision, source: _source, ...template 
   return template;
 }
 
-function TemplateEditor({ template, onSaved }: { template: AssistantTemplate; onSaved(): void }) {
+function TemplateEditor({ template, onSaved, onCancel }: { template: AssistantTemplate; onSaved(): void; onCancel(): void }) {
   const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useRoutineAction(() => {});
@@ -287,8 +287,8 @@ function TemplateEditor({ template, onSaved }: { template: AssistantTemplate; on
         <ProfileEditor imported={{ id: template.id, value: { name, instructions, avatar, preferences }, disabled: action.busy,
           preferences: false, onChange: patch => setForm({ ...form, ...patch }) }} />
         <label className="assistants-field">{t('description')}
-          <textarea className="assistants-control" maxLength={400} value={form.description}
-            onChange={event => setForm({ ...form, description: event.target.value })} />
+          <VoiceInputTextarea className="assistants-control" maxLength={400} value={form.description}
+            onValueChange={description => setForm({ ...form, description })} />
         </label>
         <label className="assistants-field">{t('category')}
           <input className="assistants-control" maxLength={40} value={form.category}
@@ -313,6 +313,9 @@ function TemplateEditor({ template, onSaved }: { template: AssistantTemplate; on
       <RoutineSeedListFields seeds={routines} disabled={action.busy} onChange={routines => setForm({ ...form, routines })} />
     </fieldset>
     {(error || action.error) && <p role="alert" className="assistants-error">{error || action.error}</p>}
-    <button className="assistants-button assistants-primary" type="submit" disabled={action.busy}>{t('saveTemplate')}</button>
+    <div className="assistants-actions">
+      <button className="assistants-button assistants-primary" type="submit" disabled={action.busy}>{t('saveTemplate')}</button>
+      <button className="assistants-button" type="button" disabled={action.busy} onClick={onCancel}>{t('cancel')}</button>
+    </div>
   </form>;
 }

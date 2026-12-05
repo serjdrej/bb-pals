@@ -48,9 +48,16 @@ export function HandoffOverlay() {
 function HandoffDialog() {
   const { locale, t } = useLocale();
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
-  return <div className="assistants-handoff-backdrop">
+  return <div className="assistants-handoff-backdrop" onMouseDown={event => {
+      if (event.target === event.currentTarget) restoreHandoffFocus(overlayHandoff.close());
+    }}>
     <div lang={locale} className="assistants-panel assistants-handoff-overlay bg-background text-foreground" role="dialog" aria-modal="true"
       aria-label={t('handoffToPal')} onKeyDown={event => {
+        if (event.key === 'Escape' && !event.defaultPrevented) {
+          event.preventDefault();
+          restoreHandoffFocus(overlayHandoff.close());
+          return;
+        }
         if (event.key !== 'Tab' || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
         const controls = [...event.currentTarget.querySelectorAll<HTMLElement>(
           'button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]',

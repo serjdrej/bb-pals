@@ -1,8 +1,10 @@
 import { useLocale } from './LocaleContext.tsx';
 import { t, type Locale } from '../i18n.ts';
+import { experimental_VoiceInputTextarea as VoiceInputTextarea } from '@get-bb/plugin-sdk/app';
 import { watchTargetCount, type RoutineSeed, type WatchConfig } from '../rpc.ts';
 import { localDateTime, watchSchedule } from '../ui-logic.ts';
 import { WatchTargetEditor } from './WatchTargets.tsx';
+import { TimezoneSelect, browserTimezone } from './TimezoneSelect.tsx';
 
 export const seedKindKeys = { watcher: 'watcher', ritual: 'ritual' } as const;
 export const seedScheduleLabel = (seed: RoutineSeed, locale: Locale) =>
@@ -13,7 +15,7 @@ export function RoutineSeedFields({ seed, disabled, onChange }: {
 }) {
   const { t } = useLocale();
   const { trigger } = seed;
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const zone = browserTimezone;
   const emptyTargets: WatchConfig = { version: 1, releases: [], pulls: [] };
   return <>
     <p className="assistants-hint">{t('watcherVsRitualHint')}</p>
@@ -22,8 +24,8 @@ export function RoutineSeedFields({ seed, disabled, onChange }: {
         onChange={event => onChange({ ...seed, name: event.target.value })} />
     </label>
     {seed.kind === 'ritual' && <label className="assistants-field">{t('ritualPrompt')}
-      <textarea className="assistants-control" required maxLength={3500} rows={4} value={seed.prompt}
-        onChange={event => onChange({ ...seed, prompt: event.target.value })} />
+      <VoiceInputTextarea className="assistants-control" required maxLength={3500} rows={4} value={seed.prompt}
+        onValueChange={prompt => onChange({ ...seed, prompt })} />
     </label>}
     <label className="assistants-field">{t('schedule')}
       <select className="assistants-control" value={trigger?.triggerType ?? ''} onChange={event => {
@@ -42,8 +44,7 @@ export function RoutineSeedFields({ seed, disabled, onChange }: {
           onChange={event => onChange({ ...seed, trigger: { ...trigger, cron: event.target.value } })} />
       </label>
       <label className="assistants-field">{t('timezone')}
-        <input className="assistants-control" required maxLength={100} value={trigger.timezone}
-          onChange={event => onChange({ ...seed, trigger: { ...trigger, timezone: event.target.value } })} />
+        <TimezoneSelect value={trigger.timezone} onChange={timezone => onChange({ ...seed, trigger: { ...trigger, timezone } })} />
       </label>
     </div>}
     {trigger?.triggerType === 'once' && <label className="assistants-field">{t('dateAndTimeInZone', { timezone: zone })}

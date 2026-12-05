@@ -1,9 +1,10 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useId, useRef, useState, type FormEvent } from 'react';
-import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_copyToClipboard, experimental_showErrorToast, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData } from '../rpc.ts';
 import type { Translate } from '../i18n.ts';
 import { fullTime, minutesToTime, pushModeKeys, pushReachText, quietHoursSummary, timeToMinutes } from '../ui-logic.ts';
+import { TimezoneSelect, browserTimezone } from './TimezoneSelect.tsx';
 
 type Settings = RpcData<'pushSettingsGet'>;
 type Delivery = Settings['recent'][number];
@@ -23,9 +24,6 @@ function deliveryText({ state, detail, channels }: Delivery, t: Translate) {
   if (state === 'sent' && channels.length) return `${t(labels.sent)} (${channels.map(channel => t(channelNames[channel])).join(', ')})`;
   return explanation ? `${t(labels[state])}: ${t(explanation)}` : t(labels[state]);
 }
-
-const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const timezones = [...new Set(['UTC', browserTimezone, ...Intl.supportedValuesOf('timeZone')])].sort();
 
 function asDraft(settings: Settings) {
   return {
@@ -127,10 +125,7 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId }: {
         </label>
       </div>
       <label className="assistants-field">{t('timezone')}
-        <select className="assistants-control" value={draft.timezone} onChange={event => edit({ timezone: event.target.value })}>
-          {!timezones.includes(draft.timezone) && <option value={draft.timezone}>{draft.timezone}</option>}
-          {timezones.map(zone => <option key={zone} value={zone}>{zone}</option>)}
-        </select>
+        <TimezoneSelect value={draft.timezone} preview={false} onChange={timezone => edit({ timezone })} />
       </label>
       <p className="assistants-hint">{quietHoursSummary(quietHours, draft.timezone, now, locale)}</p>
     </fieldset>
@@ -164,10 +159,14 @@ function PushChannels({ status }: { status: RpcData<'pushStatus'> }) {
 
   async function copyCommand() {
     try {
-      await navigator.clipboard.writeText(registrationCommand);
-      setCopy(t('commandCopied'));
+      if (await experimental_copyToClipboard({ text: registrationCommand })) setCopy(t('commandCopied'));
+      else {
+        setCopy(t('copyCommandManually'));
+        experimental_showErrorToast({ error: new Error(t('copyCommandManually')), fallbackMessage: t('copyCommandManually') });
+      }
     } catch {
       setCopy(t('copyCommandManually'));
+      experimental_showErrorToast({ error: new Error(t('copyCommandManually')), fallbackMessage: t('copyCommandManually') });
     }
   }
 

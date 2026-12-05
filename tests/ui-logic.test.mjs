@@ -7,7 +7,7 @@ import { assistantsThreadTabRef } from '../handoff-target.ts';
 import { createHandoffChannel, newHandoffDraft, stashHandoffDraft, takeHandoffDraft } from '../handoff-store.ts';
 import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
 import {
-  aggregateRoutineBadges, appliedRoutineState, approvalFormSubmission, approvalTargetDetails, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, blueprintConflict, blueprintResultRoute,
+  aggregateRoutineBadges, appliedRoutineState, approvalDiffPatch, approvalFormSubmission, approvalTargetDetails, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, blueprintConflict, blueprintResultRoute, buildUnifiedDiff,
   builderInputs, editBlueprintProfile, finishSidebarDrag, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
   prChip, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
@@ -941,21 +941,39 @@ test('aggregateRoutineBadges keeps missing, conflict and unavailable attention v
   assert.equal(watchBadge(badges.get('asst_d'))?.glyph, '!');
 });
 
-test('schedules retain the time zone and non-daily cron expressions', () => {
+test('schedules use local one-off times and human-readable recurring patterns', () => {
   const timezone = 'Europe/Moscow';
   for (const [cron, expected] of [
     ['0 9 * * *', 'Ежедневно в 09:00'],
     ['7 23 * * *', 'Ежедневно в 23:07'],
-    ['  15 0 * * 1-5  ', '  15 0 * * 1-5  '],
+    ['15 0 * * 1-5', 'По будням в 00:15'],
+    ['15 0 * * MON-FRI', 'По будням в 00:15'],
+    ['30 * * * *', 'Ежечасно на 30-й минуте'],
+    ['45 8 * * 1', 'Еженедельно: понедельник, 08:45'],
+    ['45 8 * * SUN', 'Еженедельно: воскресенье, 08:45'],
     ['*/10 * * * *', '*/10 * * * *'],
     ['60 24 * * *', '60 24 * * *'],
   ]) {
     assert.equal(watchSchedule({ triggerType: 'schedule', cron, timezone }), expected + ' · ' + timezone);
   }
+  assert.equal(watchSchedule({ triggerType: 'schedule', cron: '0 9 * * *', timezone }, 'en'), 'Daily at 09:00 · ' + timezone);
+  assert.equal(watchSchedule({ triggerType: 'schedule', cron: '30 * * * *', timezone }, 'en'), 'Hourly at minute 30 · ' + timezone);
+  assert.equal(watchSchedule({ triggerType: 'schedule', cron: '15 0 * * MON-FRI', timezone }, 'en'), 'Weekdays at 00:15 · ' + timezone);
+  assert.equal(watchSchedule({ triggerType: 'schedule', cron: '45 8 * * 1', timezone }, 'en'), 'Monday at 08:45 · ' + timezone);
   const runAt = Date.UTC(2026, 10, 26, 6, 0, 1);
-  assert.equal(watchSchedule({ triggerType: 'once', runAt }), '26 нояб. 2026 г., 06:00:01 · UTC');
+  assert.equal(watchSchedule({ triggerType: 'once', runAt }, 'ru', timezone), '26 нояб. 2026 г., 09:00:01 · Europe/Moscow');
   assert.equal(watchTime(runAt, timezone), '26 нояб. 2026 г., 09:00:01 · Europe/Moscow');
   assert.equal(watchTime(runAt, 'Invalid/Zone'), watchTime(runAt));
+});
+
+test('unified text diffs carry exact paths, hunks and headerless approval excerpts', () => {
+  const patch = buildUnifiedDiff('alpha\nbeta\ngamma\n', 'alpha\nbeta changed\ngamma\n', 'notes/today.md');
+  assert.match(patch, /^diff --git a\/notes\/today\.md b\/notes\/today\.md\n--- a\/notes\/today\.md\n\+\+\+ b\/notes\/today\.md\n/);
+  assert.match(patch, /@@ -1,3 \+1,3 @@\n alpha\n-beta\n\+beta changed\n gamma\n$/);
+  assert.equal(buildUnifiedDiff('same', 'same', 'notes/today.md'), '');
+  const excerpt = approvalDiffPatch('-old\n+new', 'src/file.ts');
+  assert.equal(excerpt, '--- a/src/file.ts\n+++ b/src/file.ts\n@@ -1 +1 @@\n-old\n+new\n');
+  assert.equal(approvalDiffPatch('@@ -1 +1 @@\n-old\n+new', 'src/file.ts'), '@@ -1 +1 @@\n-old\n+new\n');
 });
 
 test('run durations cover unfinished runs and elapsed units', () => {

@@ -743,12 +743,122 @@ export function watchTime(timestamp: number, timezone = 'UTC', locale: Locale = 
   try { return format(timezone); } catch { return format('UTC'); }
 }
 
-export function watchSchedule(trigger: WatchTrigger, locale: Locale = 'ru') {
-  if (trigger.triggerType === 'once') return watchTime(trigger.runAt, 'UTC', locale);
+const cronDayNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'] as const;
+const cronDayKeys = ['weekdaySunday', 'weekdayMonday', 'weekdayTuesday', 'weekdayWednesday', 'weekdayThursday', 'weekdayFriday', 'weekdaySaturday'] as const;
+
+function cronTime(minute: string, hour: string) {
+  const m = Number(minute), h = Number(hour);
+  if (!Number.isInteger(m) || !Number.isInteger(h) || m >= 60 || h >= 24) return null;
+  return { hour: String(h).padStart(2, '0'), minute: String(m).padStart(2, '0') };
+}
+
+function cronWeekday(value: string) {
+  const upper = value.toUpperCase();
+  const named = cronDayNames.indexOf(upper as typeof cronDayNames[number]);
+  if (named >= 0) return named;
+  if (!/^\d$/.test(value)) return null;
+  const day = Number(value);
+  return day >= 0 && day <= 7 ? day % 7 : null;
+}
+
+export function watchSchedule(trigger: WatchTrigger, locale: Locale = 'ru',
+  localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC') {
+  if (trigger.triggerType === 'once') return watchTime(trigger.runAt, localTimezone, locale);
   const { cron, timezone } = trigger;
-  const daily = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+\*$/.exec(cron.trim());
-  if (!daily || Number(daily[1]) >= 60 || Number(daily[2]) >= 24) return `${cron} · ${timezone}`;
-  return t(locale, 'dailySchedule', { hour: daily[2].padStart(2, '0'), minute: daily[1].padStart(2, '0'), timezone });
+  const source = cron.trim();
+  const hourly = /^(\d{1,2})\s+\*\s+\*\s+\*\s+\*$/.exec(source);
+  if (hourly && Number(hourly[1]) < 60)
+    return t(locale, 'hourlySchedule', { minute: hourly[1].padStart(2, '0'), timezone });
+  const daily = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+\*$/.exec(source);
+  const time = daily && cronTime(daily[1], daily[2]);
+  if (daily && time) return t(locale, 'dailySchedule', { ...time, timezone });
+  const weekdays = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+(?:MON-FRI|1-5)$/i.exec(source);
+  const weekdayTime = weekdays && cronTime(weekdays[1], weekdays[2]);
+  if (weekdays && weekdayTime) return t(locale, 'weekdaysSchedule', { ...weekdayTime, timezone });
+  const weekly = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+(\w{1,3})$/i.exec(source);
+  const weeklyTime = weekly && cronTime(weekly[1], weekly[2]);
+  const day = weekly && cronWeekday(weekly[3]);
+  if (weekly && weeklyTime && day !== null)
+    return t(locale, 'weeklySchedule', { weekday: t(locale, cronDayKeys[day]), ...weeklyTime, timezone });
+  return `${cron} · ${timezone}`;
+}
+
+type DiffLine = { type: 'context' | 'remove' | 'add'; text: string };
+
+function diffLines(value: string) {
+  const lines = value.replace(/\r\n?/g, '\n').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+function diffOperations(before: string, after: string): DiffLine[] {
+  const a = diffLines(before), b = diffLines(after);
+  const width = b.length + 1;
+  const dp = Array.from({ length: a.length + 1 }, () => new Uint32Array(width));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const operations: DiffLine[] = [];
+  let i = 0, j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { operations.push({ type: 'context', text: a[i] }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { operations.push({ type: 'remove', text: a[i] }); i++; }
+    else { operations.push({ type: 'add', text: b[j] }); j++; }
+  }
+  while (i < a.length) operations.push({ type: 'remove', text: a[i++] });
+  while (j < b.length) operations.push({ type: 'add', text: b[j++] });
+  return operations;
+}
+
+function diffRange(start: number, count: number) {
+  return count === 1 ? String(start) : `${start},${count}`;
+}
+
+/** Build a single-file unified patch with three lines of context for text previews. */
+export function buildUnifiedDiff(before: string, after: string, path: string, context = 3) {
+  if (before === after) return '';
+  const operations = diffOperations(before, after);
+  const changes = operations.flatMap((operation, index) => operation.type === 'context' ? [] : [index]);
+  if (!changes.length) return '';
+  const groups: [number, number][] = [];
+  for (const index of changes) {
+    const last = groups.at(-1);
+    if (last && index - last[1] <= context * 2 + 1) last[1] = index;
+    else groups.push([index, index]);
+  }
+  const positions: { before: number; after: number }[] = [];
+  let beforeLine = 1, afterLine = 1;
+  operations.forEach((operation, index) => {
+    positions[index] = { before: beforeLine, after: afterLine };
+    if (operation.type !== 'add') beforeLine++;
+    if (operation.type !== 'remove') afterLine++;
+  });
+  positions[operations.length] = { before: beforeLine, after: afterLine };
+  const hunks = groups.map(([firstChange, lastChange]) => {
+    const start = Math.max(0, firstChange - context);
+    const end = Math.min(operations.length, lastChange + context + 1);
+    const lines = operations.slice(start, end);
+    const oldCount = lines.filter(line => line.type !== 'add').length;
+    const newCount = lines.filter(line => line.type !== 'remove').length;
+    const oldStart = oldCount ? positions[start].before : positions[end].before - 1;
+    const newStart = newCount ? positions[start].after : positions[end].after - 1;
+    return `@@ -${diffRange(oldStart, oldCount)} +${diffRange(newStart, newCount)} @@\n` +
+      lines.map(line => (line.type === 'context' ? ' ' : line.type === 'remove' ? '-' : '+') + line.text).join('\n');
+  });
+  return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${hunks.join('\n')}\n`;
+}
+
+/** Normalize the short, possibly headerless approval excerpt into a displayable one-file patch. */
+export function approvalDiffPatch(excerpt: string, path: string) {
+  const text = excerpt.trimEnd();
+  if (!text) return '';
+  if (/^diff --git /m.test(text) || /^@@ /m.test(text)) return text + '\n';
+  const rows = text.split('\n').map(line => /^[ +\-]/.test(line) ? line : ' ' + line);
+  const oldCount = rows.filter(line => line[0] !== '+').length;
+  const newCount = rows.filter(line => line[0] !== '-').length;
+  return `--- a/${path}\n+++ b/${path}\n@@ -${diffRange(oldCount ? 1 : 0, oldCount)} +${diffRange(newCount ? 1 : 0, newCount)} @@\n${rows.join('\n')}\n`;
 }
 
 export function runDuration({ startedAt, finishedAt }: Pick<RunView, 'startedAt' | 'finishedAt'>, locale: Locale = 'ru') {

@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.9.2]
+
+### Added
+
+- Native BB 0.51 UI-kit integration: searchable allowed-target-thread picker, `experimental_Diff` rendering for approval excerpts and blueprint text changes, voice input for long-form text areas, host-mediated external links, clipboard writes, and error toasts.
+- Container-aware panel responsiveness, Profile/Autonomy/Notifications sub-tabs, focused first-run onboarding on Today, live timezone selector previews, and provider-quota visibility near quota-floor controls and on Today.
+
+### Changed
+
+- Human-readable hourly, daily, weekday, and weekly schedule summaries in English and Russian; one-time schedules render in the browser's local timezone instead of fixed UTC.
+
+### Fixed
+
+- Indexed memory-block deletion labels, missing template-editor cancellation, missing Today button types, and preservation of unsaved autonomy/notification edits while switching settings tabs.
+
 ## [0.9.1]
 
 ### Added

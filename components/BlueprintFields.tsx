@@ -2,17 +2,19 @@ import { useLocale } from './LocaleContext.tsx';
 import { useRef, useState } from 'react';
 import { previewMemory } from '../memory-context.ts';
 import { maxMemoryBlocks, type AssistantBlueprint, type AssistantProfile, type Blueprint, type RoutineSpec, type RpcData } from '../rpc.ts';
+import { experimental_VoiceInputTextarea as VoiceInputTextarea } from '@get-bb/plugin-sdk/app';
 import { pushModeKeys, localDateTime, minutesToTime, timeToMinutes, watchSchedule } from '../ui-logic.ts';
 import { FirstChatPreferences, ProfileEditor } from './ProfileEditor.tsx';
 import { WatchTargetEditor } from './WatchTargets.tsx';
 import { RoutineSeedListFields } from './RoutineSeedFields.tsx';
+import { TimezoneSelect, browserTimezone } from './TimezoneSelect.tsx';
 
 type Projects = { id: string; name: string }[];
 type Push = AssistantBlueprint['push'];
 type Memory = AssistantBlueprint['memory'];
 type MemoryBudget = NonNullable<RpcData<'blueprintGet'>['memoryBudget']>;
 
-const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const timezone = browserTimezone;
 
 export function MemoryFields({ blocks, budget, onChange, onRemoveOperation }: {
   blocks: Memory; budget?: MemoryBudget; onChange(blocks: Memory): void; onRemoveOperation?(index: number): void;
@@ -38,8 +40,8 @@ export function MemoryFields({ blocks, budget, onChange, onRemoveOperation }: {
         </label>
       </div>
       <label className="assistants-field">{t('fieldContent')}
-        <textarea className="assistants-control" value={block.body} maxLength={1000} required rows={3}
-          onChange={event => edit(index, { body: event.target.value })} />
+        <VoiceInputTextarea className="assistants-control" value={block.body} maxLength={1000} required rows={3}
+          onValueChange={body => edit(index, { body })} />
       </label>
       <div className="assistants-actions">
         <label className="assistants-routine-check"><input type="checkbox" checked={block.pinned}
@@ -48,7 +50,7 @@ export function MemoryFields({ blocks, budget, onChange, onRemoveOperation }: {
           onChange={event => edit(index, { active: event.target.checked })} /> {t('blockActive')}</label>
         <button type="button" className="assistants-button assistants-quiet assistants-danger"
           onClick={() => onRemoveOperation ? onRemoveOperation(index) : onChange(blocks.filter((_, at) => at !== index))}>
-          {onRemoveOperation ? t('removeChange') : t('deleteMemoryBlock') + (index + 1)}
+          {onRemoveOperation ? t('removeChange') : t('deleteMemoryBlockNumber', { index: index + 1 })}
         </button>
       </div>
     </fieldset>)}
@@ -70,8 +72,7 @@ export function PushFields({ value, onChange }: { value: Push; onChange(value: P
     </label>
     <div className="assistants-columns">
       <label className="assistants-field">{t('pushTimezone')}
-        <input className="assistants-control" value={value.timezone} required maxLength={64}
-          onChange={event => onChange({ ...value, timezone: event.target.value })} />
+        <TimezoneSelect value={value.timezone} onChange={timezone => onChange({ ...value, timezone })} />
       </label>
       <label className="assistants-field">{t('dailyLimit')}
         <input className="assistants-control" type="number" min={1} max={50} value={value.dailyLimit || ''} required
@@ -139,8 +140,7 @@ function RoutineFields({ routine, projects, disabled, onChange }: {
           onChange={event => onChange({ ...routine, trigger: { ...trigger, cron: event.target.value } })} />
       </label>
       <label className="assistants-field">{t('routineTimezone')}
-        <input className="assistants-control" value={trigger.timezone} required maxLength={100}
-          onChange={event => onChange({ ...routine, trigger: { ...trigger, timezone: event.target.value } })} />
+        <TimezoneSelect value={trigger.timezone} onChange={timezone => onChange({ ...routine, trigger: { ...trigger, timezone } })} />
       </label>
     </div>}
     <label className="assistants-routine-check"><input type="checkbox" checked={routine.enabled}
@@ -148,8 +148,8 @@ function RoutineFields({ routine, projects, disabled, onChange }: {
     {routine.kind === 'ritual' ? <>
       <p className="assistants-hint">{t('ritualUsesFirstChatProject')}</p>
       <label className="assistants-field">{t('ritualPrompt')}
-        <textarea className="assistants-control" value={routine.prompt} required rows={4} maxLength={3500}
-          onChange={event => onChange({ ...routine, prompt: event.target.value })} />
+        <VoiceInputTextarea className="assistants-control" value={routine.prompt} required rows={4} maxLength={3500}
+          onValueChange={prompt => onChange({ ...routine, prompt })} />
       </label>
     </> : <div className="assistants-watch-section">
       <h4>{t('githubTargets')}</h4>
@@ -209,8 +209,8 @@ export function BlueprintFields({ blueprint, interviewId, profiles, projects, pe
   const profileBlueprint = blueprint.outcome === 'new_assistant' || blueprint.outcome === 'update_assistant' ? blueprint : null;
   return <fieldset className="assistants-blueprint-fields" disabled={disabled}>
     <label className="assistants-field">{t('rationale')}
-      <textarea className="assistants-control" value={blueprint.rationale} required maxLength={800} rows={3}
-        onChange={event => onChange({ ...blueprint, rationale: event.target.value })} />
+      <VoiceInputTextarea className="assistants-control" value={blueprint.rationale} required maxLength={800} rows={3}
+        onValueChange={rationale => onChange({ ...blueprint, rationale })} />
     </label>
     {profileBlueprint && <section className="assistants-blueprint-card">
       <h4>{t('palProfile')}</h4>
@@ -269,8 +269,8 @@ export function BlueprintFields({ blueprint, interviewId, profiles, projects, pe
       {blueprint.destination === 'work' && <AssistantChoice assistantId={blueprint.assistantId} profiles={profiles}
         onChange={assistantId => onChange({ ...blueprint, assistantId })} />}
       <label className="assistants-field">{t('prompt')}
-        <textarea className="assistants-control" maxLength={32768} rows={6} required value={blueprint.initialPrompt}
-          onChange={event => onChange({ ...blueprint, initialPrompt: event.target.value })} />
+        <VoiceInputTextarea className="assistants-control" maxLength={32768} rows={6} required value={blueprint.initialPrompt}
+          onValueChange={initialPrompt => onChange({ ...blueprint, initialPrompt })} />
       </label>
       <FirstChatPreferences value={blueprint.preferences} disabled={disabled}
         onChange={update => onChange({ ...blueprint, preferences: typeof update === 'function' ? update(blueprint.preferences) : update })} />

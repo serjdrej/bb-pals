@@ -1,5 +1,5 @@
 import { LocaleProvider, LocaleSwitcher, useCurrentLocale, useLocale } from './components/LocaleContext.tsx';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   definePluginApp, experimental_THREAD_ACTION_GROUPS, experimental_THREAD_INFO_ROW_GROUPS, experimental_useRpcQuery,
   experimental_useSidebarThreads, ThreadChat, useBbNavigate, useRpc,
@@ -34,13 +34,6 @@ import { useAttentionSummary, useInboxCounts } from './use-assistant-attention.t
 import { useVisiblePolling } from './use-visible-polling.ts';
 import { ru, t, type MessageKey } from './i18n.ts';
 import './panel.css';
-
-const getSidebarViewport = () => sidebarViewport(window.innerWidth);
-const getServerSidebarViewport = () => 'wide' as const;
-function subscribeToViewport(callback: () => void) {
-  window.addEventListener('resize', callback);
-  return () => window.removeEventListener('resize', callback);
-}
 
 const profileSections = ['chat', 'routines', 'memory'] as const;
 type ProfileSection = (typeof profileSections)[number];
@@ -242,7 +235,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const inboxCounts = useInboxCounts();
   const attention = useAttentionSummary();
   const live = experimental_useSidebarThreads();
-  const viewport = useSyncExternalStore(subscribeToViewport, getSidebarViewport, getServerSidebarViewport);
+  const [viewport, setViewport] = useState<'mobile' | 'narrow' | 'wide'>('wide');
   const mobile = viewport === 'mobile';
   const [now, setNow] = useState(Date.now);
   const [rootSelection, setRootSelection] = useState<string>();
@@ -252,6 +245,15 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const [badgeRefresh, setBadgeRefresh] = useState(0);
   const [startedThreads, setStartedThreads] = useState<ReadonlyMap<string, string>>(() => new Map());
   const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    const update = () => setViewport(sidebarViewport(element.clientWidth));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const mainHadFocus = useRef(false);
   const focusMainHeading = useCallback(() => {
     root.current?.querySelector<HTMLElement>('[data-assistants-focus="heading"]')?.focus({ preventScroll: true });
@@ -602,7 +604,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   }
 
   return (
-    <div ref={root} lang={locale} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute}>
+    <div ref={root} lang={locale} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute} data-container-width={viewport}>
       <main className="assistants-main" aria-label={t('workspace')} onFocusCapture={() => { mainHadFocus.current = true; }}
         onBlurCapture={event => {
           if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) mainHadFocus.current = false;

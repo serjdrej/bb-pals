@@ -1,7 +1,7 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type Ref, type SetStateAction } from 'react';
 import {
-  experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc, type PluginRpcResult,
+  experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, useRpc, type PluginRpcResult,
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantAvatar, type AssistantBlueprint, type AssistantPreferences, type AssistantProfile } from '../rpc.ts';
 import { fullTime, omitUndefined } from '../ui-logic.ts';
@@ -80,8 +80,8 @@ export function FirstChatPreferences({ value, onChange, disabled, modelRationale
             )}
           </div>
           {modelRationale && <label className="assistants-field">{t('modelRationale')}
-            <textarea className="assistants-control" rows={2} maxLength={240} value={modelRationale.value}
-              onChange={event => modelRationale.onChange(event.target.value)} />
+            <VoiceInputTextarea className="assistants-control" rows={2} maxLength={240} value={modelRationale.value}
+              onValueChange={modelRationale.onChange} />
           </label>}
         </div>
         {catalog.error && (
@@ -126,10 +126,10 @@ function ProfileFields({ id, value, onChange, disabled, nameField, nameError, pr
         <label htmlFor={inputId}>{t('instructions')}</label>
         <span className="assistants-counter">{value.instructions.length} / {instructionLimit}</span>
       </div>
-      <textarea className="assistants-control" id={inputId} value={value.instructions}
+      <VoiceInputTextarea className="assistants-control" id={inputId} value={value.instructions}
         rows={3} maxLength={instructionLimit} disabled={disabled}
         placeholder={t('instructionsPlaceholder')}
-        onChange={event => onChange({ instructions: event.target.value })} />
+        onValueChange={instructions => onChange({ instructions })} />
       {children}
     </div>
     {preferences && <FirstChatPreferences value={value.preferences} disabled={disabled}
@@ -199,6 +199,36 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   const dirty = !!profile && (name !== profile.name || instructions !== profile.instructions ||
     JSON.stringify(avatar) !== JSON.stringify(profile.avatar) || JSON.stringify(preferences) !== JSON.stringify(profile.preferences));
   const [nameError, setNameError] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'profile' | 'autonomy' | 'notifications'>('profile');
+  const [pendingTab, setPendingTab] = useState<'autonomy' | 'notifications' | 'profile'>();
+  const [confirmTabDiscard, setConfirmTabDiscard] = useState(false);
+
+  function chooseSettingsTab(next: 'profile' | 'autonomy' | 'notifications') {
+    if (next === settingsTab) return;
+    if (settingsTab === 'profile' && dirty) {
+      setPendingTab(next);
+      setConfirmTabDiscard(true);
+      return;
+    }
+    setSettingsTab(next);
+  }
+
+  function discardProfileEdits() {
+    if (!profile || !pendingTab) return;
+    setName(profile.name);
+    setInstructions(profile.instructions);
+    setPreferences(profile.preferences);
+    setAvatar(profile.avatar);
+    setInstructionsConflict(undefined);
+    setSettingsTab(pendingTab);
+    setPendingTab(undefined);
+    setConfirmTabDiscard(false);
+  }
+
+  function keepEditingProfile() {
+    setPendingTab(undefined);
+    setConfirmTabDiscard(false);
+  }
 
   useLayoutEffect(() => {
     if (confirming) keepButton.current?.focus();
@@ -381,7 +411,16 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
 
   return (
     <div className="assistants-main-scroll">
-      <form className="assistants-form" onSubmit={save} aria-busy={busy || undefined} onKeyDown={event => {
+      {profile && <div className="assistants-tabs assistants-settings-tabs" role="tablist" aria-label={t('palSettings')}>
+        {(['profile', 'autonomy', 'notifications'] as const).map(tab => <button type="button" role="tab" key={tab}
+          aria-selected={settingsTab === tab} onClick={() => chooseSettingsTab(tab)}>{t(tab)}</button>)}
+      </div>}
+      {confirmTabDiscard && <div className="assistants-confirm" role="group" aria-label={t('unsavedTabChanges')}>
+        <span>{t('unsavedTabChanges')}</span>
+        <button type="button" className="assistants-button" onClick={keepEditingProfile}>{t('keepEditing')}</button>
+        <button type="button" className="assistants-button assistants-danger" onClick={discardProfileEdits}>{t('discardChangesSwitch')}</button>
+      </div>}
+      <form hidden={!!profile && settingsTab !== 'profile'} className="assistants-form"  onSubmit={save} aria-busy={busy || undefined} onKeyDown={event => {
         if (event.key === 'Escape' && (confirming || preview) && !pending.current) {
           event.preventDefault();
           event.stopPropagation();
@@ -493,8 +532,8 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         </div>}
       </form>
       {profile && savingTemplate && <SaveAsTemplateDialog profile={profile} onClose={() => setSavingTemplate(false)} />}
-      {profile && <AutonomySettings key={profile.id} assistantId={profile.id} now={now} />}
-      {profile && <PushSettings assistantId={profile.id} now={now} />}
+      {profile && <div hidden={settingsTab !== 'autonomy'}><AutonomySettings key={profile.id} assistantId={profile.id} now={now} /></div>}
+      {profile && <div hidden={settingsTab !== 'notifications'}><PushSettings assistantId={profile.id} now={now} /></div>}
     </div>
   );
 }

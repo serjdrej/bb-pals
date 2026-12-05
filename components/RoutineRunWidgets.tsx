@@ -1,5 +1,5 @@
 import { useLocale } from './LocaleContext.tsx';
-import { useBbNavigate } from '@get-bb/plugin-sdk/app';
+import { UrlLink, useBbNavigate } from '@get-bb/plugin-sdk/app';
 import { type DryReport, type RunView, type WatchTarget } from '../rpc.ts';
 import { automationUrl, runDuration, runOutcome, watchTime } from '../ui-logic.ts';
 import { PanelIcon } from './PanelUi.tsx';
@@ -66,7 +66,7 @@ export function DryRunReport({ dry, timezone, id }: { dry?: DryDisplay; timezone
           <p className="assistants-hint">{watchTime(Date.parse(dry.report.checkedAt), timezone, locale)}</p>
           {dry.report.alerts.length > 0 && <ul>{dry.report.alerts.map((alert, index) => (
             <li key={`${alert.kind}:${alert.url}:${index}`}>
-              <a className="assistants-watch-link" href={alert.url} target="_blank" rel="noreferrer">{alert.text}</a>
+              <UrlLink className="assistants-watch-link" href={alert.url} target="_blank" rel="noreferrer">{alert.text}</UrlLink>
               {alert.importance === 'urgent' && ' ' + t('urgentSuffix')}
             </li>
           ))}</ul>}

@@ -28,7 +28,7 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error }: {
   }
   return <section className="today-schedule">
     <header className="today-section-head"><h2>{pulse ? t('routineSchedule') : t('upcomingRuns')}</h2>
-      <button className="today-health" onClick={check} disabled={busy} title={t('checkRoutines')} aria-label={t('checkRoutines')}>
+      <button type="button" className="today-health" onClick={check} disabled={busy} title={t('checkRoutines')} aria-label={t('checkRoutines')}>
         ↻ {busy ? t('checking') : t('healthyCount', { count: health.healthyCount })}{health.issues.length > 0 && t('issueCount', { count: health.issues.length })}
         {health.uncheckedCount > 0 && t('uncheckedCount', { count: health.uncheckedCount })}</button></header>
     {error && <p role="alert">{error}</p>}

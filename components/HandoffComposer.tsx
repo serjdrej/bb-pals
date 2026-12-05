@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { experimental_NewThreadComposer as NewThreadComposer, experimental_PluginRpcCallError as RpcCallError, experimental_useRpcQuery,
+import { experimental_NewThreadComposer as NewThreadComposer, experimental_PluginRpcCallError as RpcCallError, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea,
   useBbNavigate, useRpc, type NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { type HandoffChannel } from '../handoff-store.ts';
 import { handoffComment, handoffLimits } from '../handoff-text.ts';
@@ -229,9 +229,9 @@ function HandoffEditor({ channel, active, profiles, loading, sourceAccess, retry
         onClick={resetPreparation}>{t('refreshPreview')}</button>}
       {!editingSettings && <>
         <label className="assistants-field">{ask}
-          <textarea ref={textarea} className="assistants-control" rows={3} value={comment} disabled={sending}
+          <VoiceInputTextarea ref={textarea} className="assistants-control" rows={3} value={comment} disabled={sending}
             aria-describedby={commentId} aria-invalid={count > handoffLimits.comment}
-            onChange={event => channel.update(draft.id, { comment: event.target.value })} />
+            onValueChange={next => channel.update(draft.id, { comment: next })} />
         </label>
         <p id={commentId} className={count > handoffLimits.comment ? 'assistants-error' : 'assistants-hint'}>
           {count} / {handoffLimits.comment}

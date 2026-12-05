@@ -1,6 +1,6 @@
 import { LocaleSwitcher, useLocale } from './LocaleContext.tsx';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { experimental_useRpcQuery, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, UrlLink, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type AttentionSummary, type RpcData, type TodaySnapshot } from '../rpc.ts';
 import { formatClock, formatDay, type MessageKey } from '../i18n.ts';
 import { fullTime, prChip, todayChatAttention, todayInputs, workOutcomeLabel, workOutcomeTone, type profileStatus } from '../ui-logic.ts';
@@ -65,7 +65,7 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
         <ActionApprovalCard payload={row.payload} expiresAt={row.expiresAt} showTarget={false}>
           <span>Push · {t(pushStates[row.pushState])}</span><ThreadButton id={row.threadId} />
           <label>{t('decisionNote')}
-            <textarea rows={2} maxLength={1000} value={note} disabled={action.busy || closed} onChange={e => setNote(e.target.value)} />
+            <VoiceInputTextarea rows={2} maxLength={1000} value={note} disabled={action.busy || closed} onValueChange={setNote} />
           </label>
         </ActionApprovalCard>
       </details>
@@ -86,6 +86,25 @@ function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budget
   const action = useTodayAction(refetch);
   const [confirmed, setConfirmed] = useState<RpcData<'globalSettingsSave'>>();
   const [draft, setDraft] = useState<{ maxParallel: string; retention: string; revision: number }>();
+  const root = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const element = root.current;
+    if (!open || !element) return;
+    const details = element;
+    function close(event: MouseEvent) {
+      if (!details.contains(event.target as Node)) details.open = false;
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === 'Escape') details.open = false;
+    }
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
   const current = confirmed && confirmed.revision > settings.revision ? confirmed : settings;
   const values = draft ?? { maxParallel: String(current.maxParallel), retention: String(current.decisionRetentionDays), revision: current.revision };
   const conflict = draft !== undefined && values.revision !== current.revision;
@@ -101,7 +120,7 @@ function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budget
     }
   }
 
-  return <details className="assistants-console-settings">
+  return <details ref={root} className="assistants-console-settings" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary aria-label={t('settings')} title={t('globalSettings')}><PanelIcon name="settings" /><span>{t('settings')}</span></summary>
     <div className="today-popover">
       <LocaleSwitcher />
@@ -169,6 +188,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
     return <PanelLink className="assistants-console-link" subPath={'inbox/item/' + itemId} onNavigate={() => onItem(itemId)}>{label}</PanelLink>;
   }
 
+  const firstRun = !listLoading && !listError && profiles.length === 0;
   const jobs = activeWork.filter(row => row.status !== 'waiting_approval');
   const priorityCount = approvals.length + urgent.trips.length + urgent.items.length + routinesHealth.issues.length;
   const chatAttention = todayChatAttention(profiles, attention);
@@ -178,21 +198,21 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
       <header className="today-title"><time dateTime={new Date(asOf).toISOString()}>
         {formatDay(locale, asOf)}</time>
         <h1 tabIndex={-1} data-assistants-focus="heading">{t('today')}</h1></header>
-      <nav aria-label={t('workspace')} className="today-nav">
+      {!firstRun && <nav aria-label={t('workspace')} className="today-nav">
         {pulse && <><small>{t('workspaceHeading')}</small><span aria-current="page"><PanelIcon name="aperture" />{t('today')}</span></>}
-        <button onClick={onInbox} aria-label={t('inbox')} title={t('inbox')}><PanelIcon name="inbox" /><span>{t('inbox')}</span>{!!inboxCount && inboxCount > 0 && <b>{inboxCount}</b>}</button>
+        <button type="button" onClick={onInbox} aria-label={t('inbox')} title={t('inbox')}><PanelIcon name="inbox" /><span>{t('inbox')}</span>{!!inboxCount && inboxCount > 0 && <b>{inboxCount}</b>}</button>
         <PanelLink subPath="decisions" aria-label={t('decisionJournal')} title={t('decisionJournal')} onNavigate={() => onOpen('decisions')}><PanelIcon name="draft" /><span>{t('decisionJournal')}</span></PanelLink>
-      </nav>
-      <div className="today-views"><div role="group" aria-label={t('todayView')}>
-        {(['studio', 'pulse'] as const).map(v => <button key={v} aria-pressed={v === view} onClick={() => {
+      </nav>}
+      {!firstRun && <div className="today-views"><div role="group" aria-label={t('todayView')}>
+        {(['studio', 'pulse'] as const).map(v => <button type="button" key={v} aria-pressed={v === view} onClick={() => {
           setView(v);
           try { localStorage.setItem(viewKey, v); } catch { /* Panel-local preference still works. */ }
-        }}>{v === 'studio' ? t('studio') : t('pulse')}</button>)}</div>{pulse && newPal}</div>
-      <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />
-      <GlobalSettings settings={budgetAndQuotas} refetch={query.refetch} />
+        }}>{v === 'studio' ? t('studio') : t('pulse')}</button>)}</div>{pulse && newPal}</div>}
+      {!firstRun && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
+      {!firstRun && <GlobalSettings settings={budgetAndQuotas} refetch={query.refetch} />}
       <div className="today-body">
-        {error && <p role="alert">{t('staleSnapshot')} <button onClick={() => void query.refetch()}>{t('retry')}</button></p>}
-        {inboxStale && <p role="alert">{t('inboxCountRefreshFailed')} <button onClick={retryInbox}>{t('retry')}</button></p>}
+        {error && <p role="alert">{t('staleSnapshot')} <button type="button" onClick={() => void query.refetch()}>{t('retry')}</button></p>}
+        {inboxStale && <p role="alert">{t('inboxCountRefreshFailed')} <button type="button" onClick={retryInbox}>{t('retry')}</button></p>}
         {notice && <p role="status" className="assistants-console-notice">{t(notice.key, { title: notice.title })}</p>}
         {pulse && <div className="today-numbers">{[
           [t('l3Approvals'), approvals.length], [t('working'), jobs.length], [t('results24hShort'), recentResults.length],
@@ -239,14 +259,22 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
           <span>{jobs.length ? t('noUrgentOrApprovals') : t('nothingActive')}</span>
         </div>}
         <section className="today-team">
-          <header className="today-section-head"><h2>{pulse ? t('pals') : t('myPals')}</h2>{!pulse && newPal}</header>
+          {!firstRun && <header className="today-section-head"><h2>{pulse ? t('pals') : t('myPals')}</h2>{!pulse && newPal}</header>}
           {listLoading && <p role="status">{t('loadingPals')}</p>}
-          {listError && <p role="alert">{t('listRefreshFailed')} <button onClick={retryList}>{t('retry')}</button></p>}
-          {!listLoading && !listError && !profiles.some(p => !p.archived) && <p>{t('noActivePals')}</p>}
-          <TodayTeam profiles={profiles} statusOf={statusOf} attention={attention} onOpen={onOpen}
-            onAssistantInbox={onAssistantInbox} data={data} pulse={pulse} />
+          {listError && <p role="alert">{t('listRefreshFailed')} <button type="button" onClick={retryList}>{t('retry')}</button></p>}
+          {!listLoading && !listError && !profiles.some(p => !p.archived) && <section className="today-onboarding" data-first-run={firstRun} aria-label={t('createFirstPal')}>
+            <h3>{t('createFirstPal')}</h3>
+            <p>{t('firstPalDescription')}</p>
+            <div className="assistants-actions">
+              <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen('new/manual')}>{t('blankManual')}</button>
+              <button type="button" className="assistants-button" onClick={() => onOpen('new/interview')}>{t('buildThroughInterview')}</button>
+              <button type="button" className="assistants-button" onClick={onNew}>{t('firstPalQuickTemplates')}</button>
+            </div>
+          </section>}
+          {!firstRun && <TodayTeam profiles={profiles} statusOf={statusOf} attention={attention} onOpen={onOpen}
+            onAssistantInbox={onAssistantInbox} data={data} pulse={pulse} />}
         </section>
-        <div className="today-lower" data-results={recentResults.length > 0}>
+        {!firstRun && <div className="today-lower" data-results={recentResults.length > 0}>
           <TodaySchedule data={data} pulse={pulse} onOpen={onOpen} check={check} busy={routines.busy} error={routines.error} />
           {recentResults.length > 0 && <section className="today-results"><h2>{pulse ? t('results24h') : t('result24h')}</h2>
           <ul className="assistants-console-list">
@@ -261,15 +289,20 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
                     data-tone={row.guardState === 'tripped' ? 'coral' : row.guardState === 'changed' ? 'amber' : undefined}>
                     Git · {t(guardStates[row.guardState])}
                   </span>}
-                  {pr && <a className="assistants-console-chip assistants-console-link" href={pr.url} target="_blank"
-                    rel="noreferrer" title={pr.attention}>PR {pr.label}</a>}
+                  {pr && <UrlLink className="assistants-console-chip assistants-console-link" href={pr.url} target="_blank"
+                    rel="noreferrer" title={pr.attention}>PR {pr.label}</UrlLink>}
                 </div>
               </li>;
             })}
           </ul>
           </section>}
-        </div>
-        <footer><span>{t('snapshotAt', { time: formatClock(locale, asOf) })}</span><span>{t('slots', { active: budgetAndQuotas.activeSlots, max: budgetAndQuotas.maxParallel })}</span></footer>
+        </div>}
+        <footer><span>{t('snapshotAt', { time: formatClock(locale, asOf) })}</span><span>{t('slots', { active: budgetAndQuotas.activeSlots, max: budgetAndQuotas.maxParallel })}</span>
+          {budgetAndQuotas.quotas.some(row => row.remainingPct !== null && row.remainingPct <= 25) && <span data-tone="amber">{
+            t('quotaSnapshot') + ': ' + budgetAndQuotas.quotas.filter(row => row.remainingPct !== null && row.remainingPct <= 25)
+              .map(row => row.providerId + ' ' + Math.round(row.remainingPct!) + '%').join(', ')
+          }</span>}
+        </footer>
       </div>
     </div>
   </div>;
