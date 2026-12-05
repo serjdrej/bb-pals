@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import { writeInboxItem } from '../inbox-service.ts';
 import { harness, makeThread } from './server-fixture.mjs';
+import { assistantId, composerRequest } from './fixtures.mjs';
+import { templatePreviewInput } from '../ui-logic.ts';
 
 function profile(db, id, root = null) {
   db.prepare(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,root_thread_id)
@@ -113,4 +116,124 @@ test('only bound root events invalidate attention and bursts are coalesced along
   assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments[0], ['inbox', 'inbox-counts', 'attention']);
   h.threads.list.mock.mockImplementation(async () => { throw Error('private SDK details'); });
   assert.equal((await h.call('attentionSummary')).code, 'UNAVAILABLE');
+});
+
+test('suggested memory and routine seeds do not affect total or tone and are excluded for archived Pals', async t => {
+  const activeRoot = makeThread('thr_attention_active', { originPluginId: null });
+  const archivedRoot = makeThread('thr_attention_archived', { originPluginId: null, archivedAt: 1 });
+  const h = harness(t, { rows: [activeRoot, archivedRoot] });
+  await h.call('list');
+  profile(h.db, 'thr_attention_active', activeRoot.id);
+  profile(h.db, 'thr_attention_archived', archivedRoot.id);
+  for (const id of ['thr_attention_active', 'thr_attention_archived']) {
+    h.db.prepare(`INSERT INTO assistant_memory_blocks(id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision)
+      VALUES (?,?,?,?,?,'assistant',0,0,0,0,0)`).run('mem_' + id, id, 'suggestion', 'Suggestion', 'Body');
+    h.db.prepare(`INSERT INTO assistant_routine_seeds(id,assistant_id,definition_json,revision,created_at,updated_at)
+      VALUES (?,?,?,1,0,0)`).run(randomUUID(), id, JSON.stringify({ kind: 'watcher', name: 'Seed' }));
+  }
+  const data = await summary(h);
+  const entry = data.byAssistant.thr_attention_active;
+  assert.deepEqual([entry.suggestedMemory, entry.routineSeeds, entry.total, entry.tone], [1, 1, 0, 'neutral']);
+  assert.deepEqual([data.suggestedMemory, data.routineSeeds, data.total, data.tone], [1, 1, 0, 'neutral']);
+  assert.equal(Object.hasOwn(data.byAssistant, 'thr_attention_archived'), false);
+});
+
+test('memory suggestions invalidate attention only after a committed write', async t => {
+  const root = makeThread('thr_memory_root');
+  const h = harness(t, { rows: [root], metadata: new Map([[root.id, { assistantId }]]), legacy: true });
+  await h.call('list');
+  const ctx = { threadId: root.id, projectId: root.projectId, signal: new AbortController().signal };
+  h.invalidate.mock.resetCalls();
+  const first = await h.invoke('bb_pals_memory_suggest', { key: 'fact', title: 'Fact', body: 'Remember this' }, ctx);
+  assert.equal(typeof first, 'string', JSON.stringify(first));
+  const attentionWrites = () => h.invalidate.mock.calls.map(call => call.arguments[0])
+    .filter(tags => tags.includes('memory') && tags.includes('attention'));
+  assert.deepEqual(attentionWrites(), [['memory', assistantId, 'attention']]);
+  const repeat = await h.invoke('bb_pals_memory_suggest', { key: 'fact', title: 'Fact', body: 'Remember this' }, ctx);
+  assert.equal(typeof repeat, 'string', JSON.stringify(repeat));
+  assert.equal(attentionWrites().length, 1);
+});
+
+function templateSdk() {
+  const host = { id: 'host_test', name: 'Test host', status: 'connected', lifecycle: { phase: 'active' } };
+  const project = { id: 'proj_test', name: 'Test project', kind: 'standard', sources: [{ hostId: host.id, isDefault: true }] };
+  return {
+    hosts: { list: async () => [host], get: async () => host },
+    projects: { list: async () => [project], defaultExecutionOptions: async () => null },
+    providers: {
+      list: async () => [{ id: 'codex', available: true, capabilities: { modelCatalogScope: 'host' } }],
+      models: async () => ({ models: ['gpt-6-terra', 'gpt-6-astra'].map(model => ({ id: model, model,
+        reasoningDiscovery: 'known', isDefault: false,
+        supportedReasoningEfforts: ['low', 'medium'].map(reasoningEffort => ({ reasoningEffort })),
+        supportedServiceTiers: [{ id: 'fast' }] })), selectedOnlyModels: [], modelLoadError: null }),
+    },
+    system: { config: async () => ({ generalSettings: { providerOrder: ['codex'] } }) },
+  };
+}
+
+function automationReplies() {
+  const records = new Map();
+  let sequence = 0;
+  const read = ({ automationId }) => {
+    const value = records.get(automationId);
+    if (!value) throw Object.assign(new Error('missing'), { status: 404 });
+    return value;
+  };
+  const external = input => {
+    const { execution } = input;
+    return { id: 'auto_' + ++sequence, projectId: input.projectId, name: input.name,
+      enabled: input.enabled ?? true, trigger: input.trigger, createdByThreadId: null, origin: input.origin ?? 'human',
+      execution: execution.mode === 'script'
+        ? { ...execution, timeoutMs: execution.timeoutMs ?? 120000, workingDirectory: execution.workingDirectory ?? { type: 'automation-storage' },
+            resolvedWorkingDirectory: '/storage', scriptFile: 'script.sh', storedScriptPath: '/storage/script.sh' }
+        : execution,
+      nextRunAt: 1000, lastRunAt: null, runCount: 0, lastRunStatus: null,
+      lastRunThreadId: null, lastError: null, createdAt: 100, updatedAt: 100 };
+  };
+  const withoutResolved = value => {
+    if (value.execution.mode !== 'script') return value;
+    const { resolvedWorkingDirectory, ...execution } = value.execution;
+    return { ...value, execution };
+  };
+  return {
+    'automations/automations_create': async ({ input }) => {
+      const value = external(input);
+      records.set(value.id, value);
+      return value;
+    },
+    'automations/automations_get': async ({ input }) => read(input),
+    'automations/automations_list': async ({ input }) => [...records.values()].filter(value => value.projectId === input.projectId).map(withoutResolved),
+    'automations/automations_update': async ({ input }) => {
+      const value = read(input);
+      if (input.name) value.name = input.name;
+      if (input.trigger) value.trigger = input.trigger;
+      return value;
+    },
+    'automations/automations_pause': async ({ input }) => { const value = read(input); value.enabled = false; return withoutResolved(value); },
+    'automations/automations_resume': async ({ input }) => { const value = read(input); value.enabled = true; return withoutResolved(value); },
+  };
+}
+
+test('template creation and seed activation invalidate attention', async t => {
+  const h = harness(t, { sdk: templateSdk(), rpcReplies: automationReplies() });
+  const route = { kind: 'host', hostId: 'host_test', projectId: 'proj_test' };
+  const previewInput = templatePreviewInput('builtin:releases', 1, route);
+  const preview = await h.call('templatePreview', previewInput);
+  assert.equal(preview.ok, true, JSON.stringify(preview));
+  h.invalidate.mock.resetCalls();
+  const created = await h.call('templateCreateProfile', { ...previewInput, requestId: randomUUID(), draft: preview.data.draft });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('attention') &&
+    call.arguments[0].includes(created.data.assistantId)));
+
+  const seeds = await h.call('routineSeedList', { assistantId: created.data.assistantId });
+  assert.equal(seeds.ok, true, JSON.stringify(seeds));
+  const [seed] = seeds.data;
+  const spec = { kind: 'watcher', name: seed.seed.name, projectId: 'proj_test', trigger: seed.seed.trigger, enabled: false,
+    watchConfig: { version: 1, releases: ['owner/repo'], pulls: [] } };
+  h.invalidate.mock.resetCalls();
+  const activated = await h.call('routineSeedActivate', { assistantId: created.data.assistantId, seedId: seed.seedId,
+    expectedRevision: seed.revision, requestId: randomUUID(), spec });
+  assert.equal(activated.ok, true, JSON.stringify(activated));
+  assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('attention')));
 });

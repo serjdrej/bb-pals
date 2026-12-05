@@ -105,13 +105,15 @@ export function writeInboxItem(db: Database, input: InboxWrite, now: number, onW
 }
 
 const position = z.strictObject({ assistantId: z.string().nullable(), status: z.enum(['open','snoozed','resolved']),
+  kind: z.enum(['event','launch_proposal','work_result']).nullish(),
   importance: z.enum(['normal','urgent']), updatedAt: z.int().nonnegative(), id: z.string().min(1).max(128) });
-function parseCursor(cursor: string, filter: { assistantId: string | null; status: string }) {
+type InboxFilter = { assistantId: string | null; status: string; kind: string | null };
+function parseCursor(cursor: string, filter: InboxFilter) {
   try {
     const bytes = Buffer.from(cursor, 'base64url');
     if (bytes.toString('base64url') !== cursor) throw Error();
     const pos = position.parse(JSON.parse(bytes.toString('utf8')));
-    if (pos.assistantId === filter.assistantId && pos.status === filter.status) return pos;
+    if (pos.assistantId === filter.assistantId && pos.status === filter.status && (pos.kind ?? null) === filter.kind) return pos;
   } catch { /* Return the same error for malformed or mismatched cursors. */ }
   throw new WatchFault('INVALID_CONFIG', 'Курсор не соответствует выборке.');
 }
@@ -135,13 +137,14 @@ export function inboxService(db: Database, transaction: Transaction, invalidate:
   }
   return {
     groupedCounts,
-    list({ assistantId, status, cursor, limit }: RpcInput<'inboxList'>) {
+    list({ assistantId, status, kind, cursor, limit }: RpcInput<'inboxList'>) {
       const serverNow = wake();
-      const filter = { assistantId: assistantId ?? null, status };
+      const filter = { assistantId: assistantId ?? null, status, kind: kind ?? null };
       const pos = cursor && parseCursor(cursor, filter);
       const where = ['status=?'];
       const args: (string | number)[] = [status];
       if (assistantId) { where.push('assistant_id=?'); args.push(assistantId); }
+      if (kind) { where.push('kind=?'); args.push(kind); }
       if (pos) {
         where.push('(importance<? OR (importance=? AND (updated_at<? OR (updated_at=? AND id>?))))');
         args.push(pos.importance, pos.importance, pos.updatedAt, pos.updatedAt, pos.id);

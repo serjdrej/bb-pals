@@ -230,13 +230,15 @@
 .assistants-panel :is(.assistants-button, .assistants-icon, .assistants-row-button, .assistants-archive,
   .assistants-control, .assistants-tabs button, .assistants-choice, .assistants-swatch, .assistants-preferences summary,
   .assistants-watch-link, .assistants-watch-table summary, .assistants-head-menu summary,
-  .assistants-row-count, .assistants-item-title, .assistants-memory-check input, .assistants-snooze-option input):focus-visible {
+  .assistants-row-count, .assistants-item-title, .assistants-memory-check input, .assistants-snooze-option input,
+  .assistants-neutral-chip, .today-neutral-chip):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
 .assistants-panel :is(.assistants-button, .assistants-icon, .assistants-row-button, .assistants-archive,
-  .assistants-tabs button, .assistants-choice, .assistants-swatch, .assistants-preferences summary) { cursor: pointer; }
+  .assistants-tabs button, .assistants-choice, .assistants-swatch, .assistants-preferences summary,
+  .assistants-neutral-chip, .today-neutral-chip) { cursor: pointer; }
 .assistants-panel :is(.assistants-button, .assistants-control, .assistants-tabs button, .assistants-choice, .assistants-swatch):is(:disabled, [aria-disabled="true"]) {
   opacity: .5;
   cursor: default;
@@ -986,7 +988,7 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 @media (width >= 768px) {
   .assistants-sidebar[data-collapsed="true"] { width: 58px !important; }
   .assistants-sidebar[data-collapsed="true"] :is(.assistants-side-mark, .assistants-side-title, .assistants-splitter,
-    .assistants-row-name, .assistants-row-label, .assistants-row-time, .assistants-row-edit, .assistants-archive-arrow,
+    .assistants-row-name, .assistants-row-label, .assistants-row-time, .assistants-row-edit, .assistants-row-indicators, .assistants-archive-arrow,
     .assistants-group-label, .assistants-group-count, .assistants-side-foot button span, .assistants-sidebar-message,
     .assistants-sidebar-error p, .assistants-sidebar-error button span) { display: none; }
   .assistants-sidebar[data-collapsed="true"] :is(.assistants-side-head, .assistants-side-foot button, .assistants-row-button) {
@@ -1391,8 +1393,9 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-level { display: inline-flex; align-items: center; padding: 1px 6px; border: var(--today-line); border-radius: 4px; }
 .today-portrait .today-level { position: absolute; top: 12px; right: 12px; background: var(--background); }
 .today-bio { padding: 13px 18px; }
-.today-name { flex-wrap: nowrap; }
-.today-shortcuts { gap: 2px; }
+.today-name { flex-wrap: wrap; gap: 3px 8px; }
+.today-name h3 { min-width: 0; overflow-wrap: anywhere; }
+.today-shortcuts { flex-wrap: wrap; gap: 2px; min-width: 0; justify-content: flex-end; }
 .today-shortcuts .today-inbox-count { display: inline-flex; align-items: center; gap: 3px; padding: 2px 4px; border: var(--today-line); border-radius: 5px; color: var(--muted-foreground); font: 11px/1.4 var(--today-mono); white-space: nowrap; }
 .today-shortcuts .today-inbox-count[data-urgent="true"] { color: var(--assistants-watch-amber); border-color: currentColor; }
 .today-icon { display: inline-flex; padding: 4px; color: var(--muted-foreground); }
@@ -1501,6 +1504,10 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 }
 
 .assistants-neutral-chip, .today-neutral-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
   border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   border-radius: 999px;
   color: var(--muted-foreground, currentColor);

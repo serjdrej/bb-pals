@@ -133,9 +133,7 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
       return { block: decode(byId.get(assistantId, id)), changed: true, stateUsedChars };
     },
     suggest(assistantId: string, note: { key: string; title: string; body: string }) {
-      const result = put({ assistantId, ...note, pinned: false, active: false }, 'assistant');
-      if (result.changed) invalidate(['memory', assistantId, 'attention']);
-      return result;
+      return put({ assistantId, ...note, pinned: false, active: false }, 'assistant');
     },
     put(input: RpcInput<'memoryPut'>) {
       const { block, changed } = transaction(() => put(input, 'user'));

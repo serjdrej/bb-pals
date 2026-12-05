@@ -179,7 +179,7 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
       body: z.string().min(1).max(1000) }),
     execute: (params, ctx) => execute(ctx, assistantId => {
       const { block, changed } = memory.suggest(assistantId, params);
-      return { data: { blockId: block.id, revision: block.revision }, changed, tags: ['memory', assistantId] };
+      return { data: { blockId: block.id, revision: block.revision }, changed, tags: ['memory', assistantId, 'attention'] };
     }),
   });
   bb.agents.registerTool({

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { writeInboxItem } from '../inbox-service.ts';
 import { alertForEvent, compareWatchEvents, evaluateDryRun, parseWatchConfig } from '../watch-evaluator.ts';
@@ -6,7 +7,8 @@ import { collect as collectWatch, compare as compareWatch, parseSnapshot as pars
 import { compareV2Maps, collectV2 } from '../watcher-v2.ts';
 import { watchInboxEvent } from '../watch-service.ts';
 import { dryReport, watchAlert, watchConfig, watchTargetCount } from '../rpc.ts';
-import { assistantId, profileInput } from './fixtures.mjs';
+import { architectToolNames } from '../work-roles.ts';
+import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
 import { harness, makeThread } from './server-fixture.mjs';
 
 async function rootHarness(t) {
@@ -308,4 +310,132 @@ test('watcher v2 recovers exact pull targets from gh partial errors written to s
     assert.equal(error.target, `${repo}#7`);
     return true;
   });
+});
+
+function automationFixtureReplies() {
+  const records = new Map();
+  let sequence = 0;
+  const read = ({ automationId }) => {
+    const value = records.get(automationId);
+    if (!value) throw Object.assign(new Error('missing'), { status: 404 });
+    return value;
+  };
+  const withoutResolved = value => {
+    if (value.execution.mode !== 'script') return value;
+    const { resolvedWorkingDirectory, ...execution } = value.execution;
+    return { ...value, execution };
+  };
+  const external = input => {
+    const { execution } = input;
+    return { id: 'auto_' + ++sequence, projectId: input.projectId, name: input.name,
+      enabled: input.enabled ?? true, trigger: input.trigger, createdByThreadId: null, origin: input.origin ?? 'human',
+      execution: execution.mode === 'script'
+        ? { ...execution, timeoutMs: execution.timeoutMs ?? 120000, workingDirectory: execution.workingDirectory ?? { type: 'automation-storage' },
+            resolvedWorkingDirectory: '/storage', scriptFile: 'script.sh', storedScriptPath: '/storage/script.sh' }
+        : execution,
+      nextRunAt: 1000, lastRunAt: null, runCount: 0, lastRunStatus: null, lastRunThreadId: null,
+      lastError: null, createdAt: 100, updatedAt: 100 };
+  };
+  return {
+    'automations/automations_create': async ({ input }) => {
+      const value = external(input);
+      records.set(value.id, value);
+      return value;
+    },
+    'automations/automations_get': async ({ input }) => read(input),
+    'automations/automations_list': async ({ input }) => [...records.values()].filter(value => value.projectId === input.projectId).map(withoutResolved),
+    'automations/automations_update': async ({ input }) => {
+      const value = read(input);
+      if (input.name) value.name = input.name;
+      if (input.trigger) value.trigger = input.trigger;
+      return value;
+    },
+    'automations/automations_pause': async ({ input }) => { const value = read(input); value.enabled = false; return withoutResolved(value); },
+    'automations/automations_resume': async ({ input }) => { const value = read(input); value.enabled = true; return withoutResolved(value); },
+  };
+}
+
+function unwrapRpc(response) {
+  assert.equal(response.ok, true, JSON.stringify(response));
+  return response.data;
+}
+
+test('routine update prunes removed v2 tags, branches and repository pulls from the watcher snapshot', async t => {
+  const h = harness(t, {
+    sdk: { projects: { list: async () => [{ id: 'proj_test', kind: 'standard', name: 'Project' }] } },
+    rpcReplies: automationFixtureReplies(),
+  });
+  await h.call('save', profileInput);
+  const config = { version: 2, releases: [repo, 'owner/old-release'], tags: [repo, 'owner/old-tags'],
+    branches: [{ repo, branch: 'main' }, { repo: 'owner/old-branch', branch: 'dev' }],
+    pulls: [{ repo, number: 7 }], repoPulls: [repo, 'owner/old-repo-pulls'] };
+  const spec = { kind: 'watcher', name: 'V2 watch', projectId: 'proj_test',
+    trigger: { triggerType: 'schedule', cron: '0 9 * * *', timezone: 'UTC' }, enabled: false, watchConfig: config };
+  const created = unwrapRpc(await h.call('routineCreate', { assistantId, requestId: randomUUID(), spec }));
+  const branch = key => ({ headOid: oid('a'), url: `https://github.com/${key.replace('@', '/tree/')}`, commits: [] });
+  const pullKey = `${repo}#7`;
+  h.db.prepare('UPDATE assistant_watcher_state SET snapshot_json=?,snapshot_revision=1 WHERE routine_id=?')
+    .run(JSON.stringify({ schemaVersion: 2, checkedAt: '2025-01-01T00:00:00.000Z', lastAlertAt: null,
+      releases: { [repo]: null, 'owner/old-release': null },
+      pulls: { [pullKey]: pullState(7), 'owner/old-release#8': pullState(8, { url: 'https://github.com/owner/old-release/pull/8' }) },
+      tags: { [repo]: [], 'owner/old-tags': [] },
+      branches: { [`${repo}@main`]: branch(`${repo}@main`), 'owner/old-branch@dev': branch('owner/old-branch@dev') },
+      repoPulls: { [repo]: {}, 'owner/old-repo-pulls': {} } }), created.routineId);
+  const reduced = { ...config, releases: [repo], tags: [repo], branches: [{ repo, branch: 'main' }], repoPulls: [repo] };
+  const updated = unwrapRpc(await h.call('routineUpdate', { assistantId, routineId: created.routineId,
+    expectedRevision: created.revision, requestId: randomUUID(), patch: { watchConfig: reduced } }));
+  assert.equal(updated.revision, created.revision + 1);
+  const row = h.db.prepare('SELECT snapshot_json,snapshot_revision FROM assistant_watcher_state WHERE routine_id=?').get(created.routineId);
+  const snapshot = JSON.parse(row.snapshot_json);
+  assert.equal(row.snapshot_revision, 2);
+  assert.deepEqual(Object.keys(snapshot.tags), [repo]);
+  assert.deepEqual(Object.keys(snapshot.branches), [`${repo}@main`]);
+  assert.deepEqual(Object.keys(snapshot.repoPulls), [repo]);
+  assert.deepEqual(Object.keys(snapshot.releases), [repo]);
+  assert.deepEqual(Object.keys(snapshot.pulls), [pullKey]);
+});
+
+test('watcher v2 catalog reports targetCount and matches each target kind', async t => {
+  const rows = [];
+  const h = harness(t, { rows });
+  await h.call('save', profileInput);
+  const trigger = { triggerType: 'schedule', cron: '0 9 * * *', timezone: 'UTC' };
+  const v1 = { version: 1, releases: [], pulls: [] };
+  const v2 = { version: 2, releases: [], tags: [], branches: [], pulls: [], repoPulls: [] };
+  const cases = [
+    ['release', { ...v1, releases: ['owner/release'] }],
+    ['tag', { ...v2, tags: ['owner/tag'] }],
+    ['branch', { ...v2, branches: [{ repo: 'owner/branch', branch: 'main' }] }],
+    ['pull', { ...v1, pulls: [{ repo: 'owner/pull', number: 7 }] }],
+    ['repoPull', { ...v2, repoPulls: ['owner/repo-pull'] }],
+    ['all', { version: 2, releases: ['owner/all-release'], tags: ['owner/all-tag'],
+      branches: [{ repo: 'owner/all-branch', branch: 'main' }], pulls: [{ repo: 'owner/all-pull', number: 8 }], repoPulls: ['owner/all-repo-pull'] }],
+  ];
+  for (const [index, [suffix, watchConfig]] of cases.entries()) {
+    const spec = { kind: 'watcher', name: suffix, projectId: 'proj_test', trigger, enabled: false, watchConfig };
+    h.db.prepare(`INSERT INTO assistant_routines (id,assistant_id,kind,project_id,state,desired_config_json,created_at,updated_at)
+      VALUES (?,?,?,?, 'draft', ?,?,1)`).run('routine_' + suffix.padEnd(32, '0').slice(0, 32), assistantId, 'watcher', 'proj_test', JSON.stringify(spec), index + 1);
+  }
+  const started = unwrapRpc(await h.call('interviewStart', { requestId: randomUUID(), request: composerRequest }));
+  const thread = rows.find(row => row.id === started.threadId);
+  assert.ok(thread);
+  const catalog = async input => {
+    const value = await h.invoke(architectToolNames[0], input, { threadId: thread.id, projectId: thread.projectId,
+      signal: new AbortController().signal });
+    if (typeof value !== 'string') throw new Error(value.content?.[0]?.text ?? JSON.stringify(value));
+    return JSON.parse(value);
+  };
+  const first = await catalog({});
+  const profile = first.profiles.find(row => row.id === assistantId);
+  assert.equal(profile.routineCount, cases.length);
+  assert.deepEqual(profile.routines.map(row => row.targetCount), [1, 1, 1, 1, 1, 5]);
+  const matches = async target => (await catalog({ target })).matches.map(row => row.routineId);
+  const id = suffix => 'routine_' + suffix.padEnd(32, '0').slice(0, 32);
+  assert.deepEqual(await matches({ projectId: 'proj_test', repo: 'owner/release' }), [id('release')]);
+  assert.deepEqual(await matches({ projectId: 'proj_test', repo: 'owner/tag' }), [id('tag')]);
+  assert.deepEqual(await matches({ projectId: 'proj_test', repo: 'owner/branch' }), [id('branch')]);
+  assert.deepEqual(await matches({ projectId: 'proj_test', repo: 'owner/pull' }), []);
+  assert.deepEqual(await matches({ projectId: 'proj_test', repo: 'owner/pull', number: 7 }), [id('pull')]);
+  assert.deepEqual(await matches({ projectId: 'proj_test', repo: 'owner/repo-pull' }), [id('repoPull')]);
+  assert.deepEqual(await matches({ projectId: 'proj_test', repo: 'owner/repo-pull', number: 99 }), [id('repoPull')]);
 });

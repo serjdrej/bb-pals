@@ -226,7 +226,7 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
       writeTemplateReceipt(db, requestId, hash, result, now);
       return result;
     });
-    invalidate(['assistants', 'memory', 'push', 'routines', result.assistantId]);
+    invalidate(['assistants', 'memory', 'push', 'routines', result.assistantId, 'attention']);
     return result;
   }
 

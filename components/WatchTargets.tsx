@@ -2,6 +2,7 @@ import { useLocale } from './LocaleContext.tsx';
 import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import { experimental_useRpcQuery, useRpc, type PluginRpcResult } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, watchConfig, type WatchConfig } from '../rpc.ts';
+import { normalizeWatchTargetConfig } from '../ui-logic.ts';
 
 type ConfigRead = Extract<PluginRpcResult<typeof assistantsRpc.watchConfigGet>, { ok: true }>['data'];
 
@@ -58,12 +59,13 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
     const base = draft ?? { config: data.config, etag: data.etag };
     const next = committed?.ok ? { config: committed.config, etag: base.etag } : base;
     if (!draft && (!committed?.ok || committed.config === config)) return;
-    if (!watchConfig.safeParse(next.config).success) {
+    const legacyConfig = !watchConfig.safeParse(next.config).success || next.config.version !== 1 ? null : next.config;
+    if (!legacyConfig) {
       setError(t('keepWatchTarget'));
       return;
     }
     void update(async () => {
-      const result = await rpc.call('watchConfigSave', { ...bound, config: next.config, expectedEtag: next.etag });
+      const result = await rpc.call('watchConfigSave', { ...bound, config: legacyConfig, expectedEtag: next.etag });
       if (!result.ok) {
         setError(rpcMessage(result));
         setConflict(result.code === 'CONFLICT');
@@ -99,7 +101,7 @@ export function WatchTargets({ id, revision, canWrite, reason, busy, onRefresh }
         <button type="button" className="assistants-button" disabled={query.isFetching || disabled}
           onClick={() => void query.refetch()}>{t('retry')}</button>
       </div>}
-      {config && <WatchTargetEditor ref={targetEditor} config={config} editable={editable} disabled={disabled} onChange={edit} />}
+      {config && <WatchTargetEditor ref={targetEditor} config={config} editable={editable} disabled={disabled} allowV2={false} onChange={edit} />}
       {!editable && reason && <p className="assistants-hint">{reason}</p>}
       {canWrite && data && !data.editable && !reason && <p className="assistants-hint">{t('watchTargetsEditingUnavailable')}</p>}
       {editable && config && (
@@ -127,12 +129,6 @@ function asV2(config: WatchConfig): Extract<WatchConfig, { version: 2 }> {
   return config.version === 2 ? config : { ...config, version: 2, tags: [], branches: [], repoPulls: [] };
 }
 
-export function normalizeWatchTargetConfig(config: WatchConfig): WatchConfig {
-  if (config.version !== 2) return config;
-  if (config.tags.length || config.branches.length || config.repoPulls.length) return config;
-  return { version: 1, releases: config.releases, pulls: config.pulls };
-}
-
 function targetParts(config: WatchConfig) {
   const v2 = config.version === 2 ? config : null;
   return {
@@ -148,8 +144,9 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
   config: WatchConfig;
   editable?: boolean;
   disabled: boolean;
+  allowV2?: boolean;
   onChange(config: WatchConfig): void;
-}>(function WatchTargetEditor({ config, editable = true, disabled, onChange }, ref) {
+}>(function WatchTargetEditor({ config, editable = true, disabled, allowV2 = true, onChange }, ref) {
   const { t } = useLocale();
   const [repo, setRepo] = useState('');
   const [number, setNumber] = useState('');
@@ -160,7 +157,7 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
 
   function edit(next: WatchConfig) {
     setError('');
-    onChange(normalizeWatchTargetConfig(next));
+    onChange(normalizeWatchTargetConfig(next, allowV2));
   }
 
   function keyAdd(event: React.KeyboardEvent<HTMLInputElement>) {
@@ -171,7 +168,7 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
 
   function pendingConfig() {
     const target = repo.trim();
-    const base = kind === 'release' || kind === 'pull' ? normalizeWatchTargetConfig(config) : asV2(config);
+    const base = kind === 'release' || kind === 'pull' || !allowV2 ? normalizeWatchTargetConfig(config, allowV2) : asV2(config);
     let next: WatchConfig;
     if (kind === 'release') next = { ...base, releases: [...base.releases, target] };
     else if (kind === 'pull') next = { ...base, pulls: [...base.pulls, { repo: target, number: Number(number) }] };
@@ -196,7 +193,7 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
     setRepo('');
     setNumber('');
     setBranch('');
-    return { ok: true as const, config: normalizeWatchTargetConfig(next) };
+    return { ok: true as const, config: normalizeWatchTargetConfig(next, allowV2) };
   }
 
   useImperativeHandle(ref, () => ({ commitPending }), [config, repo, number, branch, kind]);
@@ -224,7 +221,7 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
         <ul>{values.map(value => <li key={value}>
           <code>{value}</code>
           {editable && <button type="button" className="assistants-button assistants-quiet"
-            aria-label={t('removeReleaseTarget', { repo: value })} disabled={disabled}
+            aria-label={t(field === 'releases' ? 'removeReleaseTarget' : 'removeWatchTarget', { repo: value, target: value })} disabled={disabled}
             onClick={() => removeRepo(field, value)}>{t('delete')}</button>}
         </li>)}</ul>}
     </div>;
@@ -234,7 +231,7 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
     <>
       <div className="assistants-watch-targets">
         {repoList(t('releases'), 'releases', parts.releases)}
-        {repoList(t('tags'), 'tags', parts.tags)}
+        {(allowV2 || parts.tags.length > 0) && repoList(t('tags'), 'tags', parts.tags)}
         <div>
           <h4>{t('pullRequests')}</h4>
           {parts.pulls.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
@@ -245,27 +242,27 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
                 onClick={() => removePull(pull)}>{t('delete')}</button>}
             </li>)}</ul>}
         </div>
-        {repoList(t('repositoryPullRequests'), 'repoPulls', parts.repoPulls)}
-        <div>
+        {(allowV2 || parts.repoPulls.length > 0) && repoList(t('repositoryPullRequests'), 'repoPulls', parts.repoPulls)}
+        {(allowV2 || parts.branches.length > 0) && <div>
           <h4>{t('branchCommits')}</h4>
           {parts.branches.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
             <ul>{parts.branches.map(value => <li key={`${value.repo}@${value.branch}`}>
               <code>{value.repo}@{value.branch}</code>
               {editable && <button type="button" className="assistants-button assistants-quiet"
-                aria-label={t('removeReleaseTarget', { repo: `${value.repo}@${value.branch}` })} disabled={disabled}
+                aria-label={t('removeWatchTarget', { target: `${value.repo}@${value.branch}` })} disabled={disabled}
                 onClick={() => removeBranch(value)}>{t('delete')}</button>}
             </li>)}</ul>}
-        </div>
+        </div>}
       </div>
       {editable && (
         <fieldset className="assistants-target-editor" disabled={disabled}>
           <label className="assistants-field">{t('targetType')}
             <select className="assistants-control" value={kind} onChange={event => setKind(event.target.value as TargetKind)}>
               <option value="release">{t('releases')}</option>
-              <option value="tag">{t('tags')}</option>
+              {allowV2 && <option value="tag">{t('tags')}</option>}
               <option value="pull">{t('pullRequest')}</option>
-              <option value="repoPull">{t('repositoryPullRequests')}</option>
-              <option value="branch">{t('branchCommits')}</option>
+              {allowV2 && <option value="repoPull">{t('repositoryPullRequests')}</option>}
+              {allowV2 && <option value="branch">{t('branchCommits')}</option>}
             </select>
           </label>
           <label className="assistants-field">{t('repository')}

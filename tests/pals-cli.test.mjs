@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { writeInboxItem } from '../inbox-service.ts';
 import { assistantId, profileInput } from './fixtures.mjs';
 import { harness, makeThread } from './server-fixture.mjs';
 
@@ -19,6 +23,7 @@ const cliSdk = {
 
 function automationReplies() {
   const records = new Map();
+  const runRecords = new Map();
   let sequence = 0;
   const external = input => {
     const { execution } = input;
@@ -41,7 +46,7 @@ function automationReplies() {
     const { resolvedWorkingDirectory, ...execution } = value.execution;
     return { ...value, execution };
   };
-  return {
+  const replies = {
     'automations/automations_create': async ({ input }) => {
       const value = external(input);
       records.set(value.id, value);
@@ -57,7 +62,19 @@ function automationReplies() {
     },
     'automations/automations_pause': async ({ input }) => { const value = read(input); value.enabled = false; return withoutResolved(value); },
     'automations/automations_resume': async ({ input }) => { const value = read(input); value.enabled = true; return withoutResolved(value); },
+    'automations/automations_run': async ({ input }) => {
+      const value = read(input);
+      const run = { id: 'run_' + value.id, automationId: value.id, runMode: 'script', threadId: null, status: 'succeeded',
+        trigger: 'manual', skipReason: null, error: null, output: '', exitCode: 0, scheduledFor: 1, startedAt: 1, finishedAt: 2 };
+      runRecords.set(value.id, [...(runRecords.get(value.id) ?? []), run]);
+      return { run };
+    },
+    'automations/automations_runs': async ({ input }) => ({ runs: runRecords.get(input.automationId) ?? [], nextCursor: null }),
+    'automations/automations_delete': async ({ input }) => { read(input); records.delete(input.automationId); return { ok: true }; },
   };
+  replies.records = records;
+  replies.runRecords = runRecords;
+  return replies;
 }
 
 function fixture(t, options = {}) {
@@ -288,4 +305,177 @@ test('bb pals v2 manages memory, watcher v2 targets, routines and inbox surface'
   assert.ok(Array.isArray(parse(await h.runCli(['inbox', 'list', assistantId, '--json'], {})).items));
   const removed = parse(await h.runCli(['memory', 'remove', assistantId, 'note', '--json'], {}));
   assert.equal(removed.deleted, true);
+});
+
+test('bb pals update shares the operation lock, syncs the root title and scopes invalidation', async t => {
+  const locked = fixture(t);
+  locked.threads.spawn.mock.mockImplementationOnce(async () => new Promise(() => {}));
+  void locked.runCli(['start', assistantId, '--json'], {});
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(locked.threads.spawn.mock.calls.length, 1);
+  await failed(locked, ['update', assistantId, '--name', 'Blocked', '--json']);
+
+  const h = fixture(t);
+  parse(await h.runCli(['start', assistantId, '--json'], {}));
+  h.threads.update.mock.resetCalls();
+  h.invalidate.mock.resetCalls();
+  const renamed = parse(await h.runCli(['update', assistantId, '--name', 'Renamed CLI Pal', '--json'], {}));
+  assert.equal(renamed.name, 'Renamed CLI Pal');
+  assert.equal(h.threads.update.mock.calls.length, 1);
+  assert.equal(h.threads.update.mock.calls[0].arguments[0].title, 'Renamed CLI Pal');
+  assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('memory') &&
+    call.arguments[0].includes(assistantId)));
+
+  h.threads.update.mock.resetCalls();
+  h.invalidate.mock.resetCalls();
+  const moved = parse(await h.runCli(['update', assistantId, '--project', project.id, '--json'], {}));
+  assert.equal(moved.preferences.projectId, project.id);
+  assert.equal(h.threads.update.mock.calls.length, 0);
+  assert.ok(h.invalidate.mock.calls.some(call => {
+    const tags = call.arguments[0];
+    return tags.includes('assistants') && !tags.includes('memory');
+  }), JSON.stringify(h.invalidate.mock.calls.map(call => call.arguments[0])));
+});
+
+test('bb pals archive and unarchive use the freshly scanned root binding and session clear reaches BB', async t => {
+  const rows = [];
+  const metadata = new Map();
+  const root = makeThread('thr_cli_archive_root');
+  rows.push(root);
+  metadata.set(root.id, { assistantId });
+  const h = fixture(t, { rows, metadata });
+  h.threads.experimental_listCascade = async () => ({ threads: [{ threadId: root.id, cascadeThreadIds: [root.id] }] });
+  h.threads.archive = async ({ threadId }) => {
+    const row = rows.find(value => value.id === threadId);
+    row.archivedAt = 100;
+    return { archivedThreadIds: [threadId] };
+  };
+  h.threads.unarchive = async ({ threadId }) => {
+    const row = rows.find(value => value.id === threadId);
+    row.archivedAt = null;
+    return row;
+  };
+  const archived = parse(await h.runCli(['archive', assistantId, '--json'], {}));
+  assert.equal(archived.archived, true);
+  assert.equal(rows[0].archivedAt, 100);
+  const unarchived = parse(await h.runCli(['unarchive', assistantId, '--json'], {}));
+  assert.equal(unarchived.archived, false);
+  assert.equal(rows[0].archivedAt, null);
+
+  rows[0].status = 'idle';
+  h.threads.clearContext = async () => ({ ok: true });
+  const status = parse(await h.runCli(['session', assistantId, '--json'], {}));
+  assert.equal(status.status, 'unknown');
+  const cleared = parse(await h.runCli(['session', assistantId, '--clear', '--json'], {}));
+  assert.equal(cleared.mode, 'clear');
+  assert.equal(cleared.status, 'applying');
+});
+
+test('bb pals memory set and update reject oversized body and instruction files before reading them', async t => {
+  const h = fixture(t);
+  const dir = mkdtempSync(join(tmpdir(), 'pals-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const big = join(dir, 'large.txt');
+  writeFileSync(big, 'x'.repeat(32 * 1024 + 1));
+  for (const args of [
+    ['memory', 'set', assistantId, '--key', 'fact', '--title', 'Fact', '--body-file', big],
+    ['update', assistantId, '--instructions-file', big],
+  ]) {
+    const result = await failed(h, args);
+    assert.match(result.stderr + result.stdout, /Invalid (memory|Pal) parameters/);
+  }
+  const small = join(dir, 'small.txt');
+  writeFileSync(small, 'Remember this.');
+  const memory = parse(await h.runCli(['memory', 'set', assistantId, '--key', 'fact', '--title', 'Fact', '--body-file', small, '--json'], {}));
+  assert.equal(memory.key, 'fact');
+});
+
+test('bb pals routine lifecycle covers runs, run, enable, disable, retry with the pending request id, sync-model and delete', async t => {
+  const replies = automationReplies();
+  const h = fixture(t, { rpcReplies: replies });
+  const created = parse(await h.runCli(['routine', 'add-watcher', assistantId, '--name', 'Lifecycle watch',
+    '--releases', 'owner/repo', '--project', project.id, '--disabled', '--json'], {}));
+  assert.equal(created.kind, 'watcher');
+  const key = [assistantId, created.routineId];
+  const shown = parse(await h.runCli(['routine', 'show', ...key, '--json'], {}));
+  assert.equal(shown.state, 'ready');
+  assert.equal(shown.automation.enabled, false);
+
+  const run = parse(await h.runCli(['routine', 'run', ...key, '--json'], {}));
+  assert.equal(run.run.status, 'succeeded');
+  const enabled = parse(await h.runCli(['routine', 'enable', ...key, '--json'], {}));
+  assert.equal(enabled.automation.enabled, true);
+  const disabled = parse(await h.runCli(['routine', 'disable', ...key, '--json'], {}));
+  assert.equal(disabled.automation.enabled, false);
+
+  const op = h.db.prepare("SELECT request_id FROM assistant_routine_ops WHERE routine_id=? AND action='create'").get(created.routineId);
+  assert.ok(op);
+  h.db.prepare("UPDATE assistant_routine_ops SET state='uncertain',result_json=NULL WHERE request_id=?").run(op.request_id);
+  const pending = parse(await h.runCli(['routine', 'show', ...key, '--json'], {}));
+  assert.equal(pending.pendingRequestId, op.request_id);
+  const opCount = () => h.db.prepare('SELECT count(*) AS count FROM assistant_routine_ops WHERE routine_id=?').get(created.routineId).count;
+  const beforeRetry = opCount();
+  const retried = parse(await h.runCli(['routine', 'retry', ...key, '--json'], {}));
+  assert.equal(retried.state, 'ready');
+  assert.equal(opCount(), beforeRetry);
+  assert.equal(h.db.prepare('SELECT state FROM assistant_routine_ops WHERE request_id=?').get(op.request_id).state, 'done');
+
+  const sync = await failed(h, ['routine', 'sync-model', ...key, '--json']);
+  assert.match(sync.stderr + sync.stdout, /ritual|unsupported|not supported/i);
+
+  const automation = [...replies.records.values()][0];
+  const raw = replies.runRecords.get(automation.id)[0];
+  raw.status = 'failed';
+  raw.exitCode = 1;
+  raw.error = 'failure with Bearer abcdef1234567890';
+  replies.runRecords.get(automation.id).push({ ...raw, id: 'run_second', error: 'second failure with github_pat_1234567890abcdef' });
+  const page = parse(await h.runCli(['routine', 'runs', ...key, '--json'], {}));
+  assert.equal(page.runs.length, 2);
+  assert.equal(page.runs[0].errorDetail.includes('abcdef1234567890'), false);
+  assert.match(page.runs[0].errorDetail, /\[redacted\]/);
+  const limited = parse(await h.runCli(['routine', 'runs', ...key, '--limit', '1', '--json'], {}));
+  assert.equal(limited.runs.length, 1);
+
+  const deleted = parse(await h.runCli(['routine', 'delete', ...key, '--json'], {}));
+  assert.equal(deleted.state, 'deleted');
+});
+
+test('bb pals inbox list filters kind in SQL with a valid cursor and show/resolve operate on the item', async t => {
+  const h = fixture(t);
+  const write = (input, now) => writeInboxItem(h.db, input, now).item;
+  for (let index = 0; index < 3; index += 1) {
+    write({ assistantId, source: 'work', kind: 'work_result', workThreadId: 'thr_work_' + index,
+      workOutcome: 'done', key: 'work-' + index, title: 'Work ' + index, evidence: 'done' }, 300 + index);
+  }
+  const events = [];
+  for (let index = 0; index < 3; index += 1) {
+    events.push(write({ assistantId, source: 'watch', kind: 'event', key: 'event-' + index,
+      title: 'Event ' + index, evidence: 'evidence' }, 100 + index));
+  }
+  const page = parse(await h.runCli(['inbox', 'list', assistantId, '--kind', 'event', '--limit', '2', '--json'], {}));
+  assert.deepEqual(page.items.map(item => item.title), ['Event 2', 'Event 1']);
+  assert.ok(page.nextCursor);
+  const rest = await h.call('inboxList', { assistantId, status: 'open', kind: 'event', cursor: page.nextCursor, limit: 2 });
+  assert.equal(rest.ok, true, JSON.stringify(rest));
+  assert.deepEqual(rest.data.items.map(item => item.title), ['Event 0']);
+  assert.equal(rest.data.nextCursor, null);
+
+  const shown = parse(await h.runCli(['inbox', 'show', events[0].id, '--json'], {}));
+  assert.equal(shown.id, events[0].id);
+  assert.equal(shown.status, 'open');
+  const resolved = parse(await h.runCli(['inbox', 'resolve', events[0].id, '--json'], {}));
+  assert.equal(resolved.status, 'resolved');
+});
+
+test('bb pals memory set is idempotent and rejects assistant_state keys', async t => {
+  const h = fixture(t);
+  const args = ['memory', 'set', assistantId, '--key', 'fact', '--title', 'Fact', '--body', 'Remember', '--json'];
+  const first = parse(await h.runCli(args, {}));
+  const second = parse(await h.runCli(args, {}));
+  assert.equal(second.id, first.id);
+  assert.equal(second.revision, first.revision);
+  h.db.prepare(`INSERT INTO assistant_memory_blocks(id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision)
+    VALUES ('mem_state',?,'state','State','{}','assistant_state',0,1,0,0,0)`).run(assistantId);
+  await failed(h, ['memory', 'set', assistantId, '--key', 'state', '--title', 'State', '--body', '{}', '--json']);
 });

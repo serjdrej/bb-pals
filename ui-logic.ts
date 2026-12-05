@@ -3,7 +3,7 @@ import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, Pl
 import { fitsCodePoints, handoffComment, handoffLimits } from './handoff-text.ts';
 import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type AttentionSummary, type InboxItem, type RoutineSpec,
   type Blueprint, type BlueprintApplyResult, type HandoffSource, type Result, type RoutineView, type RpcData, type RpcInput, type RunView, type TodaySnapshot,
-  type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
+  type WatchConfig, type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
 
 import { assistantsRpc, ghPull, handoffExecution, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
   type ApprovalFormPayload, type ApprovalParameters, type AutonomyPolicy, type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
@@ -55,6 +55,13 @@ export const todayInputs = {
     decisionRetentionDays: number): RpcInput<'globalSettingsSave'> =>
     ({ expectedRevision, requestId, maxParallel, decisionRetentionDays }),
 };
+
+export function normalizeWatchTargetConfig(config: WatchConfig, allowV2 = true): WatchConfig {
+  if (config.version !== 2) return config;
+  if (!allowV2) return { version: 1, releases: config.releases, pulls: config.pulls };
+  if (config.tags.length || config.branches.length || config.repoPulls.length) return config;
+  return { version: 1, releases: config.releases, pulls: config.pulls };
+}
 
 export type DecisionFilters = Omit<RpcInput<'decisionList'>, 'cursor' | 'limit'>;
 export function decisionListInput({ assistantId, action, policy, outcome, since, until }: DecisionFilters,

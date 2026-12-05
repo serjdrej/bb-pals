@@ -45,7 +45,7 @@ Use this skill when the user asks to create a new assistant or bot (especially a
      --schedule "30 8 * * *" --timezone "UTC" --json
    ```
 
-   At least one release or PR target is required for a watcher. Use `--disabled` when the user wants the routine prepared but inactive.
+   At least one target is required for a watcher (`--releases`, `--prs`, `--tags`, `--repo-prs`, or `--branches`). Use `--disabled` when the user wants the routine prepared but inactive.
 
 4. Verify a watcher without delivering notifications or changing its snapshot:
 
@@ -66,7 +66,7 @@ Use this skill when the user asks to create a new assistant or bot (especially a
 Profile lifecycle:
 
 ```sh
-bb pals update <palId> [--name <name>] [--instructions <text> | --instructions-file <path>]   [--project <id>] [--host <id>] [--provider <id> --model <name> --reasoning <level>] [--json]
+bb pals update <palId> [--name <name>] [--instructions <text> | --instructions-file <path>] [--project <id>] [--host <id>] [--provider <id> --model <name> --reasoning <level>] [--json]
 bb pals archive <palId> [--json]
 bb pals unarchive <palId> [--json]
 bb pals session <palId> [--clear] [--json]
@@ -76,14 +76,14 @@ Memory:
 
 ```sh
 bb pals memory list <palId> [--json]
-bb pals memory set <palId> --key <key> --title <title>   (--body <text> | --body-file <path>) [--active | --inactive] [--pinned | --unpinned] [--json]
+bb pals memory set <palId> --key <key> --title <title> (--body <text> | --body-file <path>) [--active | --inactive] [--pinned | --unpinned] [--json]
 bb pals memory remove <palId> <keyOrBlockId> [--json]
 ```
 
 Routines:
 
 ```sh
-bb pals routine add-watcher <palId> --name <name>   [--releases owner/repo] [--tags owner/repo] [--prs owner/repo#123]   [--repo-prs owner/repo] [--branches owner/repo@branch]   [--schedule "*/30 * * * *"] [--timezone UTC] [--disabled] [--json]
+bb pals routine add-watcher <palId> --name <name> [--releases owner/repo] [--tags owner/repo] [--prs owner/repo#123] [--repo-prs owner/repo] [--branches owner/repo@branch] [--schedule "*/30 * * * *"] [--timezone UTC] [--disabled] [--json]
 bb pals routine show <palId> <routineId> [--json]
 bb pals routine runs <palId> <routineId> [--limit 20] [--json]
 bb pals routine run <palId> <routineId> [--json]
@@ -99,7 +99,7 @@ bb pals routine delete <palId> <routineId> [--json]
 Inbox:
 
 ```sh
-bb pals inbox list [<palId>] [--status open|snoozed|resolved]   [--kind event|launch_proposal|work_result] [--limit 30] [--json]
+bb pals inbox list [<palId>] [--status open|snoozed|resolved] [--kind event|launch_proposal|work_result] [--limit 30] [--json]
 bb pals inbox show <itemId> [--json]
 bb pals inbox resolve <itemId> [--json]
 ```

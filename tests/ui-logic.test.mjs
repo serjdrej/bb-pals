@@ -16,7 +16,7 @@ import {
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
   assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, firstHandoffSubmission, handoffFocusedThread, handoffMenuPanel, handoffMessageSource,
   decisionDetailInput, decisionListInput, handoffSourceAllowed, handoffTabVisible, rootAttention, setAssistantsTabScreen,
-  routineTime, todayChatAttention, todayInputs,
+  routineTime, todayChatAttention, todayInputs, normalizeWatchTargetConfig,
 } from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
@@ -987,4 +987,15 @@ test('the four profile presets carry the approved text and lens finishes', () =>
   for (const { avatar } of profilePresets) {
     assert.equal(resolveAvatarDisplay('thr_watch12', avatar).lens.id, avatar.presetId);
   }
+});
+
+test('normalizeWatchTargetConfig preserves non-empty v2 and downgrades empty or legacy disallowed v2', () => {
+  const v1 = { version: 1, releases: ['owner/repo'], pulls: [{ repo: 'owner/repo', number: 7 }] };
+  const v2 = { ...v1, version: 2, tags: ['owner/repo'], branches: [{ repo: 'owner/repo', branch: 'main' }], repoPulls: ['owner/repo'] };
+  assert.equal(normalizeWatchTargetConfig(v1), v1);
+  assert.equal(normalizeWatchTargetConfig(v1, false), v1);
+  assert.equal(normalizeWatchTargetConfig(v2), v2);
+  assert.deepEqual(normalizeWatchTargetConfig(v2, false), v1);
+  assert.deepEqual(normalizeWatchTargetConfig({ ...v2, tags: [], branches: [], repoPulls: [] }), v1);
+  assert.deepEqual(normalizeWatchTargetConfig({ ...v1, version: 2, tags: [], branches: [], repoPulls: [] }, false), v1);
 });

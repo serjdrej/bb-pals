@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { z } from 'zod';
@@ -52,6 +52,7 @@ type Deps = {
   readProfiles(): PalsCliProfile[];
   routineCount(id: string): number;
   writeProfile(id: string, name: string, instructions: string, selected: AssistantPreferences, avatarJson: string | null): void;
+  updateProfile(input: { id: string; name: string; instructions: string; preferences: AssistantPreferences; avatarJson: string | null }): Promise<{ id: string }>;
   scan(): Promise<ScanResult>;
   startProfile(id: string, request: NewThreadRequest): Promise<{ threadId: string }>;
   ingestWatch(signal?: AbortSignal): Promise<unknown>;
@@ -177,8 +178,11 @@ function parseWatchTargets(releases: string[] | undefined, pulls: string[] | und
 function readBody(textValue: string | undefined, file: string | undefined, message: string) {
   if ((textValue === undefined) === (file === undefined)) throw new WatchFault('INVALID_CONFIG', message);
   if (textValue !== undefined) return textValue;
-  try { return readFileSync(file!, 'utf8'); }
-  catch { throw new WatchFault('INVALID_CONFIG', message); }
+  try {
+    const stats = statSync(file!);
+    if (!stats.isFile() || stats.size > 32 * 1024) throw new Error();
+    return readFileSync(file!, 'utf8');
+  } catch { throw new WatchFault('INVALID_CONFIG', message); }
 }
 
 async function sleep(ms: number, signal?: AbortSignal) {
@@ -427,15 +431,15 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
   }
 
   async function archiveCommand(id: string, archived: boolean, json: boolean) {
-    const row = existingProfile(id);
+    existingProfile(id);
     const { threads } = await deps.scan();
+    const row = existingProfile(id);
     const thread = threads.get(row.id);
     if (!thread || thread.id !== row.root_thread_id) throw new WatchFault('NO_THREAD');
     const result = await deps.setArchived({ id: row.id, expectedThreadId: thread.id, archived, confirmCascade: true });
     if (!result.ok) throw new WatchFault(result.code, result.message, result.currentRevision);
     const value = result.data;
-    return output(value, json, `${value.id}	${value.archived ? 'archived' : 'active'}
-`);
+    return output(value, json, `${value.id}\t${value.archived ? 'archived' : 'active'}\n`);
   }
 
   async function updateEnabled(assistantId: string, id: string, enabled: boolean) {
@@ -626,11 +630,9 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
                 ? { providerId: options.provider!, model: options.model!, reasoningLevel: options.reasoning! }
                 : previousPrefs.model,
             }, text('Некорректные параметры помощника.'));
-            deps.transaction(() => deps.writeProfile(row.id, name, instructions, selected, row.avatar_json));
-            deps.invalidate(['assistants', 'memory', row.id]);
+            await deps.updateProfile({ id: row.id, name, instructions, preferences: selected, avatarJson: row.avatar_json });
             const value = await showPal(row.id);
-            return output(value, options.json, `${text('Профиль обновлён: {id}', { id: row.id })}
-`);
+            return output(value, options.json, `${text('Профиль обновлён: {id}', { id: row.id })}\n`);
           });
         },
       }),
@@ -662,13 +664,11 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
             const row = existingProfile(positionals.palId);
             const status = await deps.sessions.status({ assistantId: row.id });
             if (!options.clear)
-              return output(status, options.json, `${row.id}	${status.status}	omittedActiveCount: ${status.omittedActiveCount}
-`);
+              return output(status, options.json, `${row.id}\t${status.status}\tomittedActiveCount: ${status.omittedActiveCount}\n`);
             const applied = await deps.sessions.apply({ assistantId: row.id, expectedDigest: status.desiredDigest,
               mode: 'clear', confirm: true, requestId: randomUUID() });
             const value = { ...applied, session: await deps.sessions.status({ assistantId: row.id }) };
-            return output(value, options.json, `${row.id}	${applied.status}	${applied.mode}
-`);
+            return output(value, options.json, `${row.id}\t${applied.status}\t${applied.mode}\n`);
           });
         },
       }),
@@ -734,8 +734,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
         async run({ positionals, options }) {
           return guard(async () => {
             const view = await routineView(positionals.palId, positionals.routineId);
-            return output(view, options.json, `${view.routineId}	${view.kind}	${view.state}	${view.spec?.name ?? view.automation?.name ?? ''}
-`);
+            return output(view, options.json, `${view.routineId}\t${view.kind}\t${view.state}\t${view.spec?.name ?? view.automation?.name ?? ''}\n`);
           });
         },
       }),
@@ -756,7 +755,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
             if (limit < 1 || limit > 50) throw new WatchFault('INVALID_CONFIG', text('Некорректный лимит.'));
             const page = await deps.routines.history({ ...key, cursor: undefined });
             const value = { ...page, runs: page.runs.slice(0, limit) };
-            const human = value.runs.map(run => `${run.id}	${run.status}	${run.outcome}	${run.summary ?? ''}`).join('\n') + (value.runs.length ? '\n' : '');
+            const human = value.runs.map(run => `${run.id}\t${run.status}\t${run.outcome}\t${run.summary ?? ''}`).join('\n') + (value.runs.length ? '\n' : '');
             return output(value, options.json, human);
           });
         },
@@ -772,8 +771,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           return guard(async () => {
             const view = await routineView(positionals.palId, positionals.routineId);
             const value = await deps.routines.runNow(routineCas(view));
-            return output(value, options.json, `${value.run.id}	${value.run.status}	${value.run.outcome}
-`);
+            return output(value, options.json, `${value.run.id}\t${value.run.status}\t${value.run.outcome}\n`);
           });
         },
       }),
@@ -787,8 +785,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
         async run({ positionals, options }) {
           return guard(async () => {
             const view = await updateEnabled(positionals.palId, positionals.routineId, true);
-            return output(view, options.json, `${view.routineId}	enabled
-`);
+            return output(view, options.json, `${view.routineId}\tenabled\n`);
           });
         },
       }),
@@ -802,8 +799,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
         async run({ positionals, options }) {
           return guard(async () => {
             const view = await updateEnabled(positionals.palId, positionals.routineId, false);
-            return output(view, options.json, `${view.routineId}	disabled
-`);
+            return output(view, options.json, `${view.routineId}\tdisabled\n`);
           });
         },
       }),
@@ -816,10 +812,12 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
         options: { json: jsonOption },
         async run({ positionals, options }) {
           return guard(async () => {
-            const key = routineKey(positionals.palId, positionals.routineId);
-            const view = await deps.routines.retry({ ...key, requestId: randomUUID() });
-            return output(view, options.json, `${view.routineId}	${view.state}
-`);
+            const current = await routineView(positionals.palId, positionals.routineId);
+            const view = await deps.routines.retry({
+              assistantId: current.assistantId, routineId: current.routineId,
+              requestId: current.pendingRequestId ?? randomUUID(),
+            });
+            return output(view, options.json, `${view.routineId}\t${view.state}\n`);
           });
         },
       }),
@@ -834,8 +832,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           return guard(async () => {
             const current = await routineView(positionals.palId, positionals.routineId);
             const view = await deps.routines.syncExecution(routineCas(current));
-            return output(view, options.json, `${view.routineId}	${view.state}
-`);
+            return output(view, options.json, `${view.routineId}\t${view.state}\n`);
           });
         },
       }),
@@ -850,8 +847,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           return guard(async () => {
             const current = await routineView(positionals.palId, positionals.routineId);
             const view = await deps.routines.delete({ ...routineCas(current), confirm: true });
-            return output(view, options.json, `${view.routineId}	${view.state}
-`);
+            return output(view, options.json, `${view.routineId}\t${view.state}\n`);
           });
         },
       }),
@@ -980,11 +976,9 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           return guard(async () => {
             if (positionals.palId) existingProfile(positionals.palId);
             const limit = options.limit ?? 30;
-            const page = deps.inbox.list({ assistantId: positionals.palId, status: options.status ?? 'open', limit });
-            const items = page.items.filter((item: any) => !options.kind || item.kind === options.kind).slice(0, limit);
-            const value = { ...page, items };
-            const human = items.map((item: any) => `${item.id}\t${item.assistantId}\t${item.kind}\t${item.status}\t${item.title}`).join('\n') + (items.length ? '\n' : '');
-            return output(value, options.json, human);
+            const page = deps.inbox.list({ assistantId: positionals.palId, status: options.status ?? 'open', kind: options.kind, limit });
+            const human = page.items.map((item: any) => `${item.id}\t${item.assistantId}\t${item.kind}\t${item.status}\t${item.title}`).join('\n') + (page.items.length ? '\n' : '');
+            return output(page, options.json, human);
           });
         },
       }),
@@ -1042,9 +1036,14 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
   }, text)));
 }
 
-function dryHuman(state: { state: string; code?: string; message?: string; report?: { targets: { releases: number; pulls: number }; alerts: unknown[]; wouldNotify: boolean } }) {
+function dryHuman(state: { state: string; code?: string; message?: string; report?: {
+  targets: { releases: number; pulls: number; tags?: number; branches?: number; repoPulls?: number };
+  alerts: unknown[]; wouldNotify: boolean;
+} }) {
   if (state.state === 'running') return 'dry-run: running\n';
   if (state.state === 'failed') return `dry-run: ${state.code}: ${state.message}\n`;
   const report = state.report!;
-  return `dry-run: ok, targets: ${report.targets.releases + report.targets.pulls}, alerts: ${report.alerts.length}, wouldNotify: ${report.wouldNotify}\n`;
+  const targets = report.targets;
+  const count = targets.releases + targets.pulls + (targets.tags ?? 0) + (targets.branches ?? 0) + (targets.repoPulls ?? 0);
+  return `dry-run: ok, targets: ${count}, alerts: ${report.alerts.length}, wouldNotify: ${report.wouldNotify}\n`;
 }

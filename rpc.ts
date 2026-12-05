@@ -175,7 +175,7 @@ export const githubRepo = z.string().regex(/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\/[A-
 });
 
 const unique = (keys: string[]) => new Set(keys).size === keys.length;
-const watchConfigV1 = z.strictObject({
+export const watchConfigV1 = z.strictObject({
   version: z.literal(1),
   releases: z.array(githubRepo).max(10),
   pulls: z.array(z.strictObject({ repo: githubRepo, number: positiveInt })).max(30),
@@ -1029,7 +1029,7 @@ export const assistantsRpc = defineRpcContract({
   },
   inboxList: {
     tags: () => ['inbox'],
-    input: z.strictObject({ assistantId: owner.assistantId.optional(), status: inboxStatus, cursor: cursor.optional(), limit: positiveInt.max(100).default(30) }),
+    input: z.strictObject({ assistantId: owner.assistantId.optional(), status: inboxStatus, kind: inboxItem.shape.kind.optional(), cursor: cursor.optional(), limit: positiveInt.max(100).default(30) }),
     output: resultSchema(z.strictObject({ items: z.array(inboxItem).max(100), nextCursor: cursor.nullable(), ...wake })),
   },
   inboxGet: { tags: () => ['inbox'], input: z.strictObject(itemId), output: resultSchema(inboxItem) },
@@ -1222,7 +1222,7 @@ export const assistantsRpc = defineRpcContract({
     })),
   },
   watchConfigSave: {
-    input: z.strictObject({ ...boundInput, config: watchConfig, expectedEtag: etag }),
+    input: z.strictObject({ ...boundInput, config: watchConfigV1, expectedEtag: etag }),
     output: resultSchema(z.strictObject({ config: watchConfig, etag })),
   },
   cloneProfile: {

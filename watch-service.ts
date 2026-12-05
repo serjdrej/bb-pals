@@ -376,6 +376,7 @@ export function watchService(location: WatchPilot | string | null = null, github
   }
   function configSave(version: Installation, config: WatchConfig, expectedEtag: string) {
     if (!version.configWrite) throw new WatchFault('UNSUPPORTED');
+    if (config.version !== 1) throw new WatchFault('INVALID_CONFIG', 'Пилотный bb Watch поддерживает только цели releases и pulls.');
     const path = join(trustedDirectory(requireDirectory()), configName);
     if (writers.has(path)) throw new WatchFault('BUSY');
     writers.add(path);
