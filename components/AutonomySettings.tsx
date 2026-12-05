@@ -61,7 +61,6 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState<number | null>(null);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [threadInput, setThreadInput] = useState('');
   const [activeThreadOption, setActiveThreadOption] = useState(0);
   const navigate = useBbNavigate();
@@ -100,7 +99,6 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
     retry.current = null;
     setThreadInput('');
     setError(reset.error);
-    setNotice(reset.notice);
   }
   useEffect(() => {
     if (lastReset.current === resetSignal) return;
@@ -120,7 +118,6 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
 
   function edit(change: Partial<Draft>) {
     setEdits({ ...draft, ...change });
-    setNotice('');
     if (conflict === null) setError('');
   }
 
@@ -134,7 +131,6 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
     pending.current = true;
     setBusy(true);
     setError('');
-    setNotice('');
     try {
       const result = policy
         ? await rpc.call('autonomySave', autonomySaveInput(assistantId, expectedRevision, requestId, policy, confirm))

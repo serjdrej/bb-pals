@@ -44,8 +44,8 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error }: {
           {cluster.count > 1 ? <Popover><PopoverTrigger asChild><button type="button" aria-label={t('clusteredRuns', { count: cluster.count })}>
             <i data-health={healthOf(cluster.items)} /><b>×{cluster.count}</b>
           </button></PopoverTrigger><PopoverContent className="today-popover assistants-overlay-tokens" align="start">
-            <ul>{cluster.items.map(row => <li key={row.routineId}>{clock(row.nextRunAt!)} · {link(row)}
-              {row.problem && ' · ' + t(problems[row.problem])}</li>)}</ul>
+            <ul>{cluster.items.map(row => <li key={row.routineId}><span className="today-run-health" data-health={healthOf([row])} aria-hidden="true" />
+              {clock(row.nextRunAt!)} · {link(row)}{row.problem && ' · ' + t(problems[row.problem])}</li>)}</ul>
           </PopoverContent></Popover> : <>
             <i data-health={healthOf(cluster.items)} title={cluster.items.map(row => clock(row.nextRunAt!) + ' · ' + row.name).join('\n')} />
           </>}

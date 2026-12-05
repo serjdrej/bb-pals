@@ -29,10 +29,11 @@ function DecisionDetails({ decisionId, onItem }: { decisionId: string; onItem(id
     <button type="button" className="assistants-button" onClick={() => void query.refetch()}>{t('retry')}</button>
   </div>;
   if (!query.data?.ok) return <p role="status">{t('loadingDecisionDetails')}</p>;
-  const { epoch, threadId, sourceItemId, updatedAt, expiresAt, deferredUntil, metadata } = query.data.data;
+  const { epoch, threadId, sourceItemId, updatedAt, expiresAt, deferredUntil, metadata, policy } = query.data.data;
   return <div className="assistants-decision-details">
     <dl>
       <dt>{t('autonomyEpoch')}</dt><dd>{epoch}</dd>
+      <dt>{t('policy')}</dt><dd><code>{policy}</code></dd>
       <dt>{t('updated')}</dt><dd>{fullTime(updatedAt, locale)}</dd>
       {expiresAt !== null && <><dt>{t('expiration')}</dt><dd>{fullTime(expiresAt, locale)}</dd></>}
       {deferredUntil !== null && <><dt>{t('deferredUntil')}</dt><dd>{fullTime(deferredUntil, locale)}</dd></>}
@@ -47,7 +48,7 @@ function DecisionDetails({ decisionId, onItem }: { decisionId: string; onItem(id
     {metadata !== null && JSON.stringify(metadata) !== '{}' && <>
       <strong>{t('decisionMetadata')}</strong>
       <button type="button" className="assistants-copy" onClick={() => {
-        void experimental_copyToClipboard({ text: JSON.stringify(metadata, null, 2) }).then(copied => copied && toast.success(t('copied')));
+        void experimental_copyToClipboard({ text: JSON.stringify(metadata, null, 2) }).then(copied => copied ? toast.success(t('copied')) : toast.error(t('copyFailed')));
       }}>{t('copyJson')}</button>
       <pre>{JSON.stringify(metadata, null, 2)}</pre>
     </>}

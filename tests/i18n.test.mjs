@@ -307,7 +307,7 @@ test('every Cyrillic server string passed to translators or used in the CLI has 
   const serverFiles = ['server.ts', 'work-launch-service.ts', 'dispatch-hook.ts', 'routine-service.ts',
     'pals-cli.ts', 'work-results.ts', 'pr-enrichment.ts', 'inbox-service.ts', 'memory-service.ts',
     'autonomy-gate.ts', 'autonomy-tools.ts', 'architect-tools.ts', 'work-report-tool.ts', 'approval-service.ts',
-    'architect-service.ts', 'model-advisor.ts', 'session-freshness.ts'];
+    'architect-service.ts', 'model-advisor.ts', 'session-freshness.ts', 'template-service.ts', 'efficiency-service.ts'];
   const translators = new Set(['text', 'serverText', 'guardText']);
   const violations = [];
   const untranslated = (literal, file, position) => {
@@ -323,6 +323,14 @@ test('every Cyrillic server string passed to translators or used in the CLI has 
       }
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && translators.has(node.expression.text)) {
         for (const arg of node.arguments) {
+          if (ts.isStringLiteralLike(arg) && /\p{Script=Cyrillic}/u.test(arg.text)) {
+            const { line } = source.getLineAndCharacterOfPosition(arg.getStart(source));
+            untranslated(arg.text, file, line + 1);
+          }
+        }
+      }
+      if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'WatchFault') {
+        for (const arg of node.arguments ?? []) {
           if (ts.isStringLiteralLike(arg) && /\p{Script=Cyrillic}/u.test(arg.text)) {
             const { line } = source.getLineAndCharacterOfPosition(arg.getStart(source));
             untranslated(arg.text, file, line + 1);

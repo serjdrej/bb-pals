@@ -51,10 +51,10 @@ test('Today groups chats that need attention by active Pal, with waiting chats f
   assert.deepEqual(todayChatAttention(profiles), []);
 });
 
-test('approval targets show the exact repository, PR, branch, SHA and applicable merge method', () => {
+test('approval targets show the exact repository, PR, branch and applicable merge method', () => {
   const scope = { title: 'Approve', plan: ['Check'], risk: 'Low',
     target: { repo: 'acme/widgets', prNumber: 42, ref: 'refs/heads/fix', headSha: 'a'.repeat(40) } };
-  const destination = 'acme/widgets · #42 · refs/heads/fix · aaaaaaa';
+  const destination = 'acme/widgets · #42 · refs/heads/fix';
   assert.equal(approvalTargetDetails({ ...scope, kind: 'pr_merge' }), destination + ' · squash');
   assert.equal(approvalTargetDetails({ ...scope, kind: 'pr_merge', target: { ...scope.target, mergeMethod: 'rebase' } }),
     destination + ' · rebase');
@@ -1021,7 +1021,7 @@ test('Automation card routes are same-origin and encode each ID independently', 
 test('settings forms share one draft reset clearing edits, saved snapshot and conflict together', () => {
   for (const conflict of [false, null]) {
     assert.deepEqual(settingsDraftReset(conflict),
-      { edits: undefined, saved: undefined, conflict, error: '', notice: '' });
+      { edits: undefined, saved: undefined, conflict, error: '' });
   }
 });
 

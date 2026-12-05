@@ -18,7 +18,7 @@ export function ActionApprovalTarget({ payload }: { payload: ApprovalParameters 
   const sha = payload.target?.headSha;
   return <div className="assistants-approval-target" aria-label={t('target')}>
     {t(labels[payload.kind])}{destination && ' · ' + destination}
-    {sha && <code className="assistants-sha" title={sha}>{shortSha(sha)}</code>}
+    {sha && ' · '}{sha && <code className="assistants-sha" title={sha}>{shortSha(sha)}</code>}
     {sha && <button type="button" className="assistants-copy" title={sha} aria-label={t('copy')} onClick={() => {
       void experimental_copyToClipboard({ text: sha }).then(copied => copied ? toast.success(t('copied')) : toast.error(t('copyFailed')));
     }}>{t('copy')}</button>}

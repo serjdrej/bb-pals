@@ -35,8 +35,7 @@ async function downloadTemplate(rpc: ReturnType<typeof useRpc<typeof assistantsR
   const result = await rpc.call('templateExport', { templateId });
   if (!result.ok) throw Object.assign(new Error(result.message), { result });
   const blob = new Blob([JSON.stringify(result.data.payload, null, 2)], { type: 'application/json' });
-  const saved = await experimental_saveFile({ fileName: result.data.filename, blob });
-  if (saved !== 'started') throw Object.assign(new Error('save failed'), { result });
+  return experimental_saveFile({ fileName: result.data.filename, blob });
 }
 
 function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: string): void; refresh(): void }) {
@@ -58,8 +57,8 @@ function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: stri
       <button type="button" className="assistants-button" onClick={() => onOpen(templatePath(card.templateId))}>{t('preview')}</button>
       <button type="button" className="assistants-button assistants-quiet" disabled={exporting} onClick={() => {
         setExporting(true);
-        void downloadTemplate(rpc, card.templateId).then(() => toast.success(t('templateExported')))
-          .catch(error => toast.error(error?.result ? rpcMessage(error.result) : t('templateExportFailed'))).finally(() => setExporting(false));
+        void downloadTemplate(rpc, card.templateId).then(saved => { if (saved === 'started') toast.success(t('templateExported')); })
+          .catch(error => toast.error(error?.result && !error.result.ok ? rpcMessage(error.result) : t('templateExportFailed'))).finally(() => setExporting(false));
       }}>{t('exportTemplate')}</button>
       {card.source === 'user' && <>
         <button type="button" className="assistants-button assistants-quiet"
@@ -159,7 +158,7 @@ function ImportTemplateDialog() {
 
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild><button type="button" className="assistants-button">{t('importTemplate')}</button></DialogTrigger>
-    <DialogContent className="assistants-template-import assistants-overlay-tokens max-h-[85vh] overflow-y-auto" aria-describedby={undefined}>
+    <DialogContent className="assistants-template-import assistants-overlay-tokens max-h-[85vh] overflow-y-auto">
       <DialogHeader><DialogTitle>{t('importTemplateTitle')}</DialogTitle>
         <DialogDescription>{t('templateImportHint')}</DialogDescription></DialogHeader>
       <label className="assistants-field">{t('templateFile')}
@@ -249,8 +248,8 @@ function TemplateProfile({ template, staged, onOpen, onCreated, onAdapt }: {
           onClick={() => onOpen(templatePath(template.id, 'edit'))}>{t('savePersonalCopy')}</button>}
         <button type="button" className="assistants-button assistants-quiet" disabled={exporting} onClick={() => {
           setExporting(true);
-          void downloadTemplate(rpc, template.id).then(() => toast.success(t('templateExported')))
-            .catch(error => toast.error(error?.result ? rpcMessage(error.result) : t('templateExportFailed')))
+          void downloadTemplate(rpc, template.id).then(saved => { if (saved === 'started') toast.success(t('templateExported')); })
+            .catch(error => toast.error(error?.result && !error.result.ok ? rpcMessage(error.result) : t('templateExportFailed')))
             .finally(() => setExporting(false));
         }}>{t('exportTemplate')}</button>
       </div>

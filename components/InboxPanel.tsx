@@ -219,9 +219,9 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
   }) ?? [];
   const visibleNonUrgentCount = visibleItems.filter(item => item.status === 'open' && item.importance !== 'urgent').length;
   const scopedCounts = assistantId === undefined ? counts : counts?.byAssistant[assistantId];
-  const openNonUrgentCount = status !== 'open' ? 0 : scopedCounts
+  const openNonUrgentCount = status !== 'open' ? 0 : Math.min(200, scopedCounts
     ? Math.max(0, scopedCounts.open - scopedCounts.urgent)
-    : visibleNonUrgentCount;
+    : visibleNonUrgentCount);
   const rpcBulk = useRpc<typeof assistantsRpc>();
 
   async function closeNonUrgent() {
@@ -267,7 +267,7 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
           {status === 'open' && openNonUrgentCount > 0 && !confirmingBulk && <button type="button" className="assistants-button"
             disabled={bulkBusy} onClick={() => setConfirmingBulk(true)}>{t('closeNonUrgent')}</button>}
           {status === 'open' && confirmingBulk && <span className="assistants-confirm" role="group" aria-label={t('closeNonUrgent')}>
-            <span>{t('confirmCloseNonUrgent', { count: openNonUrgentCount })}</span>
+            <span>{t(normalizedSearch ? 'confirmCloseNonUrgentIgnoresSearch' : 'confirmCloseNonUrgent', { count: openNonUrgentCount })}</span>
             <button type="button" className="assistants-button assistants-danger" disabled={bulkBusy || !openNonUrgentCount}
               onClick={() => void closeNonUrgent()}>{t('confirm')}</button>
             <button type="button" className="assistants-button assistants-quiet" disabled={bulkBusy}

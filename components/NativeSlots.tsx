@@ -1,4 +1,4 @@
-import { LocaleSwitcher, useLocale } from './LocaleContext.tsx';
+import { LocaleSwitcher, useCurrentLocale, useLocale } from './LocaleContext.tsx';
 import { toast } from 'sonner';
 import { useMemo, useState, type FormEvent } from 'react';
 import {
@@ -6,6 +6,7 @@ import {
   experimental_useRpcKeyedQuery, experimental_useRpcQuery,
   useBbNavigate, useRpc,
 } from '@get-bb/plugin-sdk/app';
+import { t } from '../i18n.ts';
 import { assistantsRpc, type AssistantProfile } from '../rpc.ts';
 import { groupProfiles, templatePath, todayInputs, workOutcomeLabel } from '../ui-logic.ts';
 import { useAttentionSummary } from '../use-assistant-attention.ts';
@@ -93,10 +94,10 @@ export function PalRowMetadata({ thread, data }: {
   thread: { id: string };
   data: ReturnType<typeof usePalRowMetadataData>;
 }) {
-  const { t } = useLocale();
+  const locale = useCurrentLocale();
   const row = data.data?.[thread.id] as PalContext | null | undefined;
   if (!row) return null;
-  const label = row.assistantName + ' · ' + t(row.kind === 'work' ? 'palRoleWork' : 'palRoleArchitect');
+  const label = row.assistantName + ' · ' + t(locale, row.kind === 'work' ? 'palRoleWork' : 'palRoleArchitect');
   return <span className="assistants-thread-pal-badge" title={label}><Icon name="Bot" style={{ width: 11, height: 11 }} aria-hidden />{row.assistantName}</span>;
 }
 

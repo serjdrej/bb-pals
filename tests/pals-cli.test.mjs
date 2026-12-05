@@ -620,16 +620,34 @@ test('bb pals template export/import support files, stdin input, cwd rules, size
   assert.equal(human.exitCode, 0);
   assert.equal(JSON.parse(human.stdout).format, 'bb-pals-template');
 
-  const imported = parse(await h.runCli(['template', 'import', '--input', JSON.stringify(exported.payload), '--json'], {}));
-  assert.equal(imported.name, exported.payload.template.name);
+  const portableJson = JSON.stringify(exported.payload);
+  const fromStdinRewrite = parse(await h.runCli(['template', 'import', '--input', portableJson, '--json'], {}));
+  assert.equal(fromStdinRewrite.name, exported.payload.template.name);
+  const help = await h.runCli(['template', 'import', '--help'], {});
+  assert.match(help.stdout, /--input-stdin/);
+  const directStdinMarker = await h.runCli(['template', 'import', '--input-stdin', portableJson, '--json'], {});
+  assert.notEqual(directStdinMarker.exitCode, 0);
+  assert.match(directStdinMarker.stderr, /--input-stdin is read by the bb CLI/);
   const dir = mkdtempSync(join(tmpdir(), 'pals-template-cli-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, 'template.pals.json'), JSON.stringify(exported.payload));
+  writeFileSync(join(dir, 'template.pals.json'), portableJson);
   const fromRelative = parse(await h.runCli(['template', 'import', '--file', 'template.pals.json', '--json'], { cwd: dir }));
   assert.equal(fromRelative.name, exported.payload.template.name);
-  await failed(h, ['template', 'import', '--file', 'template.pals.json', '--json']);
+  const cwdAdvice = /The caller working directory is unavailable on the plugin host\. Pass JSON through stdin or use a local absolute file path\./;
+  for (const cwd of [undefined, process.platform === 'win32' ? 'C:\\bad\0path' : '/bad/\0path']) {
+    const result = await h.runCli(['template', 'import', '--file', 'template.pals.json', '--json'], cwd === undefined ? {} : { cwd });
+    assert.notEqual(result.exitCode, 0, result.stdout);
+    assert.match(result.stderr, cwdAdvice);
+  }
+  const portableBytes = Buffer.byteLength(portableJson, 'utf8');
+  const exactBoundary = portableJson + ' '.repeat(256 * 1024 - portableBytes);
+  assert.equal(Buffer.byteLength(exactBoundary, 'utf8'), 256 * 1024);
+  const acceptedBoundary = parse(await h.runCli(['template', 'import', '--input', exactBoundary, '--json'], {}));
+  assert.equal(acceptedBoundary.name, exported.payload.template.name);
+  const rejectedBoundary = await h.runCli(['template', 'import', '--input', exactBoundary + ' ', '--json'], {});
+  assert.notEqual(rejectedBoundary.exitCode, 0, rejectedBoundary.stdout);
+  assert.match(rejectedBoundary.stderr, /Invalid template file\./);
   await failed(h, ['template', 'import', '--input', '{bad json', '--json']);
-  await failed(h, ['template', 'import', '--input', 'x'.repeat(256 * 1024 + 1), '--json']);
   const secret = { ...exported.payload, template: { ...exported.payload.template, instructions: 'token sk-test123456' } };
   await failed(h, ['template', 'import', '--input', JSON.stringify(secret), '--json']);
 });

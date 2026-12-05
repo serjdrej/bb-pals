@@ -122,7 +122,6 @@ function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budget
       </form>
       {conflict && <p role="status">{t('globalSettingsConflict')}</p>}
       {action.error && <p role="alert" className="assistants-console-error">{action.error}</p>}
-      {confirmed && !draft && !action.busy && <p role="status">{t('settingsSaved')}</p>}
     </PopoverContent>
   </Popover>;
 }

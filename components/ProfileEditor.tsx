@@ -520,9 +520,9 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         {profile && !isDraft && <dl className="assistants-binding-summary" aria-label={t('bindingSummary')}>
           <div><dt>{t('project')}</dt><dd>{(() => {
             const boundProjectId = profile.rootProjectId ?? preferences.projectId;
-            return boundProjectId ? catalog.data?.projects.find(project => project.id === boundProjectId)?.name ?? t('unknownProject') : '—';
+            return boundProjectId ? catalog.data?.projects.find(project => project.id === boundProjectId)?.name ?? boundProjectId : '—';
           })()}</dd></div>
-          <div><dt>{t('host')}</dt><dd>{preferences.hostId ? catalog.data?.hosts.find(host => host.id === preferences.hostId)?.name ?? t('unknownHost') : '—'}</dd></div>
+          <div><dt>{t('host')}</dt><dd>{preferences.hostId ? catalog.data?.hosts.find(host => host.id === preferences.hostId)?.name ?? preferences.hostId : '—'}</dd></div>
           <div><dt>{t('model')}</dt><dd>{preferences.model ? preferences.model.providerId + ' / ' + preferences.model.model : '—'}</dd></div>
         </dl>}
         <ProfileFields id={id} value={{ name, instructions, avatar, preferences }} disabled={busy}

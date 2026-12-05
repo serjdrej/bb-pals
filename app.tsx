@@ -1,4 +1,4 @@
-import { LocaleProvider, LocaleSwitcher, useCurrentLocale, useLocale } from './components/LocaleContext.tsx';
+import { LocaleProvider, LocaleSwitcher, currentLocale, useCurrentLocale, useLocale } from './components/LocaleContext.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   definePluginApp, experimental_THREAD_ACTION_GROUPS, experimental_THREAD_INFO_ROW_GROUPS, experimental_useRpcQuery,
@@ -634,7 +634,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 export default definePluginApp(app => {
   app.slots.homepageSection({ id: 'pals-home', title: 'Pals',
     component: props => <LocaleProvider><PalsHomepageSection {...props} /></LocaleProvider> });
-  app.slots.settingsSection({ id: 'pals-settings', title: 'Pals', description: 'Shared autonomy limits and quick access to the Pals operations view.',
+  app.slots.settingsSection({ id: 'pals-settings', title: 'Pals', description: t(currentLocale(), 'palsSettingsDescription'),
     component: props => <LocaleProvider><PalsSettingsSection {...props} /></LocaleProvider> });
   app.slots.experimental_threadContextItem({
     id: 'pal-context', title: 'Pal', group: experimental_THREAD_INFO_ROW_GROUPS.thread, order: 20,

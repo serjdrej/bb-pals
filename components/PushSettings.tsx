@@ -1,7 +1,7 @@
 import { useLocale } from './LocaleContext.tsx';
 import { toast } from 'sonner';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { experimental_copyToClipboard, experimental_showErrorToast, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_copyToClipboard, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData } from '../rpc.ts';
 import type { Translate } from '../i18n.ts';
 import { fullTime, latestSettings, minutesToTime, pushModeKeys, pushReachText, quietHoursSummary, settingsDraftReset, timeToMinutes } from '../ui-logic.ts';
@@ -47,7 +47,6 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDi
   const [edits, setEdits] = useState<Draft>();
   const [saved, setSaved] = useState<Draft>();
   const [conflict, setConflict] = useState(false);
-  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
@@ -60,7 +59,6 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDi
     setSaved(reset.saved);
     setConflict(reset.conflict);
     setError(reset.error);
-    setNotice(reset.notice);
   }
   useEffect(() => {
     if (lastReset.current === resetSignal) return;
@@ -76,14 +74,12 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDi
 
   function edit(change: Partial<Draft>) {
     setEdits({ ...draft, ...change });
-    setNotice('');
     if (!conflict) setError('');
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending.current || conflict) return;
-    setNotice('');
     setError('');
     const dailyLimit = Number(draft.limit);
     if (draft.quiet && (!quietHours || quietHours.start === quietHours.end)) {
@@ -164,7 +160,6 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDi
 
 function PushChannels({ status }: { status: RpcData<'pushStatus'> }) {
   const { locale, t } = useLocale();
-  const [copy, setCopy] = useState('');
   const { mobile, web, desktop } = status.channels;
   const register = status.hints.includes('register_mobile');
   const channelState = (enabled: boolean) => enabled ? t('channelEnabled') : t('channelDisabled');
@@ -173,14 +168,10 @@ function PushChannels({ status }: { status: RpcData<'pushStatus'> }) {
 
   async function copyCommand() {
     try {
-      if (await experimental_copyToClipboard({ text: registrationCommand })) setCopy(t('commandCopied'));
-      else {
-        setCopy(t('copyCommandManually'));
-        experimental_showErrorToast({ error: new Error(t('copyCommandManually')), fallbackMessage: t('copyCommandManually') });
-      }
+      if (await experimental_copyToClipboard({ text: registrationCommand })) toast.success(t('commandCopied'));
+      else toast.error(t('copyCommandManually'));
     } catch {
-      setCopy(t('copyCommandManually'));
-      experimental_showErrorToast({ error: new Error(t('copyCommandManually')), fallbackMessage: t('copyCommandManually') });
+      toast.error(t('copyCommandManually'));
     }
   }
 
@@ -194,7 +185,6 @@ function PushChannels({ status }: { status: RpcData<'pushStatus'> }) {
         description={<>
           {(status.plugin === 'disabled' || status.plugin === 'missing') && <span className="block">{t('mobileDeviceUnregistered')}</span>}
           <code className="assistants-push-command">{registrationCommand}</code>
-          {copy && <span className="block" role="status">{copy}</span>}
         </>}
         control={<button type="button" className="assistants-button" onClick={() => void copyCommand()}>{t('copyCommand')}</button>} />}
     </SettingsList>
@@ -217,27 +207,24 @@ export function PushSettings({ assistantId, now, onDirtyChange, resetSignal }: {
   const settingsError = settings.data?.ok === false ? rpcMessage(settings.data) : settings.error ? t('pushSettingsLoadFailed') : '';
   const statusError = status.data?.ok === false ? rpcMessage(status.data) : status.error ? t('pushStatusLoadFailed') : '';
   const [testBusy, setTestBusy] = useState(false);
-  const [testNotice, setTestNotice] = useState('');
-  const [testError, setTestError] = useState('');
   const testing = useRef(false);
 
   async function sendTest() {
     if (testing.current) return;
     testing.current = true;
     setTestBusy(true);
-    setTestNotice('');
-    setTestError('');
     try {
       const result = await rpc.call('pushTest', { assistantId });
       if (!result.ok) {
-        setTestError(result.code === 'LIMIT_REACHED' ? t('pushTestRateLimit') : rpcMessage(result));
+        toast.error(result.code === 'LIMIT_REACHED' ? t('pushTestRateLimit') : rpcMessage(result));
       } else {
         const names = result.data.channels.map(channel => t(channelNames[channel]));
-        setTestNotice(names.length ? t('pushTestDelivered', { channels: names.join(', ') }) : t('pushNoDelivery'));
+        if (names.length) toast.success(t('pushTestDelivered', { channels: names.join(', ') }));
+        else toast.error(t('pushNoDelivery'));
         void settings.refetch();
       }
     } catch {
-      setTestError(t('pushTestFailed'));
+      toast.error(t('pushTestFailed'));
     } finally {
       testing.current = false;
       setTestBusy(false);
@@ -263,8 +250,6 @@ export function PushSettings({ assistantId, now, onDirtyChange, resetSignal }: {
       {!status.data && !statusError && <p role="status" className="assistants-hint">{t('loadingPushChannels')}</p>}
       <button className="assistants-button" type="button" aria-disabled={testBusy || undefined} aria-busy={testBusy || undefined}
         onClick={() => void sendTest()}>{t('sendTestNotification')}</button>
-      {testNotice && <p role="status" className="assistants-push-status">{testNotice}</p>}
-      {testError && <p role="alert" className="assistants-error">{testError}</p>}
     </div>
     {data && <div className="assistants-item-inset assistants-push-group">
       <h3>{t('recentNotifications')}</h3>
