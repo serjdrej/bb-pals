@@ -77,7 +77,8 @@ export function useTodayView() {
   return [useSyncExternalStore(subscribe, getView, getServerView), setTodayView] as const;
 }
 
-let pauseConfirmRequests = 0;
+let pauseConfirmSequence = 0;
+let pendingPauseConfirm: number | null = null;
 const pauseListeners = new Set<() => void>();
 
 function subscribePauseConfirm(listener: () => void) {
@@ -85,11 +86,23 @@ function subscribePauseConfirm(listener: () => void) {
   return () => { pauseListeners.delete(listener); };
 }
 
-export function requestPauseConfirm() {
-  pauseConfirmRequests++;
+function emitPauseConfirm() {
   for (const listener of pauseListeners) listener();
 }
 
-export function usePauseConfirmRequests() {
-  return useSyncExternalStore(subscribePauseConfirm, () => pauseConfirmRequests, () => 0);
+export function requestPauseConfirm() {
+  pendingPauseConfirm = ++pauseConfirmSequence;
+  emitPauseConfirm();
+  return pendingPauseConfirm;
+}
+
+export function consumePauseConfirm(token: number) {
+  if (pendingPauseConfirm !== token) return false;
+  pendingPauseConfirm = null;
+  emitPauseConfirm();
+  return true;
+}
+
+export function usePendingPauseConfirm() {
+  return useSyncExternalStore(subscribePauseConfirm, () => pendingPauseConfirm, () => null);
 }

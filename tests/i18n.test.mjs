@@ -51,9 +51,16 @@ test('allowed target thread copy is complete in both UI locales and server Engli
 
 test('UI source has no raw Cyrillic outside comments', () => {
   const root = new URL('../', import.meta.url);
-  const files = ['app.tsx', 'ui-logic.ts', 'avatars.ts', ...readdirSync(new URL('components/', root))
-    .filter(name => /\.tsx?$/.test(name) && !name.startsWith('i18n'))
-    .map(name => 'components/' + name)];
+  const componentFiles = [];
+  function collect(directory) {
+    for (const entry of readdirSync(new URL(directory, root), { withFileTypes: true })) {
+      const path = directory + entry.name;
+      if (entry.isDirectory()) collect(path + '/');
+      else if (/\.tsx?$/.test(entry.name) && !entry.name.startsWith('i18n')) componentFiles.push(path);
+    }
+  }
+  collect('components/');
+  const files = ['app.tsx', 'ui-logic.ts', 'avatars.ts', 'shell-hooks.ts', 'today-view-store.ts', 'handoff-actions.ts', ...componentFiles];
   const violations = [];
   for (const file of files) {
     const source = ts.createSourceFile(file, readFileSync(new URL(file, root), 'utf8'), ts.ScriptTarget.Latest, true);

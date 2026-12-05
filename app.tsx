@@ -68,30 +68,30 @@ export default definePluginApp(app => {
   app.slots.experimental_appOverlay({ id: 'handoff', component: LazyPalsHandoff });
 
   app.commands.register({
-    id: 'pals.open-today', title: 'Pals: Open Today', experimental_keyScope: 'pluginPage', defaultShortcut: { key: 't' },
+    id: 'open-today', title: 'Pals: Open Today', experimental_keyScope: 'pluginPage', defaultShortcut: { key: 't' },
     run: ({ navigate }) => navigate.toPluginPanel('pals', { subPath: 'today' }),
   });
   app.commands.register({
-    id: 'pals.open-inbox', title: 'Pals: Open Inbox', experimental_keyScope: 'pluginPage', defaultShortcut: { key: 'i' },
+    id: 'open-inbox', title: 'Pals: Open Inbox', experimental_keyScope: 'pluginPage', defaultShortcut: { key: 'i' },
     run: ({ navigate }) => navigate.toPluginPanel('pals', { subPath: 'inbox' }),
   });
   app.commands.register({
-    id: 'pals.open-decisions', title: 'Pals: Open Decision Journal', experimental_keyScope: 'pluginPage', defaultShortcut: { key: 'd' },
+    id: 'open-decisions', title: 'Pals: Open Decision Journal', experimental_keyScope: 'pluginPage', defaultShortcut: { key: 'd' },
     run: ({ navigate }) => navigate.toPluginPanel('pals', { subPath: 'decisions' }),
   });
   app.commands.register({
-    id: 'pals.new-pal', title: 'Pals: Create new Pal', experimental_keyScope: 'pluginPage', defaultShortcut: { key: 'c' },
+    id: 'new-pal', title: 'Pals: Create new Pal', experimental_keyScope: 'pluginPage', defaultShortcut: { key: 'c' },
     run: ({ navigate }) => navigate.toPluginPanel('pals', { subPath: 'new' }),
   });
   app.commands.register({
-    id: 'pals.toggle-view', title: 'Pals: Switch Studio / Pulse view', experimental_keyScope: 'pluginPage', defaultShortcut: { key: 'v' },
+    id: 'toggle-view', title: 'Pals: Switch Studio / Pulse view', experimental_keyScope: 'pluginPage', defaultShortcut: { key: 'v' },
     run: ({ navigate }) => {
       toggleTodayView();
       navigate.toPluginPanel('pals', { subPath: 'today' });
     },
   });
   app.commands.register({
-    id: 'pals.emergency-pause', title: 'Pals: Emergency Pause',
+    id: 'emergency-pause', title: 'Pals: Emergency Pause',
     run: ({ navigate }) => {
       requestPauseConfirm();
       navigate.toPluginPanel('pals', { subPath: 'today' });

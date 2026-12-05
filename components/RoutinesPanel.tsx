@@ -475,8 +475,8 @@ function RoutineSeedsPanel({ profile, projects, personalProjectId, onChange }: {
   </section>;
 }
 
-export function RoutinesPanel({ profile, onOpenRoot, onBadgeChange }: {
-  profile: AssistantProfile; onOpenRoot(): void; onBadgeChange(): void;
+export function RoutinesPanel({ profile, onOpenRoot }: {
+  profile: AssistantProfile; onOpenRoot(): void;
 }) {
   const { t, rpcMessage } = useLocale();
   const [form, setForm] = useState<'create' | 'attach'>();
@@ -484,7 +484,7 @@ export function RoutinesPanel({ profile, onOpenRoot, onBadgeChange }: {
   const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {}, enabled: !profile.archived });
   const routines = list.data?.ok ? list.data.data : undefined;
   const projects = catalog.data?.projects ?? [];
-  const refresh = useCallback(() => { void list.refetch(); onBadgeChange(); }, [list.refetch, onBadgeChange]);
+  const refresh = useCallback(() => { void list.refetch(); }, [list.refetch]);
   useVisiblePolling({ enabled: true, interval: 15_000, refreshKey: profile.id, immediate: false, read: list.refetch });
   const error = list.data?.ok === false ? rpcMessage(list.data) : list.error ? t('routinesLoadFailed') : '';
   return <div className="assistants-main-scroll">

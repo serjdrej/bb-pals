@@ -1,4 +1,5 @@
-import { LocaleSwitcher, useLocale } from './LocaleContext.tsx';
+import { useLocale } from './LocaleContext.tsx';
+import { toast } from 'sonner';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   experimental_useRpcQuery,
@@ -9,9 +10,9 @@ import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { AssistantBuilder } from './AssistantBuilder.tsx';
 import { DecisionsPanel } from './DecisionsPanel.tsx';
 import { FirstChat } from './FirstChat.tsx';
-import { InboxFilter, InboxItemScreen, InboxPanel } from './InboxPanel.tsx';
+import { InboxItemScreen, InboxPanel } from './InboxPanel.tsx';
 import { MemoryPanel } from './MemoryPanel.tsx';
-import { PanelIcon, PanelTip, StatusGlyph, TooltipProvider } from './PanelUi.tsx';
+import { PanelIcon, StatusGlyph } from './PanelUi.tsx';
 import { ProfileEditor } from './ProfileEditor.tsx';
 import { RoutinesPanel } from './RoutinesPanel.tsx';
 import { TemplateScreen, TemplatesGallery } from './TemplatesGallery.tsx';
@@ -20,35 +21,20 @@ import { prepareTemplateInterview } from '../panel-session.ts';
 import { assistantsRpc, type AssistantProfile } from '../rpc.ts';
 import { WorkLaunchPanel } from './WorkLaunchPanel.tsx';
 
-import { aggregateRoutineBadges, assistantRoute, groupProfiles, inboxPath, profileStatus, resolveProfile, sessionApplyInput,
-  sidebarViewport, templatePath, type TemplateAdaptationInput, type WatchBadge } from '../ui-logic.ts';
+import { assistantRoute, groupProfiles, inboxPath, profileStatus, resolveProfile, sessionApplyInput,
+  sidebarViewport, templatePath, type TemplateAdaptationInput } from '../ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from '../use-assistant-attention.ts';
-import { useVisiblePolling } from '../use-visible-polling.ts';
 import { ru, type MessageKey } from '../i18n.ts';
 
-const profileSections = ['chat', 'routines', 'memory'] as const;
-type ProfileSection = (typeof profileSections)[number];
-
-function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, section, onSection, onWork, children }: {
+function PanelHeader({ title, profile, status, onBack, alwaysBack, children }: {
   title: string;
   profile?: AssistantProfile;
   status?: ReturnType<typeof profileStatus>;
   onBack?: () => void;
   alwaysBack?: boolean;
-  onEdit?: () => void;
-  section?: ProfileSection;
-  onSection?: (section: ProfileSection) => void;
-  onWork?: () => void;
   children?: ReactNode;
 }) {
   const { t } = useLocale();
-  const actions = useRef<HTMLDetailsElement>(null);
-  const trigger = useRef<HTMLElement>(null);
-  const currentSection = section && t(section);
-  function closeActions() {
-    if (actions.current) actions.current.open = false;
-    trigger.current?.focus();
-  }
   return (
     <header className="assistants-main-head">
       {onBack && (
@@ -58,13 +44,6 @@ function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, secti
       )}
       {profile && <AssistantAvatar profileId={profile.id} avatar={profile.avatar} />}
       <h2 className="truncate" tabIndex={-1} data-assistants-focus="heading">{title}</h2>
-      {onSection && <nav className="assistants-section-tabs assistants-profile-tabs" aria-label={t('profileSections')}>
-        {profileSections.map(key => (
-          <button type="button" key={key} className="assistants-button assistants-quiet"
-            aria-current={key === section ? 'page' : undefined} data-assistants-focus={'section:' + key}
-            onClick={() => onSection(key)}>{t(key)}</button>
-        ))}
-      </nav>}
       {status && (
         <span className="assistants-head-status">
           <StatusGlyph status={status} />
@@ -73,35 +52,6 @@ function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, secti
         </span>
       )}
       {children}
-      {onEdit && <div className="assistants-head-actions">
-        <details className="assistants-head-menu" ref={actions} onBlur={event => {
-          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-        }} onKeyDown={event => {
-          if (event.key === 'Escape' && event.currentTarget.open) {
-            event.preventDefault();
-            event.stopPropagation();
-            closeActions();
-          }
-        }}>
-          <summary className="assistants-button assistants-quiet" ref={trigger}
-            data-assistants-focus="header-actions" aria-label={t('profileActions') + (currentSection ? ' · ' + currentSection : '')}>
-            <span className="assistants-current-section">{currentSection}</span><PanelIcon name="more" />
-          </summary>
-          <div className="assistants-head-menu-options">
-            {onSection && <nav className="assistants-compact-sections" aria-label={t('profileSections')}>
-              {profileSections.map(key => (
-                <button type="button" key={key} className="assistants-button assistants-quiet"
-                  aria-current={section === key ? 'page' : undefined}
-                  onClick={() => { closeActions(); onSection(key); }}>{t(key)}</button>
-              ))}
-            </nav>}
-            {onWork && <button type="button" className="assistants-button assistants-quiet"
-              onClick={() => { closeActions(); onWork(); }}>{t('openWorkThread')}</button>}
-          </div>
-        </details>
-        <PanelTip label={t('profileSettings')}><button type="button" className="assistants-icon" aria-label={t('profileSettings')}
-          data-assistants-focus="header-edit" onClick={onEdit}><PanelIcon name="gear" /></button></PanelTip>
-      </div>}
     </header>
   );
 }
@@ -218,7 +168,6 @@ function SessionFreshnessBanner({ assistantId, onOpenMemory }: { assistantId: st
 export function PalsPanel({ subPath }: PluginNavPanelProps) {
   const { locale, t } = useLocale();
   const navigate = useBbNavigate();
-  const rpc = useRpc<typeof assistantsRpc>();
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
   const inboxCounts = useInboxCounts();
   const attention = useAttentionSummary();
@@ -226,11 +175,6 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   const [viewport, setViewport] = useState<'mobile' | 'narrow' | 'wide'>('wide');
   const mobile = viewport === 'mobile';
   const [now, setNow] = useState(Date.now);
-  const [rootSelection, setRootSelection] = useState<string>();
-  const [archiveOpen, setArchiveOpen] = useState(false);
-  const [archiveNotice, setArchiveNotice] = useState('');
-  const [badges, setBadges] = useState<ReadonlyMap<string, WatchBadge>>(() => new Map());
-  const [badgeRefresh, setBadgeRefresh] = useState(0);
   const [startedThreads, setStartedThreads] = useState<ReadonlyMap<string, string>>(() => new Map());
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -256,7 +200,6 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   const inboxCursors = useRef(new Map<string, readonly (string | undefined)[]>());
   const newReturn = useRef<string | undefined>(undefined);
   const retrying = useRef(false);
-  const [editorCancelSignal, setEditorCancelSignal] = useState(0);
 
   const byThread = useMemo(() => new Map(live.threads.map(thread => [thread.id, thread])), [live.threads]);
   const profiles = useMemo(() => (list.data ?? []).map(profile => {
@@ -268,9 +211,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   const route = assistantRoute(subPath);
   const [templateAdaptation, setTemplateAdaptation] = useState<TemplateAdaptationInput>();
   const explicit = (route.kind === 'profile' || route.kind === 'inbox') && route.id ? resolveProfile(profiles, route.id) : undefined;
-  const selected = route.kind === 'root'
-    ? profiles.find(profile => profile.id === rootSelection) ?? ordered[0]
-    : explicit;
+  const selected = explicit;
   const selectedId = selected?.id;
   const editing = route.kind === 'new-builder' || (route.kind === 'profile' && route.view === 'edit' && !!selected);
   const view = route.kind === 'profile' ? route.view : 'chat';
@@ -283,45 +224,11 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
     if (!subPath) navigate.toPluginPanel('pals', { subPath: 'today', replace: true });
   }, [subPath, navigate]);
   const rootRoute = route.kind === 'root';
-  const showMain = !mobile || !rootRoute;
-  useLayoutEffect(() => {
-    if (showMain || !mainHadFocus.current) return;
-    mainHadFocus.current = false;
-    if (document.activeElement === document.body) {
-      root.current?.querySelector<HTMLElement>('[data-assistants-focus="sidebar-heading"]')?.focus({ preventScroll: true });
-    }
-  }, [showMain]);
-  const watchBadgeIds = route.kind === 'today' || (mobile && !rootRoute) ? [] :
-    [...groups.active, ...groups.draft, ...(archiveOpen ? groups.archive : [])].map(profile => profile.id).sort();
-  const refreshBadges = useCallback(() => setBadgeRefresh(key => key + 1), []);
-
-  useVisiblePolling({
-    enabled: watchBadgeIds.length > 0,
-    interval: 30_000,
-    refreshKey: badgeRefresh + ':' + watchBadgeIds.join(','),
-    read: async signal => {
-      const batches = [];
-      for (let index = 0; index < watchBadgeIds.length; index += 100) batches.push(watchBadgeIds.slice(index, index + 100));
-      const results = await Promise.allSettled(batches.map(ids => rpc.call('routineBadges', { ids })));
-      if (signal.aborted) return;
-      const items = results.flatMap(result =>
-        result.status === 'fulfilled' && result.value.ok ? result.value.data.items : []);
-      setBadges(aggregateRoutineBadges(items));
-    },
-  });
-
-  useLayoutEffect(() => {
-    if (selected?.archived) setArchiveOpen(true);
-  }, [selectedId, selected?.archived, subPath]);
 
   useEffect(() => {
     const interval = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(interval);
   }, []);
-
-  useEffect(() => {
-    if (rootRoute && !mobile && selectedId) setRootSelection(selectedId);
-  }, [rootRoute, mobile, selectedId]);
 
   useEffect(() => {
     if (!list.data || !startedThreads.size) return;
@@ -366,7 +273,6 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
 
   function open(path = '', ...focus: string[]) {
     if (path.split('/').map(encodeURIComponent).join('/') === subPath) return;
-    setArchiveNotice('');
     nextFocus.current = focus;
     navigate.toPluginPanel('pals', path ? { subPath: path } : undefined);
   }
@@ -384,12 +290,11 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   }
 
   function openNew() {
-    newReturn.current = route.kind === 'today' ? 'today' : mobile && rootRoute ? undefined : selectedId;
+    newReturn.current = route.kind === 'today' || route.kind === 'root' ? 'today' : selectedId;
     open('new', 'heading');
   }
 
   function backToList(id = selectedId) {
-    if (id) setRootSelection(id);
     const opener = directoryOpener.current;
     open('today', ...(id ? [opener && opener.id === id ? opener.focus : 'row:' + id, 'row:' + id] : ['new']));
   }
@@ -421,7 +326,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   }
 
   function cancelEdit() {
-    if (!selectedId) { open(newReturn.current, 'new'); return; }
+    if (!selectedId) { open(newReturn.current ?? 'today', 'new'); return; }
     const opener = editorOpener.current;
     if (opener?.path === '') backToList(selectedId);
     else open(opener?.path ?? selectedId, opener?.focus ?? 'header-edit');
@@ -436,7 +341,6 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   let body;
   if (editing) {
     const editor = <ProfileEditor key={selectedId ?? 'new'} profile={selected} now={now}
-        cancelSignal={editorCancelSignal}
         onCancel={cancelEdit}
         onSaved={async id => {
           await list.refetch();
@@ -449,11 +353,9 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
         }}
         onArchived={async (id, notice) => {
           await list.refetch();
-          refreshBadges();
           if (previous.current.subPath !== subPath) return;
-          setRootSelection(id);
           open('today', 'row:' + id);
-          setArchiveNotice(notice ?? '');
+          if (notice) toast.warning(notice);
         }}
         onRoutines={() => {
           if (selectedId) open(selectedId + '/routines', 'heading');
@@ -464,12 +366,10 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
           const next = ordered[index + 1] ?? ordered[index - 1];
           await list.refetch();
           if (previous.current.subPath !== subPath) return;
-          setRootSelection(next?.id);
           open('today', next ? 'row:' + next.id : 'new');
         }} />;
     body = <>
-      <PanelHeader title={route.kind === 'new-builder' ? t('newPal') : t('profileSettings')}
-        onBack={route.kind === 'new-builder' ? () => open('new', 'heading') : () => setEditorCancelSignal(signal => signal + 1)} />
+      {route.kind === 'new-builder' && <PanelHeader title={t('newPal')} onBack={() => open('new', 'heading')} />}
       {route.kind === 'new-builder'
         ? <AssistantBuilder key={route.mode} mobile={mobile} profiles={profiles} manualForm={editor} initialMode={route.mode}
           onOpen={path => {
@@ -505,7 +405,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
           });
         }} /> : templateScreen}
     </>;
-  } else if (route.kind === 'today') {
+  } else if (route.kind === 'today' || route.kind === 'root') {
     body = <>
       <TodayPanel profiles={ordered} statusOf={statusOf} inboxCount={inboxCounts.data?.open}
         attention={attention.data} onAssistantInbox={id => openInbox(id)}
@@ -550,7 +450,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
         onBack={() => backFromWork(profile.id, profile.id, 'header-actions')} />
       <WorkLaunchPanel key={profile.id} assistantId={profile.id} />
     </> : <>
-      {view === 'routines' ? <RoutinesPanel key={profile.id} profile={profile} onBadgeChange={refreshBadges}
+      {view === 'routines' ? <RoutinesPanel key={profile.id} profile={profile}
         onOpenRoot={() => open(profile.id, 'heading')} /> :
         view === 'memory' ? <MemoryPanel key={selected.id} assistantId={selected.id} sopChars={selected.instructions.length} /> : selected.threadId ? (
         <>
@@ -575,14 +475,12 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   }
 
   return (
-    <TooltipProvider delayDuration={300}>
     <div ref={root} lang={locale} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute} data-container-width={viewport}>
       <main className="assistants-main" aria-label={t('workspace')} onFocusCapture={() => { mainHadFocus.current = true; }}
         onBlurCapture={event => {
           if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) mainHadFocus.current = false;
-        }}>{showMain ? body : null}</main>
+        }}>{body}</main>
 
     </div>
-    </TooltipProvider>
   );
 }

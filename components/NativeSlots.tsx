@@ -29,10 +29,6 @@ function usePalContext(threadId: string) {
   return (query.data?.[threadId] ?? null) as PalContext | null;
 }
 
-export function usePalContextVisible({ threadId }: { threadId: string }) {
-  return usePalContext(threadId) !== null;
-}
-
 function contextPath(row: PalContext) {
   if (row.kind === 'architect')
     return row.assistantId ? row.assistantId + '/adapt' : row.templateId ? templatePath(row.templateId, 'adapt') : 'new/interview';
@@ -85,14 +81,9 @@ export function PalThreadInfoRow({ threadId }: { threadId: string }) {
   </DetailRow>;
 }
 
-export function usePalRowMetadataData({ threads }: { threads: readonly { id: string }[] }) {
-  const keys = useMemo(() => threads.map(thread => thread.id), [threads]);
-  return experimental_useRpcKeyedQuery({ contract: assistantsRpc, method: 'threadPalContext', keys });
-}
-
 export function PalRowMetadata({ thread, data }: {
   thread: { id: string };
-  data: ReturnType<typeof usePalRowMetadataData>;
+  data: { data?: Record<string, unknown> };
 }) {
   const locale = useCurrentLocale();
   const row = data.data?.[thread.id] as PalContext | null | undefined;

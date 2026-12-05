@@ -8,8 +8,8 @@ import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { EmergencyPausePill } from './EmergencyPausePill.tsx';
 import { InboxFilter } from './InboxPanel.tsx';
 import { PanelIcon, PanelLink, StatusGlyph } from './PanelUi.tsx';
-import { GlobalSettings } from './TodayPanel.tsx';
-import { ImportTemplateDialog } from './TemplatesGallery.tsx';
+import { GlobalSettings } from './GlobalSettingsPopover.tsx';
+import { ImportTemplateDialog } from './ImportTemplateDialog.tsx';
 
 function routeProfile(route: ReturnType<typeof assistantRoute>) {
   return route.kind === 'profile' ? route.id : route.kind === 'inbox' ? route.id : undefined;
@@ -69,8 +69,8 @@ function TodayActions() {
   const { t } = useLocale();
   const navigate = useBbNavigate();
   const [view] = useTodayView();
-  const viewShortcut = experimental_useCommandShortcut('pals.toggle-view');
-  const newShortcut = experimental_useCommandShortcut('pals.new-pal');
+  const viewShortcut = experimental_useCommandShortcut('toggle-view');
+  const newShortcut = experimental_useCommandShortcut('new-pal');
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'todayGet', input: todayInputs.snapshot() });
   const settings = query.data?.ok ? query.data.data.budgetAndQuotas : undefined;
   return <>
@@ -87,7 +87,7 @@ function TodayActions() {
   </>;
 }
 
-function PalActions({ profile }: { profile: AssistantProfile }) {
+function PalActions({ profile, hideWork }: { profile: AssistantProfile; hideWork?: boolean }) {
   const { locale, t } = useLocale();
   const navigate = useBbNavigate();
   const { threads } = experimental_useSidebarThreads();
@@ -95,9 +95,9 @@ function PalActions({ profile }: { profile: AssistantProfile }) {
   const status = profileStatus(profile, thread, locale);
   return <>
     <span className="pals-header-status" title={status.accessible}><StatusGlyph status={status} /><span>{status.label}</span></span>
-    <button type="button" className="assistants-button" onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id + '/work' })}>
+    {!hideWork && <button type="button" className="assistants-button" onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id + '/work' })}>
       <PanelIcon name="external" size={14} />{t('openWorkThread')}
-    </button>
+    </button>}
   </>;
 }
 
@@ -108,10 +108,10 @@ export function PalsHeaderContent({ subPath }: PluginNavPanelProps) {
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
   const profileId = routeProfile(route);
   const profile = profileId ? list.data?.find(row => row.id === profileId) : undefined;
-  const workspaceTemplates = route.kind === 'new' || route.kind === 'template';
+  const workspaceTemplates = route.kind === 'new';
   return <div className="pals-header-content">
     {(route.kind === 'today' || route.kind === 'root') && <TodayActions />}
-    {profile && <PalActions profile={profile} />}
+    {profile && <PalActions profile={profile} hideWork={route.kind === 'inbox'} />}
     {route.kind === 'inbox' && !profile && <InboxFilter profiles={list.data ?? []} assistantId={undefined}
       onFilter={id => navigate.toPluginPanel('pals', { subPath: inboxPath(route.status, id) })} />}
     {route.kind === 'inbox' && profile && <InboxFilter profiles={list.data ?? []} assistantId={profile.id}

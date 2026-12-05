@@ -17,6 +17,7 @@ import {aggregateRoutineBadges, appliedRoutineState, approvalDiffPatch, approval
   decisionDetailInput, decisionListInput, handoffSourceAllowed, handoffTabVisible, rootAttention, setAssistantsTabScreen,
   routineTime, todayChatAttention, todayInputs, normalizeWatchTargetConfig, clusterScheduleMarkers, chunkIds, shortSha, decisionPolicyLabel} from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
+import { consumePauseConfirm, requestPauseConfirm } from '../today-view-store.ts';
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
 const requestId = 'a4ec9436-b938-4bcf-8b65-f9e24bf3ae08';
@@ -1064,4 +1065,16 @@ test('clusterScheduleMarkers, chunkIds, shortSha and decision policy labels are 
   assert.equal(decisionPolicyLabel('daily_budget', 'en'), 'Daily budget');
   assert.equal(decisionPolicyLabel('daily_budget', 'ru'), 'Дневной бюджет');
   assert.equal(decisionPolicyLabel('custom_policy', 'en'), 'custom_policy');
+});
+
+
+test('emergency pause confirmation stays pending across consumers and is consumed once', () => {
+  assert.equal(consumePauseConfirm(999_999), false);
+  const first = requestPauseConfirm();
+  assert.equal(consumePauseConfirm(first), true, 'a request issued before a consumer mounts remains consumable');
+  assert.equal(consumePauseConfirm(first), false, 'the same token is not consumed twice');
+  const second = requestPauseConfirm();
+  assert.notEqual(second, first);
+  assert.equal(consumePauseConfirm(first), false);
+  assert.equal(consumePauseConfirm(second), true);
 });

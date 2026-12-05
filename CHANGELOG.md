@@ -4,14 +4,21 @@
 
 ### Added
 
-- Native BB 0.51 shell integration: left Pal directory, breadcrumbs and page titles, header actions, page-scoped commands and shortcuts, global Emergency Pause command, and lazy-loaded UI surfaces.
-- Studio 2.0 and Pulse 2.0 operation views with compact Pal cards, responsive tables, structured results, project/model/next-run metadata, and a compact 420px thread-tab launch card.
-- SQLite checkpoint compatibility tests covering legacy v1, pre-autonomy v5, v10, and v12 databases through migration 13, including foreign-key integrity and representative data preservation.
+- **Wave 5C native BB 0.51 shell:** native left Pal directory through `experimental_sidebar`, host breadcrumbs/page titles, unified title-bar actions, global Emergency Pause, and `experimental_lazy` code-split UI surfaces.
+- Command Palette and keyboard commands with valid host IDs: `open-today` (`t`), `open-inbox` (`i`), `open-decisions` (`d`), `new-pal` (`c`), `toggle-view` (`v`), and `emergency-pause`.
+- **Wave 5B operational scaling:** host design tokens and `@bb/*` primitives, fleet-scale batching for badges and eligibility, `.pals.json` template import/export, responsive Studio/Pulse metadata, and the 7-day operational activity summary.
+- Studio 2.0 and Pulse 2.0 operation views with compact Pal cards, responsive tables, structured results with Pal identity, project/model/next-run metadata, and a compact 420px thread-tab launch card.
+- SQLite checkpoint compatibility tests covering legacy v1, pre-autonomy v5, v10, and v12 databases through migration 13, including foreign-key integrity and exact representative column-value preservation.
 
 ### Changed
 
-- Today view state is shared between the panel, header segmented control, and `pals.toggle-view`; plugin-local UI preferences are scoped by plugin id with legacy fallback.
-- Duplicate in-panel navigation and headers were removed in favor of BB chrome; creation and adaptation CTAs are clearer for first-run and narrow-thread contexts.
+- Today view state is shared between the panel, header segmented control, and `toggle-view`; plugin-local UI preferences are scoped by plugin id with legacy fallback.
+- Duplicate in-panel navigation, sidebar chrome, import buttons, and headers were removed in favor of BB shell surfaces; creation and adaptation CTAs are clearer for first-run and narrow-thread contexts.
+- **Wave 5A hardening:** idempotent launch, approval, template-import, session-apply, and autonomy inputs; exact revision conflicts; bot-loop and egress protections; sanitized diagnostics; and localized server faults.
+
+### Fixed
+
+- Root panel routes render Today on desktop and mobile; Emergency Pause confirmation survives cross-page remounts; archived Pal search expands matches; recent results identify their owning Pal; legacy desktop Pulse grid rules no longer distort the native shell.
 
 ## [0.9.2]
 

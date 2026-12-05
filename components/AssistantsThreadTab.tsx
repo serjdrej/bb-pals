@@ -6,7 +6,7 @@ import {
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type AttentionSummary } from '../rpc.ts';
 import {
-  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, handoffEligibilityInput, handoffRecipientAvailable, handoffTabVisible,
+  assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, handoffRecipientAvailable,
   inboxBadge, profileStatus, rootAttention, setAssistantsTabScreen, type AssistantsTabScreen,
 } from '../ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from '../use-assistant-attention.ts';
@@ -17,12 +17,6 @@ import { HandoffComposer } from './HandoffComposer.tsx';
 import { PanelIcon, StatusGlyph } from './PanelUi.tsx';
 
 const listScreen = { kind: 'list' } as const;
-
-export function useAssistantsTabVisible({ threadId }: ExperimentalThreadTabProps) {
-  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'handoffEligibility',
-    input: handoffEligibilityInput([threadId]) });
-  return handoffTabVisible(threadId, query);
-}
 
 function TabProfileGroup({ title, profiles, threads, attention, onOpen }: {
   title: string;
@@ -54,14 +48,17 @@ function TabProfileGroup({ title, profiles, threads, attention, onOpen }: {
   </section>;
 }
 
-function DraftLaunchCard({ profile }: { profile: AssistantProfile }) {
+function DraftLaunchCard({ profile, projectNames }: { profile: AssistantProfile; projectNames: ReadonlyMap<string, string> }) {
   const { t } = useLocale();
   const navigate = useBbNavigate();
-  const defaults = [profile.preferences.projectId, profile.preferences.model?.model].filter(Boolean);
+  const profileSummary = (profile as AssistantProfile & { summary?: string }).summary;
+  const projectId = profile.preferences.projectId;
+  const projectName = projectId ? projectNames.get(projectId) ?? projectId : undefined;
+  const defaults = [projectName, profile.preferences.model?.model].filter(Boolean);
   return <article className="assistants-launch-card">
     <header>
       <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={44} />
-      <div><h3>{profile.name}</h3><p>{profile.instructions || t('firstPalDescription')}</p></div>
+      <div><h3>{profile.name}</h3><p className="assistants-launch-summary">{profileSummary || profile.instructions || t('firstPalDescription')}</p></div>
     </header>
     <dl>
       <dt>{t('workspaceDefaults')}</dt>
@@ -83,8 +80,9 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {}, enabled: tabVisible });
   const inbox = useInboxCounts(tabVisible);
   const attention = useAttentionSummary(tabVisible);
-  const { threads } = experimental_useSidebarThreads();
+  const { threads, projects } = experimental_useSidebarThreads();
   const byThread = useMemo(() => new Map(threads.map(thread => [thread.id, thread])), [threads]);
+  const projectNames = useMemo(() => new Map(projects.map(project => [project.id, project.name])), [projects]);
   const groups = useMemo(() => assistantTabGroups(list.data ?? []), [list.data]);
   const [filter, setFilter] = useState('');
   const visibleGroups = useMemo(() => {
@@ -220,7 +218,7 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
       <ThreadChat key={rootId} threadId={rootId} variant="compact" layout="contained" permissionPolicy="inherit" className="min-h-0 flex-1" />
     ) : tabVisible && profile && !profile.threadId ? (
       <div className="assistants-thread-content assistants-main-scroll">
-        <DraftLaunchCard key={firstChatKey} profile={profile} />
+        <DraftLaunchCard key={firstChatKey} profile={profile} projectNames={projectNames} />
       </div>
     ) : null}
   </section>;

@@ -70,7 +70,7 @@ function seedCheckpoint(db, tag) {
     autonomy_respect_quiet: 1,
     autonomy_revision: 0,
     summary: '',
-    allowed_tell_threads_json: '[]',
+    allowed_tell_threads_json: '["thr_ops"]',
     autonomy_egress_scope: 'allowlist_and_children',
     autonomy_daily_egress_limit: 20,
   });
@@ -144,6 +144,18 @@ function assertHealthy(db, profileId, expectedBaseRoutines, version) {
   assert.deepEqual({ ...legacy }, { project_id: 'proj_legacy', automation_id: 'auto_legacy', state: 'ready', kind: 'legacy' });
   const profile = scalar(db, 'SELECT watch_project_id,watch_automation_id,watch_revision FROM assistant_profiles WHERE id=?', profileId);
   assert.deepEqual({ ...profile }, { watch_project_id: null, watch_automation_id: null, watch_revision: 3 });
+  if (expectedAutonomyRows) {
+    assert.equal(scalar(db, 'SELECT allowed_tell_threads_json AS value FROM assistant_profiles WHERE id=?', profileId).value, '["thr_ops"]');
+  }
+  if (expectedRows) {
+    assert.equal(scalar(db, 'SELECT body AS value FROM assistant_memory_blocks WHERE id=?', `${version}_memory`).value, 'remember this');
+    assert.equal(scalar(db, 'SELECT title AS value FROM assistant_inbox_items WHERE id=?', `${version}_inbox`).value, 'Legacy event');
+    assert.equal(scalar(db, 'SELECT thread_id AS value FROM assistant_work_launches WHERE request_id=?', `${version}_launch`).value, `${version}_work`);
+  }
+  if (expectedAutonomyRows) {
+    assert.equal(scalar(db, 'SELECT reason AS value FROM assistant_decisions WHERE id=?', `${version}_decision`).value, 'checkpoint decision');
+    assert.equal(scalar(db, 'SELECT payload_json AS value FROM assistant_approvals WHERE id=?', `${version}_approval`).value, '{"launch":true}');
+  }
 }
 
 test('all fourteen storage migration statements keep their pinned SHA-256 hashes', () => {

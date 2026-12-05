@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { experimental_useRpcQuery, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData } from '../rpc.ts';
 import { todayInputs } from '../ui-logic.ts';
-import { usePauseConfirmRequests } from '../today-view-store.ts';
+import { consumePauseConfirm, usePendingPauseConfirm } from '../today-view-store.ts';
 import { useLocale } from './LocaleContext.tsx';
 import { PanelIcon } from './PanelUi.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -14,19 +14,17 @@ export function EmergencyPausePill() {
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'pauseGet', input: {} });
   const data = query.data?.ok ? query.data.data : undefined;
   const paused = data?.paused === true;
-  const requests = usePauseConfirmRequests();
-  const seenRequests = useRef(requests);
+  const pendingConfirm = usePendingPauseConfirm();
   const [open, setOpen] = useState(false);
   const [stopRunning, setStopRunning] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (requests === seenRequests.current) return;
-    seenRequests.current = requests;
+    if (pendingConfirm === null || !consumePauseConfirm(pendingConfirm)) return;
     setStopRunning(true);
     setOpen(true);
-  }, [requests]);
+  }, [pendingConfirm]);
 
   async function setPaused(next: boolean) {
     if (!data || busy) return;

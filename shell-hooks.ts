@@ -49,10 +49,9 @@ export function useMessageHandoffData({ threadId }: { threadId: string }) {
   const locale = useCurrentLocale();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'handoffEligibility',
     input: handoffEligibilityInput([threadId]) });
-  return {
-    allowed: handoffSourceAllowed(threadId, query),
-    label: t(locale, 'handoffToPal'),
-  };
+  const allowed = handoffSourceAllowed(threadId, query);
+  const label = t(locale, 'handoffToPal');
+  return useMemo(() => ({ allowed, label }), [allowed, label]);
 }
 
 export function useAssistantsBadge() {
@@ -81,7 +80,13 @@ export function usePalsPageTitle({ subPath }: PluginNavPanelProps): Experimental
   if (route.kind === 'new-builder') return title(t(locale, 'newPal'), 'new');
   if (route.kind === 'template') return title(t(locale, 'templates'), 'new');
   if (route.kind === 'inbox' && !route.id) return title(t(locale, 'inbox'), 'inbox');
-  if (route.kind === 'item' || route.kind === 'item-work') return title(route.kind === 'item' ? t(locale, 'inboxItem') : t(locale, 'workThread'), 'inbox');
+  if (route.kind === 'item' || route.kind === 'item-work') {
+    const label = route.kind === 'item' ? t(locale, 'inboxItem') : t(locale, 'workThread');
+    return {
+      breadcrumbs: [root, { label: t(locale, 'inbox'), to: panelHref(pluginId, 'inbox') }, { label }],
+      windowTitle: 'Pals › ' + t(locale, 'inbox') + ' › ' + label,
+    };
+  }
   const profileId = route.kind === 'profile' ? route.id : route.kind === 'inbox' ? route.id : undefined;
   if (!profileId) return title(t(locale, 'today'), 'today');
   const profile = list.data?.find(row => row.id === profileId);

@@ -66,6 +66,8 @@ const resolve = (value: LocalePreference) => resolveLocale(value, globalThis.nav
 export const currentLocale = () => resolve(preference);
 
 export function useCurrentLocale() {
+  const pluginId = experimental_usePluginId();
+  useEffect(() => configureLocaleStorage(pluginId), [pluginId]);
   return resolve(useSyncExternalStore(subscribe, getPreference, serverPreference));
 }
 

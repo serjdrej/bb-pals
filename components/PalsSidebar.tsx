@@ -13,7 +13,7 @@ import { PanelIcon, StatusGlyph } from './PanelUi.tsx';
 
 function workspaceActive(route: ReturnType<typeof assistantRoute>, item: 'today' | 'inbox' | 'decisions' | 'templates') {
   if (item === 'today') return route.kind === 'today' || route.kind === 'root';
-  if (item === 'inbox') return route.kind === 'inbox' || route.kind === 'item' || route.kind === 'item-work';
+  if (item === 'inbox') return route.kind === 'inbox' && !route.id;
   if (item === 'decisions') return route.kind === 'decisions';
   return route.kind === 'new' || route.kind === 'new-builder' || route.kind === 'template';
 }
@@ -48,7 +48,7 @@ function PalRow({ profile, status, attention, selected, onOpen }: {
 }
 
 function SidebarGroup({ title, profiles, filter, selectedId, statusOf, attention, onOpen }: {
-  title: string;
+  title?: string;
   profiles: AssistantProfile[];
   filter: string;
   selectedId?: string;
@@ -58,8 +58,8 @@ function SidebarGroup({ title, profiles, filter, selectedId, statusOf, attention
 }) {
   const rows = profiles.filter(profile => matches(profile, filter));
   if (!rows.length) return null;
-  return <section className="pals-sidebar-group" aria-label={title}>
-    <h2>{title}<span>{rows.length}</span></h2>
+  return <section className="pals-sidebar-group" aria-label={title || undefined}>
+    {title && <h2>{title}<span>{rows.length}</span></h2>}
     {rows.map(profile => <PalRow key={profile.id} profile={profile} status={statusOf(profile)}
       attention={attention?.byAssistant[profile.id]} selected={profile.id === selectedId} onOpen={onOpen} />)}
   </section>;
@@ -75,7 +75,7 @@ export function PalsSidebar({ subPath }: PluginNavPanelProps) {
   const { threads } = experimental_useSidebarThreads();
   const [filter, setFilter] = useState('');
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const shortcut = experimental_useCommandShortcut('pals.new-pal');
+  const shortcut = experimental_useCommandShortcut('new-pal');
   const route = assistantRoute(subPath);
   const profiles = list.data ?? [];
   const groups = useMemo(() => groupProfiles(profiles), [profiles]);
@@ -94,6 +94,8 @@ export function PalsSidebar({ subPath }: PluginNavPanelProps) {
   }
 
   const visibleCount = groups.active.length + groups.draft.length + groups.archive.length;
+  const archiveMatches = groups.archive.some(profile => matches(profile, filter));
+  const showArchive = archiveOpen || (!!filter.trim() && archiveMatches);
   const noMatches = filter.trim() && !groups.active.concat(groups.draft, groups.archive).some(profile => matches(profile, filter));
   return <div className="pals-sidebar bg-background text-foreground" lang={locale}>
     <nav className="pals-sidebar-workspace" aria-label={t('workspace')}>
@@ -128,10 +130,10 @@ export function PalsSidebar({ subPath }: PluginNavPanelProps) {
       <SidebarGroup title={t('drafts')} profiles={groups.draft} filter={filter} selectedId={selectedId}
         statusOf={statusOf} attention={attention.data} onOpen={openPal} />
       {groups.archive.length > 0 && <section className="pals-sidebar-group pals-sidebar-archive">
-        <button type="button" className="pals-sidebar-archive-toggle" aria-expanded={archiveOpen} onClick={() => setArchiveOpen(open => !open)}>
+        <button type="button" className="pals-sidebar-archive-toggle" aria-expanded={showArchive} onClick={() => setArchiveOpen(open => !open)}>
           <PanelIcon name="archive" size={14} /><span>{t('archiveWithCount', { count: groups.archive.length })}</span>
         </button>
-        {archiveOpen && <SidebarGroup title="" profiles={groups.archive} filter={filter} selectedId={selectedId}
+        {showArchive && <SidebarGroup profiles={groups.archive} filter={filter} selectedId={selectedId}
           statusOf={statusOf} attention={attention.data} onOpen={openPal} />}
       </section>}
       {noMatches && <p className="pals-sidebar-empty">{t('noMatchingPals')}</p>}
