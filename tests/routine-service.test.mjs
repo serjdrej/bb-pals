@@ -1005,6 +1005,34 @@ test('concurrent root-loss reconciliation coalesces into a single cleanup', asyn
   assert.equal(stale.state, 'waiting_root');
 });
 
+test('a root detached during ritual creation keeps the row waiting_root for cleanup', async t => {
+  const h = await fixture(t, { root: true });
+  const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summarize updates.' };
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  h.overrides.automations_resume = async (input, fallback) => {
+    entered.resolve();
+    await release.promise;
+    return fallback(input);
+  };
+  const creating = h.create(ritual);
+  await entered.promise;
+  h.thread.deletedAt = 500;
+  const decision = await h.dispatchHooks.get('thread.delete_finalize')({ threadId: h.thread.id, projectId: h.thread.projectId });
+  assert.equal(decision.action, 'proceed');
+  release.resolve();
+  const created = await creating;
+  assert.equal(created.ok, true, JSON.stringify(created));
+  assert.equal(created.data.state, 'waiting_root');
+  const stale = h.db.prepare('SELECT state,automation_id FROM assistant_routines WHERE id=?').get(created.data.routineId);
+  assert.equal(stale.state, 'waiting_root');
+  assert.equal(stale.automation_id, created.data.automationId);
+  const retried = await h.call('routineRetry', { ...key(created.data), requestId: rid() });
+  assert.equal(retried.ok, true, JSON.stringify(retried));
+  const afterCleanup = h.db.prepare('SELECT state,automation_id FROM assistant_routines WHERE id=?').get(created.data.routineId);
+  assert.deepEqual({ ...afterCleanup }, { state: 'waiting_root', automation_id: null });
+  assert.ok(!h.records.has(created.data.automationId));
+});
+
 test('retry completes a pending non-create op before blocking on root-loss cleanup', async t => {
   const h = await fixture(t, { root: true });
   const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summarize updates.' };
@@ -1028,6 +1056,12 @@ test('retry completes a pending non-create op before blocking on root-loss clean
   const retried = await h.call('routineRetry', { ...key(row), requestId });
   assert.equal(retried.ok, true, JSON.stringify(retried));
   assert.equal(h.db.prepare("SELECT state FROM assistant_routine_ops WHERE request_id=?").get(requestId).state, 'done');
+  assert.equal(retried.data.state, 'waiting_root');
+  assert.equal(retried.data.automationId, null);
+  const afterRetry = h.db.prepare('SELECT state,automation_id FROM assistant_routines WHERE id=?').get(row.routineId);
+  assert.deepEqual({ ...afterRetry }, { state: 'waiting_root', automation_id: null });
+  assert.ok(!h.records.has(row.automationId));
+  assert.equal(h.calls.filter(call => call.method === 'automations_delete' && call.input.automationId === row.automationId).length, 1);
 });
 
 test('a failed create replay keeps waiting_root rows with a live binding inside reconcile scope', async t => {

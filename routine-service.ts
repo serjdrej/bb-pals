@@ -400,9 +400,11 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const row = readRoutine(db, op.routine_id)!;
     if (spec) dropRemovedTargets(row, spec);
     const serial = spec ? JSON.stringify(spec) : row.desired_config_json;
+    const effectiveState = state === 'ready' && row.kind === 'ritual' &&
+      (row.state === 'waiting_root' || profile(row.assistant_id).root_thread_id === null) ? 'waiting_root' : state;
     db.prepare(`UPDATE assistant_routines SET state=?,automation_id=?,external_fingerprint=?,
       desired_config_json=?,revision=revision+1,updated_at=? WHERE id=?`)
-      .run(state, a?.id ?? null, a ? fingerprint(a) : null, serial, now(), row.id);
+      .run(effectiveState, a?.id ?? null, a ? fingerprint(a) : null, serial, now(), row.id);
     // Compute the view with the operation already settled, in the same commit.
     const result = view(readRoutine(db, row.id)!, a, null, false);
     markDone(op, expose(result));
@@ -531,6 +533,16 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         : await ritualExecution(row, spec);
       if (!execution) return finish(op, 'waiting_root', null, spec);
       if (spec.kind === 'watcher') await root(row.assistant_id);
+      if (row.state === 'waiting_root') {
+        const expectedRootId = spec.kind === 'ritual' && execution.mode === 'agent' ? execution.targetThreadId : null;
+        tx(() => {
+          if (expectedRootId && profile(row.assistant_id).root_thread_id !== expectedRootId) throw new WatchFault('TARGET_CHANGED');
+          const moved = db.prepare(`UPDATE assistant_routines SET state='pending',revision=revision+1,updated_at=?
+            WHERE id=? AND state='waiting_root' AND automation_id IS NULL`).run(now(), row.id);
+          if (!moved.changes) throw new WatchFault('ROUTINE_UNCERTAIN');
+        });
+        row = { ...row, state: 'pending' as const, revision: row.revision + 1 };
+      }
       // Persist this boundary before the first call. On restart an issued
       // create with no known ID can only be resolved by its unique marker.
       intent.issued = execution;
@@ -703,7 +715,13 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         await process(existing);
         return refreshView(owned(input));
       }
-      return process<RoutineView>(existing);
+      const finishedOp = await process<RoutineView>(existing);
+      const current = owned(input);
+      if (current.state === 'waiting_root' && current.automation_id) {
+        await reconcileRootLoss(input.assistantId);
+        return view(owned(input));
+      }
+      return finishedOp;
     }
     if (row.state === 'waiting_root' && row.automation_id) {
       await reconcileRootLoss(input.assistantId);

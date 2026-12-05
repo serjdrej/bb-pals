@@ -457,13 +457,48 @@ test('an aborted recover never marks the launch failed even with confirmation', 
   t.mock.method(h.threads, 'spawn', async () => { throw Error('lost ACK'); });
   assert.equal((await h.call('workStart', input)).code, 'LAUNCH_UNCERTAIN');
   h.reload();
+  const unrelated = makeThread('thr_unrelated_abort', { visibility: 'visible' });
+  h.rows.push(unrelated);
   const controller = new AbortController();
-  t.mock.method(h.threads, 'list', async () => {
+  let listCalls = 0, metadataCalls = 0;
+  t.mock.method(h.threads, 'list', async args => {
+    if (args.signal !== controller.signal) return [];
+    listCalls += 1;
     controller.abort();
-    throw new DOMException('The operation was aborted.', 'AbortError');
+    return args.archived || args.offset ? [] : [unrelated];
+  });
+  t.mock.method(h.threads, 'experimental_listPluginMetadata', async args => {
+    if (args.signal !== controller.signal) return { threads: [] };
+    metadataCalls += 1;
+    return { threads: [] };
   });
   const result = await h.call('workRecover', { itemId, confirm: true }, { kind: 'client' }, controller.signal);
   assert.notEqual(result.ok, true);
+  assert.equal(listCalls > 0, true);
+  assert.equal(metadataCalls, 1);
+  assert.equal(h.db.prepare('SELECT state FROM assistant_work_launches').get().state, 'submitting');
+  assert.ok(!h.invalidate.mock.calls.some(call => JSON.stringify(call.arguments[0]) === JSON.stringify(['today', 'inbox'])));
+});
+
+test('an already aborted recover stops before reconcile or failure', async t => {
+  const h = await setup(t);
+  const { itemId } = await h.tool(1, proposal);
+  const draft = await h.rpc('workPrepare', { ...owner, itemId });
+  const input = { ...owner, itemId, expectedItemRevision: draft.itemRevision, requestId: draft.requestId, request: composerRequest };
+  t.mock.method(h.threads, 'spawn', async () => { throw Error('lost ACK'); });
+  assert.equal((await h.call('workStart', input)).code, 'LAUNCH_UNCERTAIN');
+  h.reload();
+  const controller = new AbortController();
+  controller.abort();
+  let listCalls = 0;
+  t.mock.method(h.threads, 'list', async args => {
+    if (args.signal !== controller.signal) return [];
+    listCalls += 1;
+    throw Error('reconcile must stop before scanning');
+  });
+  const result = await h.call('workRecover', { itemId, confirm: true }, { kind: 'client' }, controller.signal);
+  assert.notEqual(result.ok, true);
+  assert.equal(listCalls, 0);
   assert.equal(h.db.prepare('SELECT state FROM assistant_work_launches').get().state, 'submitting');
   assert.ok(!h.invalidate.mock.calls.some(call => JSON.stringify(call.arguments[0]) === JSON.stringify(['today', 'inbox'])));
 });
@@ -490,9 +525,31 @@ test('a concurrent link wins over the failing update and recovery reports the ac
     { state: 'linked', threadId: created.id, availability: 'active', canSpawnChild: true, resultItemId: null });
   assert.equal(h.db.prepare('SELECT state FROM assistant_work_launches').get().state, 'linked');
   assert.ok(!h.invalidate.mock.calls.some(call => JSON.stringify(call.arguments[0]) === JSON.stringify(['today', 'inbox'])));
-  // The same race in operator recovery also reports the linked state instead of failing.
+});
+
+test('a concurrent link wins over workRecover failing a fresh submitting row', async t => {
+  const h = await setup(t);
+  const { itemId } = await h.tool(1, proposal);
+  const draft = await h.rpc('workPrepare', { ...owner, itemId });
+  const input = { ...owner, itemId, expectedItemRevision: draft.itemRevision, requestId: draft.requestId, request: composerRequest };
+  t.mock.method(h.threads, 'spawn', async () => { throw Error('lost ACK'); });
+  assert.equal((await h.call('workStart', input)).code, 'LAUNCH_UNCERTAIN');
+  h.reload();
+  const created = makeThread('thr_linked_during_recover', { visibility: 'visible' });
+  h.rows.push(created);
+  let linkedMidflight = false;
+  t.mock.method(h.threads, 'list', async () => {
+    if (!linkedMidflight) {
+      linkedMidflight = true;
+      h.db.prepare("UPDATE assistant_work_launches SET state='linked',observe_state='linked',thread_id=?,updated_at=? WHERE request_id=?")
+        .run(created.id, 2000, input.requestId);
+    }
+    return [];
+  });
   assert.deepEqual(await h.rpc('workRecover', { itemId, confirm: true }),
     { state: 'linked', threadId: created.id, availability: 'active', canSpawnChild: true, resultItemId: null });
+  assert.equal(h.db.prepare('SELECT state FROM assistant_work_launches').get().state, 'linked');
+  assert.ok(!h.invalidate.mock.calls.some(call => JSON.stringify(call.arguments[0]) === JSON.stringify(['today', 'inbox'])));
 });
 
 test('workRecover asks for confirmation when reconcile is ambiguous or unavailable', async t => {

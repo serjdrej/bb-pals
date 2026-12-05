@@ -72,6 +72,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
     bb.rpc.experimental_invalidate(inboxTags);
   }
   async function reconcile(launch: Launch, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     if (launch.decision_id) {
       const admission = db.prepare("SELECT thread_id FROM assistant_decisions WHERE id=? AND outcome='allowed'")
         .get(launch.decision_id) as { thread_id: string | null } | undefined;
@@ -94,9 +95,12 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
     const matches = new Set<string>();
     for (const archived of [false, true]) {
       for (let offset = 0; ; offset += 200) {
-        const page = await bb.sdk.threads.list({ archived, includeHidden: true, originPluginId: bb.pluginId, limit: 200, offset });
+        const page = await bb.sdk.threads.list({ archived, includeHidden: true, originPluginId: bb.pluginId, limit: 200, offset,
+          ...(signal ? { signal } : {}) });
         if (!page.length) break;
-        const { threads } = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map(t => t.id) });
+        const { threads } = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: page.map(t => t.id),
+          ...(signal ? { signal } : {}) });
+        signal?.throwIfAborted();
         const metadata = new Map(threads.map(entry => [entry.threadId, entry.metadata]));
         for (const thread of page) {
           const meta = metadata.get(thread.id);
@@ -110,6 +114,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         if (page.length < 200) break;
       }
     }
+    signal?.throwIfAborted();
     if (matches.size === 0) return { outcome: 'absent' as const };
     if (matches.size !== 1) return { outcome: 'ambiguous' as const };
     const [id] = matches;
@@ -227,6 +232,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
       if (launch.state === 'reserved') return { state: 'ready' as const };
       if (running.has(launch.request_id)) throw new WatchFault('BUSY');
       const fail = async () => {
+        signal?.throwIfAborted();
         const at = now();
         const changed = db.prepare("UPDATE assistant_work_launches SET state='failed',updated_at=? WHERE request_id=? AND state='submitting'")
           .run(at, launch.request_id).changes;
@@ -260,6 +266,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
       let found;
       try { found = await reconcile(launch, signal); }
       catch (error) {
+        if (signal?.aborted) throw error;
         if (launch.decision_id && error instanceof WatchFault && ['CONFLICT', 'FORBIDDEN'].includes(error.code))
           return { state: 'uncertain' as const };
         throw new WatchFault('UNAVAILABLE', 'Не удалось сверить журнал с тредами BB.');
@@ -267,6 +274,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
       if (found?.outcome === 'linked') return linkedState(found.threadId, launch.result_item_id ?? null, signal);
       if (!launch.decision_id && found?.outcome === 'absent') {
         if (now() - launch.updated_at >= manualLaunchGraceMs) {
+          signal?.throwIfAborted();
           const at = now();
           const changed = db.prepare("UPDATE assistant_work_launches SET state='failed',updated_at=? WHERE request_id=? AND state='submitting'")
             .run(at, launch.request_id).changes;
