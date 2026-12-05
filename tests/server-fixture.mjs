@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { watchService } from '../watch-service.ts';
 import { localeStorageKey } from '../i18n.ts';
 import plugin, { registerAssistants } from '../server.ts';
 import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
@@ -56,7 +55,7 @@ export function makeThread(id, patch = {}) {
 }
 
 export function harness(t, {
-  rows = [], metadata = new Map(), legacy = false, importedId = '', sdk = {}, initV2, initV3, service, observerOptions, rpcReplies = {}, locale,
+  rows = [], metadata = new Map(), legacy = false, importedId = '', sdk = {}, initV2, initV3, observerOptions, rpcReplies = {}, locale,
 } = {}) {
   const db = new DatabaseSync(':memory:', { enableForeignKeyConstraints: false });
   if (legacy) {
@@ -188,7 +187,7 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
     dispose();
     tools.clear();
     cli = undefined;
-    return factory ? plugin(bb) : registerAssistants(bb, service ?? watchService(), {
+    return factory ? plugin(bb) : registerAssistants(bb, {
       ...observerOptions, initialLocale: kv.get(localeStorageKey)?.resolved,
     });
   };

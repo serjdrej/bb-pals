@@ -4,8 +4,7 @@ import {
   experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc, type PluginRpcResult,
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantAvatar, type AssistantBlueprint, type AssistantPreferences, type AssistantProfile } from '../rpc.ts';
-import { fullTime, omitUndefined, localizedProfilePresets, profilePresets } from '../ui-logic.ts';
-import { AssistantAvatar as Avatar } from './AssistantAvatar.tsx';
+import { fullTime, omitUndefined } from '../ui-logic.ts';
 import { AvatarPicker } from './AvatarPicker.tsx';
 import { PushSettings } from './PushSettings.tsx';
 import { AutonomySettings } from './AutonomySettings.tsx';
@@ -138,15 +137,8 @@ function ProfileFields({ id, value, onChange, disabled, nameField, nameError, pr
   </>;
 }
 
-type Preset = (typeof profilePresets)[number];
 type ArchivePreview = Extract<PluginRpcResult<typeof assistantsRpc.archivePreview>, { ok: true }>['data'];
 
-const archiveWatchLabels = {
-  enabled: 'scheduleActive',
-  paused: 'schedulePaused',
-  unbound: 'watchNotLinked',
-  unknown: 'linkedScheduleUnknown',
-} as const;
 const archiveRoutineLabels = {
   enabled: 'willPause', paused: 'paused', unbound: 'scheduleNotLinked', error: 'needsCheck',
 } as const;
@@ -184,14 +176,12 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   }));
   const [instructionsConflict, setInstructionsConflict] = useState<AssistantProfile>();
   const [preferences, setPreferences] = useState(profile?.preferences ?? defaultPreferences);
-  const [avatar, setAvatar] = useState<AssistantAvatar | null>(profile ? profile.avatar : profilePresets[0].avatar);
-  const [preset, setPreset] = useState<Preset>(profilePresets[0]);
-  const [nextPreset, setNextPreset] = useState<Preset>();
+  const [avatar, setAvatar] = useState<AssistantAvatar | null>(profile?.avatar ?? null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [archive, setArchive] = useState<{ preview: ArchivePreview; mode?: 'script' | 'agent' }>();
+  const [archive, setArchive] = useState<ArchivePreview>();
   const cloneRequest = useRef<{ draftId: string; uncertain: boolean }>(undefined);
   const pending = useRef(false);
   const nameField = useRef<HTMLInputElement>(null);
@@ -205,14 +195,9 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   const canDiscard = isDraft && !!profile?.id.startsWith('asst_');
   const confirming = canDiscard && confirmDiscard;
   const canArchive = !!profile?.threadId;
-  const preview = canArchive && archive?.preview.threadId === profile?.threadId ? archive : undefined;
+  const preview = canArchive && archive?.threadId === profile?.threadId ? archive : undefined;
   const dirty = !!profile && (name !== profile.name || instructions !== profile.instructions ||
     JSON.stringify(avatar) !== JSON.stringify(profile.avatar) || JSON.stringify(preferences) !== JSON.stringify(profile.preferences));
-  const editedPresetFields = {
-    name: name !== preset.name,
-    instructions: instructions !== preset.instructions,
-    avatar: JSON.stringify(avatar) !== JSON.stringify(preset.avatar),
-  };
   const [nameError, setNameError] = useState(false);
 
   useLayoutEffect(() => {
@@ -249,7 +234,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (confirming || preview || nextPreset || instructionsConflict) return;
+    if (confirming || preview || instructionsConflict) return;
     if (!name.trim()) {
       setNameError(true);
       nameField.current?.focus();
@@ -304,26 +289,6 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
     }, t('deleteDraftFailed'));
   }
 
-  function applyPreset(next: Preset, keepEdits = false) {
-    setPreset(next);
-    setNextPreset(undefined);
-    if (!keepEdits || !editedPresetFields.name) setName(next.name);
-    if (!keepEdits || !editedPresetFields.instructions) setInstructions(next.instructions);
-    if (!keepEdits || !editedPresetFields.avatar) setAvatar(next.avatar);
-    setNameError(false);
-    if (next.name === '') nameField.current?.focus();
-  }
-
-  function choosePreset(next: Preset) {
-    if (next.avatar.presetId === preset.avatar.presetId) {
-      setNextPreset(undefined);
-      if (next.name === '') nameField.current?.focus();
-      return;
-    }
-    if (Object.values(editedPresetFields).some(Boolean)) setNextPreset(next);
-    else applyPreset(next);
-  }
-
   function clone() {
     void apply(async () => {
       const request = cloneRequest.current ??= { draftId: 'asst_' + crypto.randomUUID(), uncertain: false };
@@ -363,10 +328,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         await onArchived(id);
         return;
       }
-      const watch = response.data.watch === 'enabled' || response.data.watch === 'paused'
-        ? await rpc.call('watchGet', { id }).catch(() => undefined)
-        : undefined;
-      setArchive({ preview: response.data, mode: watch?.ok && watch.data.state === 'ready' ? watch.data.mode : undefined });
+      setArchive(response.data);
     }, t('archivePreviewFailed'));
   }
 
@@ -381,13 +343,9 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         throw new ProfileActionError(rpcMessage(response));
       }
       let notice: string | undefined;
-      if (archived && preview?.mode === 'agent') {
-        const watch = await rpc.call('watchGet', { id }).catch(() => undefined);
-        notice = t(archiveWatchLabels[watch?.ok && watch.data.state === 'ready' ? (watch.data.enabled ? 'enabled' : 'paused') : 'unknown']);
-      }
       if (response.data.routineFailures?.length) {
         const failed = response.data.routineFailures.map(({ routineId, code }) => {
-          const name = preview?.preview.routines?.find(row => row.routineId === routineId)?.name ?? routineId;
+          const name = preview?.routines?.find(row => row.routineId === routineId)?.name ?? routineId;
           return `${name} (${code})`;
         }).join(', ');
         notice = [notice, t('archiveRoutinesFailed') + failed].filter(Boolean).join(' · ');
@@ -424,31 +382,14 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   return (
     <div className="assistants-main-scroll">
       <form className="assistants-form" onSubmit={save} aria-busy={busy || undefined} onKeyDown={event => {
-        if (event.key === 'Escape' && (confirming || preview || nextPreset) && !pending.current) {
+        if (event.key === 'Escape' && (confirming || preview) && !pending.current) {
           event.preventDefault();
           event.stopPropagation();
           if (confirming) keep();
           else if (preview) cancelArchive();
-          else setNextPreset(undefined);
         }
       }}>
         <h2 className="assistants-page-title">{profile ? t('palSettings') : t('newPal')}</h2>
-        {!profile && <fieldset className="assistants-presets" disabled={busy}>
-          <legend>{t('presets')}</legend>
-          <div className="assistants-preset-options">
-            {localizedProfilePresets(locale).map(item => (
-              <button key={item.avatar.presetId} type="button" className="assistants-button" aria-pressed={item.avatar.presetId === preset.avatar.presetId}
-                onClick={() => choosePreset(item)}>
-                <Avatar profileId={id} avatar={item.avatar} size={24} />{item.label}
-              </button>
-            ))}
-          </div>
-          {nextPreset && <div className="assistants-confirm" role="group" aria-label={t('changePreset')}>
-            <span>{t('applyPresetToEdits', { preset: nextPreset.label })}</span>
-            <button type="button" className="assistants-button" onClick={() => applyPreset(nextPreset)}>{t('replaceEditedFields')}</button>
-            <button type="button" className="assistants-button" onClick={() => applyPreset(nextPreset, true)}>{t('keepYourInput')}</button>
-          </div>}
-        </fieldset>}
         <ProfileFields id={id} value={{ name, instructions, avatar, preferences }} disabled={busy}
           nameField={nameField} nameError={nameError} preferences={isDraft} onChange={patch => {
             if (patch.name !== undefined) { setName(patch.name); setNameError(false); }
@@ -480,7 +421,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           {error && <p role="alert" className="assistants-error">{error}</p>}
           <div className="assistants-actions">
             <button type="submit" className="assistants-button assistants-primary"
-              disabled={busy || confirming || !!preview || !!nextPreset || !!instructionsConflict}>{t('saveProfile')}</button>
+              disabled={busy || confirming || !!preview || !!instructionsConflict}>{t('saveProfile')}</button>
             <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={onCancel}>{t('cancel')}</button>
             {canDiscard && !confirming && (
               <button ref={discardButton} type="button" className="assistants-button assistants-quiet assistants-danger assistants-discard"
@@ -537,20 +478,15 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           ))}
           {preview && (
             <div className="assistants-confirm assistants-archive-confirm" role="group" aria-label={t('confirmArchive')}>
-              <p>{t('dependentThreadsPrefix')} {preview.preview.visibleDependentCount ?? t('countUnavailable')}{t('archiveDependentThreads')}</p>
-              <p>{t(archiveWatchLabels[preview.preview.watch])}</p>
-              {!!preview.preview.routines?.length && <ul>{preview.preview.routines.map(row =>
+              <p>{t('dependentThreadsPrefix')} {preview.visibleDependentCount ?? t('countUnavailable')}{t('archiveDependentThreads')}</p>
+              {!!preview.routines?.length && <ul>{preview.routines.map(row =>
                 <li key={row.routineId}>{row.name} · {t(archiveRoutineLabels[row.state])}</li>)}</ul>}
-              {preview.preview.watch === 'enabled' && (preview.mode === 'script'
-                ? <p>{t('scheduleMaySendToArchivedChat')}</p>
-                : preview.mode === 'agent' ? <p>{t('scheduleMayDisable')}</p>
-                  : <p>{t('scriptMayKeepRunning')}</p>)}
               <div className="assistants-actions">
                 <button ref={cancelArchiveButton} type="button" className="assistants-button" disabled={busy} onClick={cancelArchive}>{t('keep')}</button>
-                {(preview.preview.watch !== 'unbound' || !!preview.preview.routines?.length) &&
+                {!!preview.routines?.length &&
                   <button type="button" className="assistants-button" disabled={busy} onClick={onRoutines}>{t('openRoutines')}</button>}
                 <button type="button" className="assistants-button assistants-danger" disabled={busy}
-                  onClick={() => setArchived(true, preview.preview.threadId)}>{t('archiveChat')}</button>
+                  onClick={() => setArchived(true, preview.threadId)}>{t('archiveChat')}</button>
               </div>
             </div>
           )}

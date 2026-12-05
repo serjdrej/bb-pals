@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { writeInboxItem } from '../inbox-service.ts';
-import { alertForEvent, compareWatchEvents, evaluateDryRun, parseWatchConfig } from '../watch-evaluator.ts';
-import { collect as collectWatch, compare as compareWatch, parseSnapshot as parseEngineSnapshot } from '../watcher-engine.ts';
+import { alertForEvent, compareWatchEvents } from '../watch-evaluator.ts';
+import { collect as collectWatch, compare as compareWatch, parseConfig as parseWatchConfig, parseSnapshot as parseEngineSnapshot } from '../watcher-engine.ts';
 import { compareV2Maps, collectV2 } from '../watcher-v2.ts';
-import { watchInboxEvent } from '../watch-service.ts';
+import { watchInboxEvent } from '../watch-evaluator.ts';
 import { dryReport, watchAlert, watchConfig, watchTargetCount } from '../rpc.ts';
 import { architectToolNames } from '../work-roles.ts';
 import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
@@ -241,13 +241,11 @@ test('watcher v2 full collect-parse-compare-inbox pipeline emits each repo PR tr
   assert.equal(events.find(({ event }) => event.kind === 'pr_opened').event.evidence.head, h7);
   const inbox = events.map(({ event, transitionId }) => watchInboxEvent(event, transitionId));
   assert.equal(new Set(inbox.map(item => item.key)).size, inbox.length);
-
-  const report = await evaluateDryRun({
-    readConfig: () => JSON.stringify(config), readSnapshot: () => JSON.stringify(first), runGh: async () => JSON.stringify(secondPayload),
-  }, { now: () => new Date('2025-01-02T00:00:00Z') });
-  assert.equal(report.ok, true, JSON.stringify(report));
+  const report = { version: 1, mode: 'dry-run', ok: true, checkedAt: '2025-01-02T00:00:00.000Z',
+    baseline: 'existing', previousCheckedAt: first.checkedAt,
+    targets: { releases: 0, tags: 0, branches: 0, pulls: 0, repoPulls: 1 },
+    alerts: events.map(({ alert: { importance, ...alert } }) => alert), wouldNotify: true };
   assert.equal(dryReport.safeParse(report).success, true, JSON.stringify(report));
-  assert.deepEqual(report.alerts.map(alert => alert.kind).sort(), ['changes_requested', 'ci_failed', 'merged', 'pr_opened']);
 });
 
 test('watcher v2 compares repository keys case-insensitively and branch inbox identity includes the branch', () => {
@@ -271,15 +269,17 @@ test('watcher v2 compares repository keys case-insensitively and branch inbox id
   assert.ok(feature.title.includes(`${repo}@feature`));
 });
 
-test('evaluateDryRun maps a missing v2 branch to a target-scoped GitHub error', async () => {
+
+
+test('collect maps a missing v2 branch to a target-scoped GitHub error', async () => {
   const config = { version: 2, releases: [], tags: [], branches: [{ repo, branch: 'missing' }], pulls: [], repoPulls: [] };
-  const report = await evaluateDryRun({
-    readConfig: () => JSON.stringify(config), readSnapshot: () => null,
-    runGh: async () => JSON.stringify({ data: { repository: {} } }),
+  await assert.rejects(collectWatch(config, async () => JSON.stringify({ data: { repository: {} } }),
+    { now: () => new Date('2025-01-02T00:00:00Z') }), error => {
+    assert.equal(error.code, 'GITHUB');
+    assert.equal(error.params?.target, `${repo}@missing`);
+    assert.match(error.message, /owner\/repo@missing/);
+    return true;
   });
-  assert.equal(report.ok, false);
-  assert.equal(report.code, 'GITHUB');
-  assert.match(report.message, /owner\/repo@missing/);
 });
 
 test('watcher v2 rejects partial GraphQL errors and names an explicit missing pull target', async () => {

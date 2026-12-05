@@ -5,7 +5,7 @@ import type { architectService } from './architect-service.ts';
 import { hashDto, type Database } from './assistant-storage.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
 import type { modelAdvisor } from './model-advisor.ts';
-import { architectCatalogInput, blueprintSet, preferences, type WatchConfig, type WatchTarget } from './rpc.ts';
+import { architectCatalogInput, blueprintSet, preferences } from './rpc.ts';
 import type { routineService } from './routine-service.ts';
 import type { ThreadRole, ThreadRoleInput } from './thread-roles.ts';
 import { architectToolNames } from './work-roles.ts';
@@ -26,7 +26,6 @@ export function registerArchitectTools(bb: BbPluginApi, db: Database, architect:
   routines: ReturnType<typeof routineService>,
   roleOf: (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['pluginMetadata'], pluginOrigin: boolean) => ThreadRole,
   confirmedRoots: (page: Thread[]) => Promise<Map<string, Thread>>,
-  legacyConfig: (assistantId: string, binding: WatchTarget, targeted?: boolean) => Promise<WatchConfig | undefined>,
   getLocale = defaultServerLocale) {
   const profiles = db.prepare('SELECT id,name,preferences_json,root_thread_id FROM assistant_profiles WHERE id>? ORDER BY id LIMIT 26');
 
@@ -52,7 +51,7 @@ export function registerArchitectTools(bb: BbPluginApi, db: Database, architect:
       cursor = rows.at(-1)!.id;
     }
     const entries = await Promise.all(selected.slice(0, pageSize).map(async profile => {
-      const rows = await routines.catalog(profile.id, target, legacyConfig);
+      const rows = await routines.catalog(profile.id, target);
       return { profile: { ...profile, routineCount: rows.length, routines: rows.map(row => row.summary) },
         matches: rows.filter(row => row.matches).map(row => ({ assistantId: profile.id, routineId: row.routineId })) };
     }));
@@ -129,16 +128,6 @@ export function registerArchitectTools(bb: BbPluginApi, db: Database, architect:
         const currentThread = await refresh();
         if (authorize() !== interviewId || currentThread.environmentId !== thread.environmentId) throw new WatchFault('FORBIDDEN');
         let targetContext = architect.targetCatalog(before, modelPage.route, interviewId, params.targetAfter);
-        if (targetContext.entries.some(entry => entry.kind === 'routine' && 'routine' in entry && entry.routine.kind === 'legacy')) {
-          const legacy = await routines.catalog(targetAssistantId, undefined, (id, binding) => legacyConfig(id, binding, true));
-          const verified = await refresh();
-          if (authorize() !== interviewId || verified.environmentId !== thread.environmentId) throw new WatchFault('FORBIDDEN');
-          const latest = architect.targetCatalog(before, modelPage.route, interviewId, params.targetAfter);
-          targetContext = { ...latest, entries: latest.entries.map(entry => {
-            if (!('routine' in entry) || entry.routine.kind !== 'legacy') return entry;
-            return { ...entry, legacySummary: legacy.find(row => row.routineId === entry.routine.routineId)?.summary ?? null };
-          }) };
-        }
         if (architect.catalogScope(interviewId).revision !== revision) throw new WatchFault('CONFLICT');
         return { mode, targetContext, modelCatalog: modelPage.modelCatalog, revision, applied };
       }

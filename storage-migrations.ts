@@ -440,4 +440,15 @@ CREATE INDEX IF NOT EXISTS idx_autonomy_receipts_created ON assistant_autonomy_r
 CREATE INDEX IF NOT EXISTS idx_template_receipts_created ON assistant_template_receipts(created_at);
 CREATE INDEX IF NOT EXISTS idx_watch_receipts_created ON assistant_watch_receipts(created_at);
 CREATE INDEX IF NOT EXISTS idx_push_deliveries_created ON assistant_push_deliveries(created_at);`,
+`INSERT INTO assistant_routines (id,assistant_id,kind,project_id,automation_id,state,revision,created_at,updated_at)
+SELECT 'routine_' || lower(hex(randomblob(16))), p.id, 'legacy', p.watch_project_id, p.watch_automation_id,
+  'ready', 0, coalesce(p.updated_at,p.created_at), coalesce(p.updated_at,p.created_at)
+FROM assistant_profiles p
+WHERE p.watch_project_id IS NOT NULL AND p.watch_automation_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM assistant_routines r
+    WHERE r.project_id=p.watch_project_id AND r.automation_id=p.watch_automation_id
+  );
+
+UPDATE assistant_profiles SET watch_project_id=NULL,watch_automation_id=NULL;`,
 ];

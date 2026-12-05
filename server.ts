@@ -9,7 +9,7 @@ import { architectProtocol, registerArchitectTools } from './architect-tools.ts'
 import { workObserver, type ObserverOptions } from './work-observer.ts';
 import { registerWorkReport, workProtocol } from './work-report-tool.ts';
 import { workResultGet } from './work-results.ts';
-import { pushService, type PushItem } from './push-service.ts';
+import { pushService } from './push-service.ts';
 import { prEnrichment } from './pr-enrichment.ts';
 import { inboxService, inboxTags } from './inbox-service.ts';
 import { memoryService } from './memory-service.ts';
@@ -17,12 +17,11 @@ import { mentionProvider } from './mention-provider.ts';
 import { spawnInputRejected, workLaunchService } from './work-launch-service.ts';
 import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
-import { assistantAvatar, assistantsRpc, handoffSourceTag, localeState, preferences, sessionTag, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget, type WatchView } from './rpc.ts';
+import { assistantAvatar, assistantsRpc, handoffSourceTag, localeState, preferences, sessionTag, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget } from './rpc.ts';
 import { defaultLocaleState, localeStorageKey, type Locale } from './i18n.ts';
 import { serverTranslator } from './server-i18n.ts';
 import { automaticAvatar, resolveAvatarDisplay } from './avatars.ts';
-import { automationsAdapter, failure, recipient, WatchFault, type Automation } from './automations-adapter.ts';
-import { acceptWatchBatch, inboxUpgradeReason, watchService } from './watch-service.ts';
+import { automationsAdapter, failure, WatchFault } from './automations-adapter.ts';
 import { routineService } from './routine-service.ts';
 import { attentionService } from './attention-service.ts';
 import { handoffDeliveryError, handoffService } from './handoff-service.ts';
@@ -41,6 +40,7 @@ import { quotaService } from './quota-service.ts';
 import { todayService } from './today-service.ts';
 import { sessionFreshness } from './session-freshness.ts';
 import { registerPalsCli, type PalsCliProfile } from './pals-cli.ts';
+import type { runWatchGh } from './github-cli.ts';
 
 async function readLocale(bb: BbPluginApi) {
   const stored = localeState.safeParse(await bb.storage.kv.get(localeStorageKey));
@@ -49,9 +49,6 @@ async function readLocale(bb: BbPluginApi) {
 
 interface ProfileRow extends StoredProfile {
   avatar_json: string | null;
-  watch_revision: number;
-  watch_project_id: string | null;
-  watch_automation_id: string | null;
   created_at: number;
   updated_at: number | null;
 }
@@ -69,12 +66,12 @@ function parseAvatar(json: string | null): AssistantAvatar | null {
 
 export default async function plugin(bb: BbPluginApi) {
   const { resolved } = await readLocale(bb).catch(() => defaultLocaleState);
-  registerAssistants(bb, watchService(), { initialLocale: resolved });
+  registerAssistants(bb, { initialLocale: resolved });
 }
 
-export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof watchService>,
+export function registerAssistants(bb: BbPluginApi,
   options: ObserverOptions & {
-    initialLocale?: Locale; routineGithub?: Parameters<typeof watchService>[1]; approvalGithub?: Parameters<typeof executePullAction>[3];
+    initialLocale?: Locale; routineGithub?: typeof runWatchGh; approvalGithub?: Parameters<typeof executePullAction>[3];
   } = {}) {
   let locale: Locale = options.initialLocale ?? defaultLocaleState.resolved;
   const getLocale = () => locale;
@@ -150,9 +147,6 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         const owner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?').get(threadId) as { id: string } | undefined;
         ownerId = owner?.id;
         if (owner) {
-          const legacy = profile(owner.id);
-          if (legacy.watch_project_id && legacy.watch_automation_id)
-            pauseTargets.push({ projectId: legacy.watch_project_id, automationId: legacy.watch_automation_id });
           db.prepare(`UPDATE assistant_profiles SET root_thread_id=NULL,root_start_nonce=NULL,archived_at=NULL
             WHERE id=? AND root_thread_id=?`).run(owner.id, threadId);
           db.prepare('DELETE FROM assistant_root_sessions WHERE assistant_id=?').run(owner.id);
@@ -387,54 +381,20 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       if (timer) clearTimeout(timer);
     }
   }
-  bb.onDispose(() => service.dispose());
-  const updateBinding = db.prepare(`UPDATE assistant_profiles SET watch_project_id=?, watch_automation_id=?,
-    watch_revision=watch_revision+1 WHERE id=? AND watch_revision=?`);
-  const readWatchOwner = db.prepare('SELECT * FROM assistant_profiles WHERE watch_project_id=? AND watch_automation_id=?');
-  const watchOwner = (target: WatchTarget) => readWatchOwner.get(target.projectId, target.automationId) as ProfileRow | undefined;
-  const pairLocks = new Set<string>();
-  const observed = new Map<string, { revision: number; mode: string; recipient: string | undefined }>();
-  const pairKey = (k: WatchTarget) => k.projectId + '/' + k.automationId;
   const profile = (id: string) => {
     const row = readProfile.get(id) as ProfileRow | undefined;
     if (!row) throw new WatchFault('NOT_FOUND');
     return row;
   };
-  const targetOf = (row: ProfileRow) =>
-    row.watch_project_id && row.watch_automation_id
-      ? { projectId: row.watch_project_id, automationId: row.watch_automation_id }
-      : null;
-  function checkRevision(row: ProfileRow, expected: number) {
-    if (row.watch_revision !== expected) throw new WatchFault('CONFLICT');
-  }
-  function bound(row: ProfileRow, expected: number) {
-    checkRevision(row, expected);
-    const target = targetOf(row);
-    if (!target) throw new WatchFault('UNBOUND');
-    return target;
-  }
-  // Start, save and discard share this profile lock. Acquire both old and new
-  // Automation keys before any SDK read, even when changing projects.
-  function mutate<T>(id: string, action: () => Promise<T> | T, next?: WatchTarget | null) {
+  // Archive and clone share this profile lock.
+  function mutate<T>(id: string, action: () => Promise<T> | T) {
     return result(async () => {
       if (operations.has(id)) throw new WatchFault('BUSY');
-      const row = readProfile.get(id) as ProfileRow | undefined;
-      const targets = [row && targetOf(row), next];
-      const keys = targets.flatMap(k => (k ? [pairKey(k)] : []));
-      if (keys.some(key => pairLocks.has(key))) throw new WatchFault('BUSY');
-      for (const target of targets) {
-        if (!target) continue;
-        const routine = db.prepare('SELECT id FROM assistant_routines WHERE project_id=? AND automation_id=?')
-          .get(target.projectId, target.automationId) as { id: string } | undefined;
-        if (routine && routines.hasPending(routine.id)) throw new WatchFault('BUSY');
-      }
       operations.add(id);
-      keys.forEach(key => pairLocks.add(key));
       try {
         return await action();
       } finally {
         operations.delete(id);
-        keys.forEach(key => pairLocks.delete(key));
         pause.retryAfterOperation(id);
       }
     });
@@ -445,108 +405,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     if (!thread) throw new WatchFault('NO_THREAD');
     return thread;
   }
-  async function validAutomation(k: WatchTarget) {
-    const a = await adapter.get(k);
-    if ('problem' in a) throw new WatchFault('INCOMPATIBLE', 'Повреждена запись автоматизации.');
-    return a;
-  }
-  function controlMatches(row: ProfileRow, a: Automation, threadId?: string) {
-    const explicit = recipient(a);
-    const previous = observed.get(row.id);
-    return (
-      !!threadId &&
-      (explicit === undefined || explicit === threadId) &&
-      (!previous ||
-        previous.revision !== row.watch_revision ||
-        (previous.mode === a.execution.mode && previous.recipient === explicit))
-    );
-  }
-  function remember(row: ProfileRow, a: Automation) {
-    observed.set(row.id, { revision: row.watch_revision, mode: a.execution.mode, recipient: recipient(a) });
-  }
-  type ReadRoot = (id: string) => Promise<{ id: string }>;
-  async function actionContext(id: string, revision: number, readThread: ReadRoot = requireThread) {
-    const row = profile(id);
-    const k = bound(row, revision);
-    const [thread, a] = await Promise.all([readThread(id), validAutomation(k)]);
-    checkRevision(profile(id), revision);
-    if (!controlMatches(row, a, thread.id)) throw new WatchFault('TARGET_CHANGED');
-    remember(row, a);
-    return { k, a, thread };
-  }
-  async function installation(id: string, revision: number, readThread: ReadRoot = requireThread) {
-    const { k, a, thread } = await actionContext(id, revision, readThread);
-    const { version, reason } = service.inspectInstallation(a, thread.id, (await adapter.host(a)).id, locale);
-    checkRevision(profile(id), revision);
-    if (!version) throw new WatchFault('UNSUPPORTED', reason ?? undefined);
-    return { k, version };
-  }
-  async function watchView(id: string): Promise<WatchView> {
-    const thread = (await linkedThreads()).get(id);
-    const row = profile(id);
-    const target = targetOf(row);
-    const base = { id, target, revision: row.watch_revision };
-    if (!target) {
-      if (row.watch_project_id !== null || row.watch_automation_id !== null)
-        return { ...base, state: 'invalid', message: text('Неполная локальная связь. Сбросьте привязку.') };
-      return { ...base, state: 'unbound', hasThread: !!thread };
-    }
-    try {
-      const a = await adapter.get(target);
-      if ('problem' in a) return { ...base, state: 'invalid', message: text('Повреждена запись автоматизации.') };
-      const host = await adapter.host(a);
-      const { version, reason } = service.inspectInstallation(a, thread?.id, host.id, locale);
-      const history = await adapter.history(target, !!service.pilotVersion(a));
-      checkRevision(profile(id), row.watch_revision);
-      const control = controlMatches(row, a, thread?.id);
-      if (control) remember(row, a);
-      const capabilityReason = control ? reason : text('Проверьте получателя и привяжите автоматизацию заново.');
-      return {
-        ...base,
-        state: 'ready',
-        name: a.name,
-        enabled: a.enabled,
-        mode: a.execution.mode,
-        trigger: a.trigger,
-        host,
-        nextRunAt: a.nextRunAt,
-        ...history,
-        capabilities: {
-          control,
-          dryRun: control && !!version,
-          configRead: control && !!version,
-          configWrite: control && !!version?.configWrite,
-          inboxDelivery: control && !!version?.inboxDelivery,
-        },
-        capabilityReason,
-        inboxDeliveryReason: control && version ? (version.inboxDelivery ? null : text(inboxUpgradeReason)) : capabilityReason,
-      };
-    } catch (error) {
-      const f = failure(error, locale);
-      const state =
-        f.code === 'NOT_FOUND' ? 'missing' : f.code === 'INCOMPATIBLE' ? 'incompatible' : 'unavailable';
-      if (!['NOT_FOUND', 'INCOMPATIBLE', 'UNAVAILABLE'].includes(f.code)) throw error;
-      return { ...base, state, message: f.message };
-    } finally {
-      checkRevision(profile(id), row.watch_revision);
-    }
-  }
   async function cascade(threadId: string) {
     const preview = await bb.sdk.threads.experimental_listCascade({ action: 'archive', threadIds: [threadId] });
     const entry = preview.threads.find(t => t.threadId === threadId);
     return entry ? new Set(entry.cascadeThreadIds.filter(id => id !== threadId)).size : null;
-  }
-  async function archiveWatch(row: ProfileRow) {
-    const k = targetOf(row);
-    if (!k)
-      return row.watch_project_id === null && row.watch_automation_id === null
-        ? ('unbound' as const)
-        : ('unknown' as const);
-    try {
-      return (await validAutomation(k)).enabled ? ('enabled' as const) : ('paused' as const);
-    } catch {
-      return 'unknown' as const;
-    }
   }
 
   const push = pushService(bb, db, options.now, getLocale);
@@ -557,8 +419,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   push.recoverInterruptedSending((options.now ?? Date.now)(), true);
   void push.drainWatchQueue();
   const routines = routineService(bb, db, transaction, adapter, invalidate, {
-    github: options.routineGithub, legacyBusy: id => operations.has(id), confirmedRoots,
-    pilotVersion: service.pilotVersion,
+    github: options.routineGithub, profileBusy: id => operations.has(id), confirmedRoots,
     onWatcherCommit: () => { void push.drainWatchQueue(); },
     onOperationFinished: id => pause.retryAfterOperation(id),
   }, getLocale);
@@ -777,8 +638,6 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       }
       const actual = await requireThread(id);
       if (actual.id !== expectedThreadId) throw new WatchFault('TARGET_CHANGED');
-      const k = targetOf(profile(id));
-      if (k) adapter.invalidate(k.projectId);
       return { id, archived: actual.archivedAt !== null, affectedThreadIds,
         ...(routineFailures.length ? { routineFailures } : {}) };
     });
@@ -820,21 +679,10 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     (assistantId, routineId) => today.cachedRoutine(assistantId, routineId), invalidateConfiguration);
   registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, prRefresh, push.evaluate, guard, getLocale);
   registerAutonomyTools(bb, db, gate, approvals, roles, roleOf, options.now, getLocale);
-  registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, async (id, binding, targeted) => {
-    const row = profile(id);
-    if (row.watch_project_id !== binding.projectId || row.watch_automation_id !== binding.automationId) return;
-    try {
-      const readRoot = targeted ? async () => {
-        const root = await targetRoot(row);
-        if (!root) throw new WatchFault('NO_THREAD');
-        return root;
-      } : requireThread;
-      return service.configGet((await installation(id, row.watch_revision, readRoot)).version).config;
-    } catch { return undefined; }
-  }, getLocale);
+  registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, getLocale);
 
   registerPalsCli(bb, {
-    service, routines, memory, inbox, sessions, models, transaction,
+    routines, memory, inbox, sessions, models, transaction,
     readProfile: id => readProfile.get(id) as PalsCliProfile | undefined,
     readProfiles: () => readProfiles.all() as PalsCliProfile[],
     routineCount: id => (db.prepare("SELECT count(*) AS count FROM assistant_routines WHERE assistant_id=? AND state NOT IN ('detached','deleted')")
@@ -845,30 +693,6 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
     startProfile,
     setArchived: archiveProfile,
     deleteProfile: input => deleteProfileFlow(input),
-    ingestWatch: async signal => {
-      const target = service.pilotTarget;
-      if (!target) throw new WatchFault('UNSUPPORTED', 'Пилот bb Watch не настроен.');
-      const owner = watchOwner(target);
-      if (!owner) throw new WatchFault('UNBOUND');
-      const [thread, system] = await Promise.all([requireThread(owner.id), bb.sdk.system.config()]);
-      const a = await validAutomation(target);
-      const { version, reason } = service.inspectInstallation(a, thread.id, system.primaryHostId ?? null, locale);
-      if (!version?.inboxDelivery) throw new WatchFault('UNSUPPORTED', version ? inboxUpgradeReason : reason ?? undefined);
-      const batch = service.readInboxBatch();
-      if (batch.projectId !== target.projectId || batch.automationId !== target.automationId
-        || batch.recipientThreadId !== recipient(a)) throw new WatchFault('TARGET_CHANGED');
-      signal?.throwIfAborted();
-      const writes: PushItem[] = [];
-      const ack = transaction(() => {
-        const current = watchOwner(target);
-        if (current?.id !== owner.id || current.watch_revision !== owner.watch_revision
-          || current.root_thread_id !== batch.recipientThreadId) throw new WatchFault('CONFLICT');
-        return acceptWatchBatch(db, owner.id, batch, item => writes.push({ itemId: item.id, revision: item.revision }), locale);
-      });
-      invalidate(inboxTags);
-      void push.evaluate(writes);
-      return ack;
-    },
     invalidate: invalidateConfiguration,
     getLocale,
   });
@@ -946,10 +770,9 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
           }
         }
         if (active) throw new WatchFault('CONFLICT', 'Сначала архивируйте помощника.');
+        if (db.prepare("SELECT 1 FROM assistant_work_launches WHERE assistant_id=? AND state IN ('reserved','submitting') LIMIT 1").get(id))
+          throw new WatchFault('LAUNCH_UNCERTAIN');
         const targets = new Map<string, WatchTarget>();
-        if (row.watch_project_id && row.watch_automation_id)
-          targets.set(row.watch_project_id + '/' + row.watch_automation_id,
-            { projectId: row.watch_project_id, automationId: row.watch_automation_id });
         for (const routine of db.prepare(`SELECT project_id,automation_id FROM assistant_routines
           WHERE assistant_id=? AND automation_id IS NOT NULL AND state NOT IN ('detached','deleted')`).all(id) as
           { project_id: string; automation_id: string }[])
@@ -1171,148 +994,40 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       if (operations.has(id)) throw new Error(text('Помощник уже открывает чат.'));
       return startProfile(id, request as NewThreadRequest);
     }),
-    watchGet: ({ id }) => result(() => watchView(id)),
-    watchCandidates: ({ id, projectId }) =>
+    routineCandidates: ({ id, projectId }) =>
       result(async () => {
         const thread = await requireThread(id);
         if (projectId && !(await bb.sdk.projects.list({ includePersonal: true })).some(p => p.id === projectId))
           throw new WatchFault('NOT_FOUND');
         return adapter.candidates(thread, projectId);
       }),
-    watchSetBinding: ({ id, target, expectedRevision }) =>
-      mutate(
-        id,
-        async () => {
-          const row = profile(id);
-          const same =
-            row.watch_project_id === (target?.projectId ?? null) &&
-            row.watch_automation_id === (target?.automationId ?? null);
-          if (!same) checkRevision(row, expectedRevision);
-          let selected;
-          if (target) {
-            const [thread, a] = await Promise.all([requireThread(id), validAutomation(target)]);
-            if (recipient(a) !== undefined && recipient(a) !== thread.id) throw new WatchFault('TARGET_CHANGED');
-            if (same && !controlMatches(row, a, thread.id)) throw new WatchFault('TARGET_CHANGED');
-            selected = a;
-          }
-          if (same) {
-            checkRevision(profile(id), row.watch_revision);
-            return { target, revision: row.watch_revision };
-          }
-          transaction(() => {
-            profile(id);
-            const existing = (target && db.prepare('SELECT assistant_id,kind FROM assistant_routines WHERE project_id=? AND automation_id=?')
-              .get(target.projectId, target.automationId)) as { assistant_id: string; kind: string } | null | undefined;
-            if (existing && (existing.assistant_id !== id || existing.kind !== 'legacy')) throw new WatchFault('ALREADY_BOUND');
-            const owner = target && readWatchOwner.get(target.projectId, target.automationId) as ProfileRow | undefined;
-            if (owner && owner.id !== id) throw new WatchFault('ALREADY_BOUND');
-            if (!updateBinding.run(target?.projectId ?? null, target?.automationId ?? null, id, expectedRevision).changes)
-              throw new WatchFault('CONFLICT');
-            const now = Date.now();
-            db.prepare(`UPDATE assistant_routines SET state='detached',automation_id=NULL,revision=revision+1,updated_at=?
-              WHERE assistant_id=? AND kind='legacy' AND project_id=? AND automation_id IS ? AND state NOT IN ('detached','deleted')`)
-              .run(now, id, row.watch_project_id ?? '', row.watch_project_id === null ? null : row.watch_automation_id);
-            if (target && !existing) {
-              db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,automation_id,state,revision,created_at,updated_at)
-                VALUES (?,?, 'legacy',?,?,'ready',?,?,?)`).run('routine_' + randomUUID().replaceAll('-', ''), id,
-                target.projectId, target.automationId, expectedRevision + 1, now, now);
-            }
-          });
-          invalidate(['routines', id]);
-          observed.delete(id);
-          if (selected) remember(profile(id), selected);
-          refresh();
-          return { target, revision: expectedRevision + 1 };
-        },
-        target,
-      ),
-    watchBadges: ({ ids }) =>
+    routineBadges: ({ ids }) =>
       result(async () => {
-        const rows = ids.flatMap(id => (readProfile.get(id) as ProfileRow | undefined) ?? []);
-        const routineRows = db.prepare(`SELECT assistant_id AS assistantId,state,project_id AS projectId,
-          automation_id AS automationId,json_extract(desired_config_json,'$.enabled') AS enabled
-          FROM assistant_routines WHERE state NOT IN ('detached','deleted')`).all() as {
-          assistantId: string; state: string; projectId: string | null; automationId: string | null; enabled: number | null }[];
-        const routineOwners = new Set(rows.map(row => row.id));
-        const relevantRoutines = routineRows.filter(row => routineOwners.has(row.assistantId));
-        const projects = [...new Set([
-          ...rows.flatMap(row => row.watch_project_id ?? []),
-          ...relevantRoutines.flatMap(row => row.projectId && row.automationId ? [row.projectId] : []),
-        ])];
+        const owners = new Set(ids);
+        const rows = (db.prepare(`SELECT id AS routineId,assistant_id AS assistantId,state,project_id AS projectId,
+          automation_id AS automationId,json_extract(desired_config_json,'$.enabled') AS enabled,
+          EXISTS(SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state='uncertain') AS uncertain
+          FROM assistant_routines r WHERE state NOT IN ('detached','deleted') ORDER BY assistant_id,id`).all() as {
+          routineId: string; assistantId: string; state: string; projectId: string;
+          automationId: string | null; enabled: number | null; uncertain: number }[])
+          .filter(row => owners.has(row.assistantId));
+        const projects = [...new Set(rows.flatMap(row => row.projectId && row.automationId ? [row.projectId] : []))];
         const summaries = new Map(
           await Promise.all(projects.map(async p => [p, await adapter.badges(p).catch(() => null)] as const)),
         );
         return {
           items: rows.map(row => {
-            const k = targetOf(row);
-            const badge = k && summaries.get(k.projectId)?.get(k.automationId);
-            const current = readProfile.get(row.id) as ProfileRow | undefined;
-            const stale =
-              current?.watch_revision !== row.watch_revision ||
-              (!badge && (row.watch_project_id !== null || row.watch_automation_id !== null));
-            const routinesForProfile = relevantRoutines.filter(item => item.assistantId === row.id);
-            const routineBadges = routinesForProfile.flatMap(item => {
-              if (!item.projectId || !item.automationId) return [];
-              const found = summaries.get(item.projectId)?.get(item.automationId);
-              return [{ item, found }];
-            });
-            const routineFailed = routinesForProfile.some(item => item.state === 'failed' || item.state === 'uncertain' || item.state === 'waiting_root') ||
-              routineBadges.some(({ found }) => !found || found.failed);
-            const routinePaused = routineBadges.some(({ item, found }) => found?.paused || item.enabled === 0);
-            return { id: row.id,
-              paused: !stale && (!!badge?.paused || routinePaused),
-              failed: !stale && (!!badge?.failed || routineFailed),
-              stale };
+            const bound = !!(row.projectId && row.automationId);
+            const badge = bound ? summaries.get(row.projectId)?.get(row.automationId!) : undefined;
+            const missing = bound && !badge;
+            const conflict = row.state === 'uncertain' || !!row.uncertain;
+            const paused = !missing && (!!badge?.paused || row.enabled === 0);
+            const attention = missing || conflict || row.state === 'failed' || row.state === 'waiting_root' || !!badge?.failed;
+            return { assistantId: row.assistantId, routineId: row.routineId,
+              enabled: !!badge && !badge.paused, paused, missing, conflict, attention };
           }),
         };
       }),
-    watchSetEnabled: ({ id, expectedRevision, enabled, expectedEnabled }) =>
-      mutate(id, async () => {
-        const { k, a } = await actionContext(id, expectedRevision);
-        if (a.enabled === enabled) return { enabled, nextRunAt: a.nextRunAt };
-        if (a.enabled !== expectedEnabled) throw new WatchFault('CONFLICT');
-        if (enabled && readGlobalAutonomy(db).paused) throw new WatchFault('BUSY', 'Сначала снимите общую паузу.');
-        try {
-          await adapter.setEnabled(k, enabled);
-        } finally {
-          adapter.invalidate(k.projectId);
-        }
-        const actual = await actionContext(id, expectedRevision);
-        if (actual.a.enabled !== a.enabled) {
-          db.prepare(`UPDATE assistant_routines SET external_fingerprint=NULL,revision=revision+1,updated_at=?
-            WHERE project_id=? AND automation_id=? AND kind='legacy'`).run(Date.now(), k.projectId, k.automationId);
-          invalidate(['routines', id]);
-        }
-        return { enabled: actual.a.enabled, nextRunAt: actual.a.nextRunAt };
-      }),
-    watchRunNow: ({ id, expectedRevision, requestId }) =>
-      mutate(id, async () => {
-        const { k, a } = await actionContext(id, expectedRevision);
-        const recognized = !!service.pilotVersion(a);
-        try {
-          const run = await adapter.run(k, requestId, recognized);
-          await actionContext(id, expectedRevision);
-          return { run };
-        } finally {
-          adapter.invalidate(k.projectId);
-        }
-      }),
-    watchDryRun: ({ id, expectedRevision, requestId }) =>
-      mutate(id, async () => {
-        const { k, version } = await installation(id, expectedRevision);
-        return service.start(id, expectedRevision, pairKey(k), requestId, version, locale);
-      }),
-    watchDryRunResult: ({ id, expectedRevision, jobId }) =>
-      result(() => {
-        bound(profile(id), expectedRevision);
-        return service.result(id, expectedRevision, jobId);
-      }),
-    watchConfigGet: ({ id, expectedRevision }) =>
-      mutate(id, async () => service.configGet((await installation(id, expectedRevision)).version)),
-    watchConfigSave: ({ id, expectedRevision, config, expectedEtag }) =>
-      mutate(id, async () =>
-        service.configSave((await installation(id, expectedRevision)).version, config, expectedEtag),
-      ),
     cloneProfile: ({ id, draftId }) =>
       mutate(id, async () => {
         if (id === draftId || operations.has(draftId)) throw new WatchFault('CONFLICT');
@@ -1355,12 +1070,11 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
       result(async () => {
         const thread = await requireThread(id);
         const archived = thread.archivedAt !== null;
-        const [visibleDependentCount, watch, managed] = await Promise.all([
+        const [visibleDependentCount, managed] = await Promise.all([
           archived ? null : cascade(thread.id),
-          archiveWatch(profile(id)),
           routines.archivePreview(id),
         ]);
-        return { threadId: thread.id, archived, visibleDependentCount, watch, ...(managed.length ? { routines: managed } : {}) };
+        return { threadId: thread.id, archived, visibleDependentCount, ...(managed.length ? { routines: managed } : {}) };
       }),
     setArchived: archiveProfile,
     detachDeletedRoot: ({ id, expectedRootId }) => result(async () => {
@@ -1386,8 +1100,6 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
         transaction(() => {
           const current = profile(id);
           if (current.root_thread_id !== rootId) throw new WatchFault('TARGET_CHANGED', 'Корневой чат изменился.');
-          if (current.watch_project_id && current.watch_automation_id)
-            pauseTargets.push({ projectId: current.watch_project_id, automationId: current.watch_automation_id });
           const rows = db.prepare(`SELECT project_id,automation_id FROM assistant_routines
             WHERE assistant_id=? AND automation_id IS NOT NULL AND state NOT IN ('detached','deleted')`)
             .all(id) as { project_id: string; automation_id: string }[];

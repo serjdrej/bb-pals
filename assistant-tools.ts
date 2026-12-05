@@ -76,11 +76,7 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     const routines = (db.prepare(`SELECT r.id,r.kind,r.state,json_extract(r.desired_config_json,'$.enabled') AS enabled,
       coalesce(json_extract(r.desired_config_json,'$.name'),'bb Watch') AS name
       FROM assistant_routines r WHERE r.assistant_id=? AND r.state NOT IN ('detached','deleted')
-      UNION ALL
-      SELECT 'pilot:' || p.id,'watcher','ready',NULL,'bb Watch' FROM assistant_profiles p
-      WHERE p.id=? AND p.watch_project_id IS NOT NULL AND p.watch_automation_id IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM assistant_routines r WHERE r.project_id=p.watch_project_id AND r.automation_id=p.watch_automation_id)
-      ORDER BY name,id`).all(assistantId, assistantId) as {
+      ORDER BY name,id`).all(assistantId) as {
         id: string; kind: 'watcher' | 'ritual'; state: string; enabled: number | null; name: string;
       }[]).map(row => {
         const cached = cachedRoutine(assistantId, row.id);

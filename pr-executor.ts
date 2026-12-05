@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { WatchFault } from './automations-adapter.ts';
 import type { ApprovalExecution, ApprovalParameters } from './rpc.ts';
-import { runWatchGh } from './watch-service.ts';
+import { runWatchGh } from './github-cli.ts';
 
 type PullAction = ApprovalParameters & {
   kind: 'pr_ready' | 'pr_merge';

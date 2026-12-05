@@ -32,10 +32,6 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
   const bindings = db.prepare(`SELECT id AS routineId,assistant_id AS assistantId,project_id AS projectId,
     automation_id AS automationId,revision,external_fingerprint AS fingerprint,state FROM assistant_routines
     WHERE automation_id IS NOT NULL AND state NOT IN ('deleted','detached')
-    UNION ALL
-    SELECT 'pilot:' || p.id,p.id,p.watch_project_id,p.watch_automation_id,p.watch_revision,NULL,'pilot'
-    FROM assistant_profiles p WHERE p.watch_project_id IS NOT NULL AND p.watch_automation_id IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM assistant_routines r WHERE r.project_id=p.watch_project_id AND r.automation_id=p.watch_automation_id)
     ORDER BY assistantId,routineId`);
   const snapshots = db.prepare(`SELECT routine_id AS routineId,assistant_id AS assistantId,was_enabled AS wasEnabled,
     pause_result AS pauseResult,resumed_at AS resumedAt,binding_digest AS bindingDigest,

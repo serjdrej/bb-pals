@@ -75,10 +75,6 @@ export function todayService(db: Database, {
     EXISTS(SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state='uncertain') AS uncertain
     FROM assistant_routines r JOIN assistant_profiles p ON p.id=r.assistant_id
     WHERE r.state NOT IN ('detached','deleted')
-    UNION ALL
-    SELECT 'pilot:' || p.id,p.id,p.name,'bb Watch',p.watch_project_id,p.watch_automation_id,'ready',p.watch_revision,NULL,0
-    FROM assistant_profiles p WHERE p.watch_project_id IS NOT NULL AND p.watch_automation_id IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM assistant_routines r WHERE r.project_id=p.watch_project_id AND r.automation_id=p.watch_automation_id)
     ORDER BY assistantName,name,routineId`);
   const readRoutines = () => routines.all(text('Наблюдение'), text('Рутина')) as Routine[];
   const visibleOwners = () => new Set((profiles.all() as Profile[])

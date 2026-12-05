@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { evaluateDryRun } from '../watch-evaluator.ts';
 import { failure } from '../automations-adapter.ts';
 import { collect, compare, parseConfig, parseSnapshot } from '../watcher-engine.ts';
 
@@ -24,10 +23,6 @@ function github(version, pull) {
   return async args => args[0] === 'api' ? JSON.stringify(tag(version)) : JSON.stringify(pull);
 }
 
-const legacy = (readSnapshot, runGh, input = config) => evaluateDryRun({
-  readConfig: () => JSON.stringify(input), readSnapshot: () => readSnapshot, runGh,
-}, { now });
-
 for (const [name, previous, version, metadata, expected] of [
   ['first baseline', null, 'v2', { state: 'MERGED', mergedAt: past }, []],
   ['release stayed the same', initial, 'v1', {}, []],
@@ -45,12 +40,9 @@ for (const [name, previous, version, metadata, expected] of [
   test(`watcher comparison matches the pinned pilot for ${name}`, async () => {
     const bytes = previous ? JSON.stringify(previous) : null;
     const runGh = github(version, { ...pr, ...metadata });
-    const report = await legacy(bytes, runGh);
-    assert.equal(report.ok, true, JSON.stringify(report));
     const snapshot = await collect(parseConfig(JSON.stringify(config)), runGh, { now });
     const events = compare(parseSnapshot(bytes), parseSnapshot(JSON.stringify(snapshot)));
     assert.deepEqual(events.map(({ alert }) => alert.kind), expected);
-    assert.deepEqual(events.map(({ alert: { importance, ...alert } }) => alert), report.alerts);
     assert.deepEqual(events.map(({ alert }) => alert.importance),
       expected.map(kind => ['ci_failed', 'changes_requested'].includes(kind) ? 'urgent' : 'normal'));
   });
@@ -72,8 +64,6 @@ test('corrupt snapshots fail before comparison in both engines', async () => {
   for (const bytes of ['{', JSON.stringify({ ...initial, lastAlertAt: 'yesterday' }),
     JSON.stringify({ ...initial, pulls: { [ref]: { ...initial.pulls[ref], failures: null } } })]) {
     assert.throws(() => parseSnapshot(bytes), { code: 'INVALID_SNAPSHOT' });
-    const report = await legacy(bytes, () => assert.fail('a corrupt snapshot must not reach GitHub'));
-    assert.equal(report.code, 'INVALID_SNAPSHOT');
   }
   assert.throws(() => parseConfig({ ...config, releases: [repo, repo.toUpperCase()] }), { code: 'INVALID_CONFIG' });
 });
@@ -83,8 +73,6 @@ test('incomplete GitHub data cannot produce a sample', async () => {
     { ...pr, state: 'CLOSED', closedAt: null }, { ...pr, url: `https://github.com/${repo}/pull/24` }]) {
     await assert.rejects(collect(config, github('v1', pull), { now }), { code: 'GITHUB' });
   }
-  const report = await legacy(JSON.stringify(initial), github('v1', { ...pr, reviews: undefined }));
-  assert.equal(report.code, 'GITHUB');
 });
 
 test('an existing repository without releases gets a nullable baseline and alerts on its first release', async () => {
@@ -109,9 +97,6 @@ test('an existing repository without releases gets a nullable baseline and alert
   assert.deepEqual(events.map(({ alert }) => alert.kind), ['release']);
   assert.equal(events[0].event.evidence.tag, 'v1');
 
-  const dryRun = await legacy(JSON.stringify(empty), withoutRelease, releaseOnly);
-  assert.equal(dryRun.ok, true, JSON.stringify(dryRun));
-  assert.deepEqual(dryRun.alerts, []);
 });
 
 test('a missing repository does not count as an empty release baseline and errors name the target', async () => {

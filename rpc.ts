@@ -96,8 +96,6 @@ const automationId = z.string().max(128).regex(/^auto_[A-Za-z0-9_-]+$/);
 const revision = z.int().nonnegative();
 const ms = z.int().nonnegative();
 const idInput = { id: profileId };
-const boundInput = { ...idInput, expectedRevision: revision };
-const etag = z.union([z.literal('default'), z.string().length(64).regex(/^[a-f0-9]+$/)]);
 const positiveInt = z.int().positive();
 const mode = z.enum(['script', 'agent']);
 const uuid = z.uuid();
@@ -137,36 +135,6 @@ export const runView = z.strictObject({
   runThreadId: z.string().min(1).max(128).nullable().optional(),
 });
 export type RunView = z.infer<typeof runView>;
-
-const watchBase = { ...idInput, revision, target: watchTarget.nullable() };
-export const watchView = z.discriminatedUnion('state', [
-  z.strictObject({ ...watchBase, state: z.literal('unbound'), hasThread: z.boolean() }),
-  z.strictObject({
-    ...watchBase,
-    state: z.enum(['missing', 'invalid', 'unavailable', 'incompatible']),
-    message,
-  }),
-  z.strictObject({
-    ...watchBase,
-    state: z.literal('ready'),
-    name: z.string(),
-    enabled: z.boolean(),
-    mode,
-    trigger: watchTrigger,
-    host: z.strictObject({ id: z.string().nullable(), label: z.string() }),
-    nextRunAt: ms.nullable(),
-    runs: z.array(runView),
-    lastCompleted: runView.nullable(),
-    historyState: z.enum(['ready', 'unavailable']),
-    capabilities: z.strictObject({
-      control: z.boolean(), dryRun: z.boolean(), configRead: z.boolean(), configWrite: z.boolean(),
-      inboxDelivery: z.boolean(),
-    }),
-    capabilityReason: message.nullable(),
-    inboxDeliveryReason: message.nullable(),
-  }),
-]);
-export type WatchView = z.infer<typeof watchView>;
 
 // Keep these rules aligned with the standalone automation, which only imports Node modules.
 export const githubRepo = z.string().regex(/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\/[A-Za-z0-9._][A-Za-z0-9._-]*$/).refine(value => {
@@ -237,13 +205,6 @@ export const dryReport = z.strictObject({
   error: 'wouldNotify must match the presence of alerts', path: ['wouldNotify'],
 });
 export type DryReport = z.infer<typeof dryReport>;
-
-export const dryRunState = z.discriminatedUnion('state', [
-  z.strictObject({ state: z.literal('running') }),
-  z.strictObject({ state: z.literal('done'), report: dryReport }),
-  z.strictObject({ state: z.literal('failed'), ...failure }),
-]);
-export type DryRunState = z.infer<typeof dryRunState>;
 
 const assistantTag = () => ['assistants'];
 export const entityId = z.string().min(1).max(128);
@@ -1182,51 +1143,21 @@ export const assistantsRpc = defineRpcContract({
     input: z.strictObject({ ...owner, text: z.string().max(3500), expectedRevision: revision }),
     output: resultSchema(z.strictObject({ instructions: z.string().max(3500), revision, updatedAt: ms.nullable() })),
   },
-  watchGet: {
-    input: z.strictObject(idInput),
-    output: resultSchema(watchView),
-  },
-  watchCandidates: {
+  routineCandidates: {
     input: z.strictObject({ ...idInput, projectId: projectId.optional() }),
     output: resultSchema(z.strictObject({ items: z.array(watchCandidate), partial: z.boolean() })),
   },
-  watchSetBinding: {
-    input: z.strictObject({ ...boundInput, target: watchTarget.nullable() }),
-    output: resultSchema(z.strictObject({ target: watchTarget.nullable(), revision })),
-  },
-  watchBadges: {
+  routineBadges: {
     input: z.strictObject({
       ids: z.array(profileId).max(100).refine(unique, 'Duplicate profile ID'),
     }),
     output: resultSchema(z.strictObject({
-      items: z.array(z.strictObject({ ...idInput, paused: z.boolean(), failed: z.boolean(), stale: z.boolean() })),
+      items: z.array(z.strictObject({
+        assistantId: profileId, routineId,
+        enabled: z.boolean(), paused: z.boolean(), missing: z.boolean(),
+        conflict: z.boolean(), attention: z.boolean(),
+      })).max(800),
     })),
-  },
-  watchSetEnabled: {
-    input: z.strictObject({ ...boundInput, enabled: z.boolean(), expectedEnabled: z.boolean() }),
-    output: resultSchema(z.strictObject({ enabled: z.boolean(), nextRunAt: ms.nullable() })),
-  },
-  watchRunNow: {
-    input: z.strictObject({ ...boundInput, requestId: uuid }),
-    output: resultSchema(z.strictObject({ run: runView })),
-  },
-  watchDryRun: {
-    input: z.strictObject({ ...boundInput, requestId: uuid }),
-    output: resultSchema(z.strictObject({ jobId: uuid })),
-  },
-  watchDryRunResult: {
-    input: z.strictObject({ ...boundInput, jobId: uuid }),
-    output: resultSchema(dryRunState),
-  },
-  watchConfigGet: {
-    input: z.strictObject(boundInput),
-    output: resultSchema(z.strictObject({
-      config: watchConfig, etag, source: z.enum(['default', 'file']), editable: z.boolean(),
-    })),
-  },
-  watchConfigSave: {
-    input: z.strictObject({ ...boundInput, config: watchConfigV1, expectedEtag: etag }),
-    output: resultSchema(z.strictObject({ config: watchConfig, etag })),
   },
   cloneProfile: {
     input: z.strictObject({ ...idInput, draftId: z.string().regex(/^asst_/).pipe(validNewAssistantId) }),
@@ -1238,7 +1169,6 @@ export const assistantsRpc = defineRpcContract({
       threadId: z.string(),
       archived: z.boolean(),
       visibleDependentCount: z.int().nullable(),
-      watch: z.enum(['enabled', 'paused', 'unbound', 'unknown']),
       routines: z.array(z.strictObject({
         routineId, name: z.string(), state: z.enum(['enabled', 'paused', 'unbound', 'error']),
       })).optional(),

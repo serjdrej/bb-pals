@@ -7,7 +7,7 @@ import {
 } from '../rpc.ts';
 import { localDateTime, routineHealthLabel, routineInputs, routineStatusLabel, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
 import { useVisiblePolling } from '../use-visible-polling.ts';
-import { AutomationLink, DryRunReport, RunTable, WatchPanel } from './WatchPanel.tsx';
+import { AutomationLink, DryRunReport, RunTable } from './RoutineRunWidgets.tsx';
 import { WatchTargetEditor, type WatchTargetEditorHandle } from './WatchTargets.tsx';
 import { RoutineSeedFields, seedKindKeys, seedScheduleLabel } from './RoutineSeedFields.tsx';
 
@@ -238,7 +238,6 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
   const action = useRoutineAction(onChange);
   const [editing, setEditing] = useState<RoutineView>();
   const [history, setHistory] = useState(false);
-  const [legacy, setLegacy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [run, setRun] = useState<RpcData<'routineRunNow'>['run']>();
   const [dryId, setDryId] = useState<string>();
@@ -330,10 +329,6 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
       <summary>{t('runHistory')}</summary>
       {history && <RoutineHistory row={row} timezone={timezone} />}
     </details>}
-    {row.legacyWatch && <details open={legacy} onToggle={event => setLegacy(event.currentTarget.open)}>
-      <summary>{t('legacyWatchSettings')}</summary>
-      {legacy && <WatchPanel embedded id={profile.id} onBadgeChange={onChange} />}
-    </details>}
   </article>;
 }
 
@@ -344,7 +339,7 @@ function AttachRoutine({ profile, projects, routines, onChange, onClose }: {
   const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const [project, setProject] = useState('');
-  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'watchCandidates',
+  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'routineCandidates',
     input: routineInputs.candidates(profile.id, project) });
   const action = useRoutineAction(onChange);
   const found = query.data?.ok ? query.data.data : undefined;

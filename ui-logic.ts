@@ -1,9 +1,9 @@
 import { formatDate, rpcFailureCodeText, t, type Locale, type MessageKey } from './i18n.ts';
 import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { fitsCodePoints, handoffComment, handoffLimits } from './handoff-text.ts';
-import { type AssistantAvatar, type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type AttentionSummary, type InboxItem, type RoutineSpec,
+import { type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type AttentionSummary, type InboxItem, type RoutineSpec,
   type Blueprint, type BlueprintApplyResult, type HandoffSource, type Result, type RoutineView, type RpcData, type RpcInput, type RunView, type TodaySnapshot,
-  type WatchConfig, type WatchTarget, type WatchTrigger, type WatchView } from './rpc.ts';
+  type WatchConfig, type WatchTarget, type WatchTrigger } from './rpc.ts';
 
 import { assistantsRpc, ghPull, handoffExecution, httpsUrl, interviewLaunchSelection, modelRoute, profileId,
   type ApprovalFormPayload, type ApprovalParameters, type AutonomyPolicy, type InterviewLaunchSelection, type ModelRoute, type ModelSelection } from './rpc.ts';
@@ -728,7 +728,7 @@ export const routineInputs = {
   detach: routineCas,
   delete: (row: RoutineView, requestId: string): RpcInput<'routineDelete'> => ({ ...routineCas(row, requestId), confirm: true }),
   retry: (row: RoutineView, requestId: string): RpcInput<'routineRetry'> => ({ ...routineKey(row), requestId: row.pendingRequestId ?? requestId }),
-  candidates: (id: string, projectId: string): RpcInput<'watchCandidates'> => ({ id, ...(projectId ? { projectId } : {}) }),
+  candidates: (id: string, projectId: string): RpcInput<'routineCandidates'> => ({ id, ...(projectId ? { projectId } : {}) }),
 };
 
 export function resolveProfile(profiles: readonly AssistantProfile[], id: string) {
@@ -772,17 +772,7 @@ export function runOutcome({ outcome, count }: Pick<RunView, 'outcome' | 'count'
   return outcome === 'events' && count !== null ? `${label} · ${count}` : label;
 }
 
-export function watchRuns(view: Pick<Extract<WatchView, { state: 'ready' }>, 'runs' | 'lastCompleted'>) {
-  return { lastCompleted: view.lastCompleted, running: view.runs.find(run => run.status === 'running') };
-}
-
 export type WatchBadge = { paused: boolean; failed: boolean; stale: boolean };
-
-export function awaitingRunHistory(view: WatchView, ack: { revision: number; run: RunView }) {
-  if (view.state !== 'ready' || view.revision !== ack.revision) return false;
-  return ![...view.runs, view.lastCompleted].some(run => run &&
-    (run.id === ack.run.id ? run.status !== 'running' : run.startedAt > ack.run.startedAt));
-}
 
 export function watchBadge(badge?: WatchBadge, locale: Locale = 'ru') {
   if (!badge || badge.stale || (!badge.paused && !badge.failed)) return undefined;
@@ -796,33 +786,3 @@ export function watchBadge(badge?: WatchBadge, locale: Locale = 'ru') {
 export function automationUrl({ projectId, automationId }: WatchTarget) {
   return `/plugins/automations/automations/${encodeURIComponent(projectId)}/${encodeURIComponent(automationId)}`;
 }
-
-const profilePresetKeys = [
-  {
-    label: 'emptyPreset', name: '', instructions: '',
-    avatar: { v: 1, kind: 'preset', presetId: 'lenses-v1-orbit', color: 'slate' },
-  },
-  {
-    label: 'releaseWatcher', name: 'releaseWatcher',
-    instructions: 'releaseWatcherInstructions',
-    avatar: { v: 1, kind: 'preset', presetId: 'lenses-v1-watch', color: 'amber' },
-  },
-  {
-    label: 'prReviewer', name: 'prReviewer',
-    instructions: 'prReviewerInstructions',
-    avatar: { v: 1, kind: 'preset', presetId: 'lenses-v1-prism', color: 'iris' },
-  },
-  {
-    label: 'docsKeeper', name: 'docsKeeper',
-    instructions: 'docsKeeperInstructions',
-    avatar: { v: 1, kind: 'preset', presetId: 'lenses-v1-folio', color: 'jade' },
-  },
-] as const satisfies readonly { label: MessageKey; name: MessageKey | ''; instructions: MessageKey | ''; avatar: AssistantAvatar }[];
-
-export function localizedProfilePresets(locale: Locale = 'ru') {
-  return profilePresetKeys.map(({ label, name, instructions, avatar }) => ({
-    label: t(locale, label), name: name ? t(locale, name) : '', instructions: instructions ? t(locale, instructions) : '', avatar,
-  }));
-}
-
-export const profilePresets = localizedProfilePresets();

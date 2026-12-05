@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.9.1]
+
+### Added
+
+- Migration 13 converts any remaining pre-0.6 bb Watch profile binding into a first-class SQLite routine (`kind=legacy`) and clears the obsolete profile binding columns.
+- Regression coverage for assistant deletion while work launches are uncertain, bot-to-bot first replies, session digest backfill, migration 13, and the extracted cross-platform GitHub CLI runner.
+
+### Changed
+
+- Renamed the remaining routine-facing RPCs to `routineBadges` and `routineCandidates`; badges and automation candidates now come only from `assistant_routines` and live BB Automations.
+- Requires BB 0.51.0 and uses the stable `ctx.panel` API without the deprecated experimental fallback.
+
+### Removed
+
+- The dead 0.5.0 bb Watch pilot control plane, including `watch-service`, the legacy Watch panel, eight obsolete watch RPCs, the `watch-ingest` CLI entrypoint, and the old profile preset selector.
+- Empty legacy `automation/` and `scripts/` directories.
+
+### Fixed
+
+- Assistant deletion checks uncertain work launches before deleting external BB Automations and rechecks them inside the final transaction.
+- Bot-to-bot loop protection evaluates only prior messages, allowing the first reply while still blocking ping-pong.
+- Pre-upgrade fresh sessions backfill their content digest together with the desired digest and fresh status.
+- Added missing English translations for assistant-deletion routine conflicts.
+
 ## [0.9.0]
 
 - Added Watcher v2 targets for tags, repository pull requests, and branch commits, including precise partial GraphQL error reporting and stale snapshot pruning.

@@ -7,12 +7,12 @@ import { assistantsThreadTabRef } from '../handoff-target.ts';
 import { createHandoffChannel, newHandoffDraft, stashHandoffDraft, takeHandoffDraft } from '../handoff-store.ts';
 import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
 import {
-  appliedRoutineState, approvalFormSubmission, approvalTargetDetails, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, awaitingRunHistory, blueprintConflict, blueprintResultRoute,
+  appliedRoutineState, approvalFormSubmission, approvalTargetDetails, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, blueprintConflict, blueprintResultRoute,
   builderInputs, editBlueprintProfile, finishSidebarDrag, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
-  prChip, profilePresets, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
+  prChip, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
   rootStartInput, routineInputs, sessionApplyInput, sidebarDragWidth, sidebarKeyWidth, sidebarViewport, snoozeOptions, syncSidebarRail, timeToMinutes, toggleSidebarRail,
-  watchBadge, watchRuns, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
+  watchBadge, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
   assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, firstHandoffSubmission, handoffFocusedThread, handoffMenuPanel, handoffMessageSource,
   decisionDetailInput, decisionListInput, handoffSourceAllowed, handoffTabVisible, rootAttention, setAssistantsTabScreen,
@@ -86,7 +86,7 @@ test('today and decision journal RPC inputs satisfy strict JSON before round-tri
     ['pauseSet', todayInputs.pause(0, requestId, true, true)],
     ['pauseSet', todayInputs.pause(0, requestId, true, false)],
     ['pauseSet', todayInputs.pause(1, requestId, false)],
-    ['pauseResumeRoutines', todayInputs.resume(1, requestId, ['pilot:' + assistantId])],
+    ['pauseResumeRoutines', todayInputs.resume(1, requestId, ['routine_' + 'a'.repeat(32)])],
     ['globalSettingsSave', todayInputs.settings(1, requestId, 2, 30)],
     ['decisionList', decisionListInput({})],
     ['decisionList', decisionListInput(filters, 'page')],
@@ -613,8 +613,8 @@ test('routine form and action requests satisfy BB strict JSON before RPC validat
     ['routineCreate', routineInputs.create(assistantId, requestId, watcher)],
     ['routineCreate', routineInputs.create(assistantId, requestId, ritual)],
     ['routineAttach', routineInputs.attach(assistantId, requestId, target)],
-    ['watchCandidates', routineInputs.candidates(assistantId, '')],
-    ['watchCandidates', routineInputs.candidates(assistantId, target.projectId)],
+    ['routineCandidates', routineInputs.candidates(assistantId, '')],
+    ['routineCandidates', routineInputs.candidates(assistantId, target.projectId)],
     ['routineUpdate', routineInputs.update(row, requestId, watcher, true)],
     ['routineUpdate', routineInputs.update(row, requestId, ritual, false)],
     ['routineUpdate', routineInputs.update(row, requestId, base, false)],
@@ -901,29 +901,9 @@ test('all normalized watch outcomes have a label', () => {
   }
 });
 
-test('the current run is independent of the last completed outcome, including the quiet pilot', () => {
-  const quiet = { status: 'skipped', outcome: 'quiet', count: null, trigger: 'manual' };
-  const runs = [3, 2, 1].map(id => ({ ...quiet, id }));
-  const pilot = { runCount: 0, runs, lastCompleted: runs[0] };
-  assert.equal(watchRuns(pilot).lastCompleted, runs[0]);
-  assert.deepEqual(pilot.runs.map(runOutcome), ['Тихо', 'Тихо', 'Тихо']);
-  const running = { status: 'running', outcome: 'running', count: null };
-  const lastCompleted = { status: 'failed', outcome: 'error', count: null };
-  assert.deepEqual(watchRuns({ runs: [running], lastCompleted }), { running, lastCompleted });
-  assert.deepEqual(watchRuns({ runs: [running], lastCompleted: null }), { running, lastCompleted: null });
-});
 
-test('keep a confirmed run active while its history page lags behind', () => {
-  const run = { id: 'manual', status: 'running', startedAt: 20 };
-  const ack = { revision: 1, run };
-  const older = { id: 'previous', startedAt: 10, status: 'skipped' };
-  const view = { state: 'ready', revision: 1, runs: [older], lastCompleted: older };
-  assert.ok(awaitingRunHistory(view, ack));
-  assert.ok(awaitingRunHistory({ ...view, runs: [run] }, ack));
-  assert.equal(awaitingRunHistory({ ...view, revision: 2 }, ack), false);
-  assert.equal(awaitingRunHistory({ ...view, runs: [{ ...run, status: 'succeeded' }] }, ack), false);
-  assert.equal(awaitingRunHistory({ ...view, runs: [{ ...older, startedAt: 30 }] }, ack), false);
-});
+
+
 
 test('watch badge distinguishes pause, failure and stale results', () => {
   for (const [paused, failed, stale, glyph, label] of [
@@ -974,20 +954,7 @@ test('Automation card routes are same-origin and encode each ID independently', 
   }
 });
 
-test('the four profile presets carry the approved text and lens finishes', () => {
-  const descriptions = [
-    ['Пустой', '', 'orbit', 'slate'],
-    ['Наблюдатель релизов и PR', 'Своди изменения отслеживаемых релизов и pull request. Укажи событие, ссылку и что требует внимания. При автоматическом уведомлении опирайся на переданные факты.', 'watch', 'amber'],
-    ['Ревьюер PR', 'Проверяй предложенные изменения на ошибки, регрессии и пробелы в тестах. Для каждого замечания укажи файл, условие воспроизведения и последствия. Отдельно перечисли непроверенное.', 'prism', 'iris'],
-    ['Хранитель документации', 'Сверяй документацию с поведением проекта. Указывай устаревшие места и источники, предлагай минимальные точные правки и сохраняй терминологию автора.', 'folio', 'jade'],
-  ];
-  assert.deepEqual(profilePresets, descriptions.map(([label, instructions, lens, color]) => ({
-    label, name: lens === 'orbit' ? '' : label, instructions, avatar: { v: 1, kind: 'preset', presetId: 'lenses-v1-' + lens, color },
-  })));
-  for (const { avatar } of profilePresets) {
-    assert.equal(resolveAvatarDisplay('thr_watch12', avatar).lens.id, avatar.presetId);
-  }
-});
+
 
 test('normalizeWatchTargetConfig preserves non-empty v2 and downgrades empty or legacy disallowed v2', () => {
   const v1 = { version: 1, releases: ['owner/repo'], pulls: [{ repo: 'owner/repo', number: 7 }] };

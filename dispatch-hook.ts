@@ -148,7 +148,7 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
       count(row.assistant_id, targetId);
     }
     for (const event of pending) count(event.senderId, event.targetId);
-    return forward > 0 && backward > 0 && forward + backward >= maxConsecutiveBotTells + 1;
+    return forward > 0 && backward > 0 && forward + backward >= maxConsecutiveBotTells;
   }
 
   type BatchState = {
@@ -218,7 +218,7 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
         if (usedToday >= sender.dailyEgressLimit) {
           policy = 'egress_budget';
           reason = 'Дневной лимит отправок в другие треды исчерпан.';
-        } else if (targetOwner && targetOwner.id !== sender.id && pairLoopReached(sender, targetOwner, at, [...batch.pairEvents, { senderId: sender.id, targetId: targetOwner.id }])) {
+        } else if (targetOwner && targetOwner.id !== sender.id && pairLoopReached(sender, targetOwner, at, batch.pairEvents)) {
           policy = 'egress_loop';
           reason = 'Обмен сообщениями между помощниками приостановлен во избежание цикла.';
         } else {

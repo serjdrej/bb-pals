@@ -275,13 +275,13 @@ test('routine project auto-selection is unambiguous or requires --project', asyn
 
 test('bb pals help exposes the full command tree and keeps the existing watcher commands', async t => {
   const h = fixture(t);
-  for (const args of [['--help'], ['create', '--help'], ['routine', 'add-watcher', '--help'], ['watch', 'run', '--help'], ['watch-ingest', '--help']]) {
+  for (const args of [['--help'], ['create', '--help'], ['routine', 'add-watcher', '--help'], ['watch', 'run', '--help']]) {
     const result = await h.runCli(args, {});
     assert.equal(result.exitCode, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /bb pals/);
   }
   const help = (await h.runCli(['--help'], {})).stdout;
-  for (const command of ['list', 'show', 'create', 'start', 'routine', 'memory', 'watch run', 'watch-ingest'])
+  for (const command of ['list', 'show', 'create', 'start', 'routine', 'memory', 'watch run'])
     assert.ok(help.includes(command), command);
 });
 

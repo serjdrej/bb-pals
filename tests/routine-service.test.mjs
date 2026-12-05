@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { automationsAdapter, runView } from '../automations-adapter.ts';
 import { watcherCommand, watcherExecution, watcherNodeScript } from '../routine-service.ts';
 import { assistantsRpc } from '../rpc.ts';
-import { watchInboxEvent } from '../watch-service.ts';
+import { watchInboxEvent } from '../watch-evaluator.ts';
 import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
 import { flush, harness, makeThread } from './server-fixture.mjs';
 
@@ -504,7 +504,7 @@ test('removing an incomplete migrated v5 binding clears only its local pair', as
     assert.equal(row.state, 'failed');
     unwrap(await h.call('routineDelete', { ...cas(row), assistantId: owner, confirm: true }));
     const profile = h.db.prepare('SELECT * FROM assistant_profiles WHERE id=?').get(owner);
-    assert.deepEqual([profile.watch_project_id, profile.watch_automation_id, profile.watch_revision], [null, null, 1]);
+    assert.deepEqual([profile.watch_project_id, profile.watch_automation_id, profile.watch_revision], [null, null, 0]);
   }
   assert.equal((await h.call('discardDraft', { id: assistantId })).discarded, true);
   assert.equal(h.plugins.callRpc.mock.callCount(), 0);
@@ -519,13 +519,13 @@ test('owned watcher pauses on detach, a legacy binding leaves the schedule runni
   const legacy = external({ execution: { mode: 'script', script: 'echo legacy' } }, 'auto_legacy');
   h.records.set(legacy.id, legacy);
   const target = { projectId, automationId: legacy.id };
-  unwrap(await h.call('watchSetBinding', { id: assistantId, target, expectedRevision: 0 }));
+  unwrap(await h.call('routineAttach', { assistantId, target, requestId: rid() }));
   assert.equal((await h.call('routineAttach', { assistantId, target, requestId: rid() })).code, 'ALREADY_BOUND');
   const [bound] = unwrap(await h.call('routineList', { assistantId }));
   assert.deepEqual([bound.kind, bound.automationId, bound.revision], ['legacy', legacy.id, 1]);
   assert.equal(unwrap(await h.call('routineDetach', cas(bound))).state, 'detached');
   assert.equal(legacy.enabled, true);
-  assert.equal(unwrap(await h.call('watchGet', { id: assistantId })).state, 'unbound');
+  assert.deepEqual(unwrap(await h.call('routineList', { assistantId })), []);
   const attached = unwrap(await h.call('routineAttach', { assistantId, target, requestId: rid() }));
   h.overrides.automations_delete = (input, write) => { write(input); throw timeout(); };
   const request = { ...cas(attached), confirm: true };

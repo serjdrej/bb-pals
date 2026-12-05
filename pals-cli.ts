@@ -17,7 +17,6 @@ import {
 } from './rpc.ts';
 import { serverTranslator } from './server-i18n.ts';
 import type { Locale } from './i18n.ts';
-import type { watchService } from './watch-service.ts';
 
 type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['list']>>[number];
 type ScanResult = { threads: Map<string, Thread>; conflicts: Set<string>; unconfirmed: Set<string> };
@@ -41,7 +40,6 @@ type Options = {
 };
 
 type Deps = {
-  service: ReturnType<typeof watchService>;
   routines: ReturnType<typeof routineService>;
   memory: ReturnType<typeof memoryService>;
   inbox: Pick<ReturnType<typeof inboxService>, 'list' | 'get' | 'setState'>;
@@ -55,7 +53,6 @@ type Deps = {
   updateProfile(input: { id: string; name: string; instructions: string; preferences: AssistantPreferences; avatarJson: string | null }): Promise<{ id: string }>;
   scan(): Promise<ScanResult>;
   startProfile(id: string, request: NewThreadRequest): Promise<{ threadId: string }>;
-  ingestWatch(signal?: AbortSignal): Promise<unknown>;
   setArchived(input: RpcInput<'setArchived'>): Promise<Result<RpcData<'setArchived'>>>;
   deleteProfile(input: RpcInput<'deleteProfile'>): Promise<Result<RpcData<'deleteProfile'>>>;
   invalidate(tags: string[]): void;
@@ -1037,16 +1034,6 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
               projectId: options.project, automationId: options.automation,
             }, options.run, signal);
             return { exitCode: 0, stdout: tick.count ? `bb watch: ${tick.count} actionable changes\n` : '' };
-          });
-        },
-      }),
-      'watch-ingest': cliCommand({
-        summary: text('Прочитать сохранённую партию bb Watch и подтвердить запись во Входящие.'),
-        options: { json: { type: 'boolean', description: text('Вывести ошибки в JSON.') } },
-        async run(_input, { signal }) {
-          return guard(async () => {
-            const ack = await deps.ingestWatch(signal);
-            return { exitCode: 0, stdout: JSON.stringify(ack) + '\n' };
           });
         },
       }),

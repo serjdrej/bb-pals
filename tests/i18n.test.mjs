@@ -7,7 +7,7 @@ import { en, formatDay, localeStorageKey, modelRationaleText, modelReasonText, p
 import { assistantsRpc } from '../rpc.ts';
 import { serverText } from '../server-i18n.ts';
 import {
-  attentionBadge, fullTime, localizedProfilePresets, profileGroupLabels, profileStatus,
+  attentionBadge, fullTime, profileGroupLabels, profileStatus,
   relativeTime, routineStatusLabel, routineTime, watchBadge, workOutcomeLabel,
 } from '../ui-logic.ts';
 import { profileInput } from './fixtures.mjs';
@@ -44,10 +44,7 @@ test('allowed target thread copy is complete in both UI locales and server Engli
     'Sending to a thread from the allowed target list was allowed.');
 });
 
-test('server English translates the watcher v2 config rejection', () => {
-  assert.equal(serverText('en', 'Пилотный bb Watch поддерживает только цели releases и pulls.'),
-    'The bb Watch pilot supports only release and pull targets.');
-});
+
 
 test('UI source has no raw Cyrillic outside comments', () => {
   const root = new URL('../', import.meta.url);
@@ -178,15 +175,12 @@ test('profile, work and routine statuses and attention badges follow the selecte
   assert.deepEqual(profileGroupLabels('ru').map(([, label]) => label), ['Активные', 'Черновики', 'Архив']);
 });
 
-test('avatar and profile preset labels localize with stable IDs and colors', () => {
+test('avatar labels localize with stable IDs and colors', () => {
   assert.equal(lensName(lenses[0], 'en'), 'Watch');
   assert.equal(lensName(lenses[0], 'ru'), 'Дозор');
   assert.deepEqual(avatarPalette('en')[0], ['amber', 'Amber', '#E5A44F']);
   assert.deepEqual(avatarPalette('ru')[0], ['amber', 'Янтарь', '#E5A44F']);
-  const [blank, watcher] = localizedProfilePresets('en');
-  assert.equal(blank.name, '');
-  assert.equal(watcher.name, 'Release and PR Watcher');
-  assert.deepEqual(watcher.avatar, localizedProfilePresets('ru')[1].avatar);
+
 });
 
 test('template list, details and seed copy follow the active locale for all six built-ins', async t => {
@@ -277,4 +271,15 @@ test('server English translates bb pals delete CLI copy', () => {
   assert.equal(serverText('en', 'Удалить помощника безвозвратно.'), 'Delete the Pal permanently.');
   assert.equal(serverText('en', 'Подтвердить удаление без интерактивного запроса.'), 'Confirm deletion without an interactive prompt.');
   assert.equal(serverText('en', 'Удаление необратимо. Повторите с флагом --yes.'), 'Deletion is irreversible. Repeat with the --yes flag.');
+});
+
+test('server English translates the root-conflict and routine-busy faults', () => {
+  for (const source of ['Корневой чат помощника изменился.', 'Подождите, пока завершится операция рутины.']) {
+    const translated = serverText('en', source);
+    assert.ok(translated.length > 0);
+    assert.notEqual(translated, source);
+    assert.doesNotMatch(translated, /\p{Script=Cyrillic}/u);
+  }
+  assert.equal(serverText('en', 'Корневой чат помощника изменился.'), 'The Pal’s root chat changed.');
+  assert.equal(serverText('en', 'Подождите, пока завершится операция рутины.'), 'Wait for the routine operation to finish.');
 });

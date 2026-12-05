@@ -97,6 +97,8 @@ bb pals routine delete <palId> <routineId> [--json]
 
 `--repo-prs`, `--tags`, or `--branches` creates watcher config version 2. Using only `--releases` and `--prs` keeps backward-compatible version 1. A watcher is a deterministic zero-LLM GitHub script; a ritual is a scheduled LLM turn in the Pal root chat.
 
+`bb pals watch run` is the live BB Automations entrypoint for SQLite watcher routines. The obsolete pre-0.6 `watch-ingest` pilot entrypoint was removed in Pals 0.9.1; do not use it in new automations.
+
 Inbox:
 
 ```sh

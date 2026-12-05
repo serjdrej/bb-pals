@@ -352,8 +352,20 @@ test('a pre-upgrade fresh session backfills its missing content digest', async t
   const h = await startedFreshRoot(t);
   const before = await h.status();
   assert.equal(before.status, 'fresh');
+  const { root_thread_id: rootThreadId, autonomy_level: level } = h.db
+    .prepare('SELECT root_thread_id,autonomy_level FROM assistant_profiles WHERE id=?').get(assistantId);
+  const thread = h.rows.find(row => row.id === rootThreadId);
+  // The backfill must persist the content digest of the same configuration that
+  // produced desiredDigest, not just any non-null value.
+  const cfg = h.configure({ thread, pluginMetadata: h.metadata.get(thread.id) });
+  const content = createHash('sha256')
+    .update(JSON.stringify({ autonomyLevel: level, instructions: cfg.instructions })).digest('hex');
   h.db.prepare('UPDATE assistant_root_sessions SET content_digest=NULL WHERE assistant_id=?').run(assistantId);
   const upgraded = await h.status();
   assert.equal(upgraded.status, 'fresh');
-  assert.ok(h.db.prepare('SELECT content_digest FROM assistant_root_sessions WHERE assistant_id=?').get(assistantId).content_digest);
+  const row = h.db.prepare('SELECT content_digest,desired_digest,status FROM assistant_root_sessions WHERE assistant_id=?')
+    .get(assistantId);
+  assert.equal(row.desired_digest, before.desiredDigest);
+  assert.equal(row.content_digest, content);
+  assert.equal(row.status, 'fresh');
 });

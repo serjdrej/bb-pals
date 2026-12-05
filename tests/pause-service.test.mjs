@@ -7,8 +7,6 @@ import { autonomyToolNames as tools } from '../work-roles.ts';
 import { assistantId, composerRequest, profileInput } from './fixtures.mjs';
 import { autonomyFixture, flush } from './server-fixture.mjs';
 
-const watchPilotTarget = { projectId: 'proj_example', automationId: 'auto_example' };
-
 function seedRoutines(h) {
   const records = new Map();
   const changes = [];
@@ -24,12 +22,8 @@ function seedRoutines(h) {
     records.set(id, a);
     return a;
   }
-  h.db.prepare('UPDATE assistant_profiles SET watch_project_id=?,watch_automation_id=? WHERE id=?')
-    .run(watchPilotTarget.projectId, watchPilotTarget.automationId, assistantId);
-  const pilot = add(watchPilotTarget.automationId, watchPilotTarget.projectId);
   const candidates = ['ready', 'broken', 'missing', 'disabled', 'external', 'resumeFailure'];
   const ids = Object.fromEntries(candidates.map((name, index) => [name, 'routine_' + String(index).padStart(32, '0')]));
-  ids.pilot = 'pilot:' + assistantId;
   for (const name of candidates) {
     const a = name === 'missing' ? null : add('auto_' + name, projectId, name !== 'disabled');
     h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,project_id,kind,state,revision,automation_id,external_fingerprint,
@@ -57,12 +51,12 @@ function seedRoutines(h) {
     'automations/automations_pause': toggle(false),
     'automations/automations_resume': toggle(true),
   });
-  return { records, changes, ids, pilot };
+  return { records, changes, ids };
 }
 
 test('pause commits the epoch, cancels approvals and their forms, and stops only active autonomous work', async t => {
   const h = await autonomyFixture(t, { level: 'L3', maxParallel: 4 });
-  const { ids, changes, pilot } = seedRoutines(h);
+  const { ids, changes, records } = seedRoutines(h);
   const manual = await h.rpc('workStart', { assistantId, requestId: randomUUID(), request: composerRequest });
   const opened = await h.invokeTool(tools.launch, { ...h.task, key: 'approval' });
   const active = h.rows.find(row => row.id === opened.threadId);
@@ -114,19 +108,19 @@ test('pause commits the epoch, cancels approvals and their forms, and stops only
   assert.equal(h.launchRow(unclaimed.decisionId).claim_ticket, null);
   assert.equal(h.db.prepare('SELECT ticket FROM assistant_decisions WHERE id=?').get(pending).ticket, null);
   const snapshot = new Map(result.routines.map(routine => [routine.routineId, routine]));
-  assert.equal(snapshot.get(ids.pilot).pauseResult, 'paused');
-  assert.equal(pilot.enabled, false);
+  assert.equal(snapshot.get(ids.ready).pauseResult, 'paused');
+  assert.equal(records.get('auto_ready').enabled, false);
   assert.deepEqual([snapshot.get(ids.broken).pauseResult, snapshot.get(ids.broken).wasEnabled], ['failed', true]);
   assert.equal(snapshot.get(ids.missing).pauseResult, 'missing');
   assert.equal(snapshot.get(ids.disabled).pauseResult, 'already_paused');
-  assert.equal(changes.filter(change => change.id === pilot.id).length, 1);
+  assert.equal(changes.filter(change => change.id === 'auto_ready').length, 1);
   assert.equal((await h.dispatchHooks.get('message.dispatch')({ thread: h.root, attempt: 'start-turn', initiator: 'user' })).action, 'proceed');
 
   const off = await h.rpc('pauseSet', { paused: false, expectedRevision: 1, requestId: randomUUID() });
   assert.deepEqual([off.paused, off.epoch, off.revision, off.pausedAt], [false, 1, 2, h.now()]);
   await h.tick();
   assert.equal((await h.rpc('decisionGet', { decisionId: deferred })).outcome, 'stopped');
-  assert.equal(pilot.enabled, false);
+  assert.equal(records.get('auto_ready').enabled, false);
   assert.deepEqual((await h.rpc('decisionList', { action: 'resume' })).items.map(row => row.outcome), ['allowed']);
   assert.equal((await h.call('pauseSet', { ...input, paused: false })).code, 'CONFLICT');
   assert.equal((await h.call('pauseSet', { ...input, requestId: randomUUID() })).currentRevision, 2);
@@ -134,35 +128,35 @@ test('pause commits the epoch, cancels approvals and their forms, and stops only
 
 test('resume is explicit, scoped to the current epoch, and reports external changes and partial failure', async t => {
   const h = await autonomyFixture(t);
-  const { ids, records, changes, pilot } = seedRoutines(h);
+  const { ids, records, changes } = seedRoutines(h);
   await h.rpc('pauseSet', { paused: true, expectedRevision: 0, requestId: randomUUID() });
-  const input = { epoch: 1, routineIds: [ids.pilot, ids.external, ids.disabled, 'unknown', ids.resumeFailure, ids.ready],
+  const input = { epoch: 1, routineIds: [ids.external, ids.disabled, 'unknown', ids.resumeFailure, ids.ready],
     requestId: randomUUID() };
   assert.equal((await h.call('pauseResumeRoutines', input)).code, 'CONFLICT');
   await h.rpc('pauseSet', { paused: false, expectedRevision: 1, requestId: randomUUID() });
   assert.equal((await h.call('pauseResumeRoutines', { ...input, epoch: 2 })).code, 'CONFLICT');
   records.get('auto_external').execution.prompt = 'Изменено в Automations';
   const result = await h.rpc('pauseResumeRoutines', input);
-  assert.deepEqual(result.items.map(item => item.status), ['resumed', 'changed', 'ineligible', 'missing', 'failed', 'resumed']);
+  assert.deepEqual(result.items.map(item => item.status), ['changed', 'ineligible', 'missing', 'failed', 'resumed']);
   assert.equal(records.get('auto_external').enabled, false);
-  assert.equal(pilot.enabled, true);
-  assert.equal((await h.rpc('pauseGet', {})).routines.find(row => row.routineId === ids.pilot).resumedAt, h.now());
-  const newRequest = await h.rpc('pauseResumeRoutines', { ...input, routineIds: [ids.pilot], requestId: randomUUID() });
+  assert.equal(records.get('auto_ready').enabled, true);
+  assert.equal((await h.rpc('pauseGet', {})).routines.find(row => row.routineId === ids.ready).resumedAt, h.now());
+  const newRequest = await h.rpc('pauseResumeRoutines', { ...input, routineIds: [ids.ready], requestId: randomUUID() });
   assert.equal(newRequest.items[0].status, 'already_resumed');
   await h.reload();
   assert.deepEqual(await h.rpc('pauseResumeRoutines', input), result);
-  assert.equal(changes.filter(change => change.id === pilot.id && change.enabled).length, 1);
+  assert.equal(changes.filter(change => change.id === 'auto_ready' && change.enabled).length, 1);
 });
 
 test('resume refuses an archived root even when its paused automation matches the snapshot', async t => {
   const h = await autonomyFixture(t);
-  const { ids, pilot } = seedRoutines(h);
+  const { ids, records } = seedRoutines(h);
   await h.rpc('pauseSet', { paused: true, expectedRevision: 0, requestId: randomUUID() });
   await h.rpc('pauseSet', { paused: false, expectedRevision: 1, requestId: randomUUID() });
   h.root.archivedAt = h.now();
-  const { items } = await h.rpc('pauseResumeRoutines', { epoch: 1, requestId: randomUUID(), routineIds: [ids.pilot] });
+  const { items } = await h.rpc('pauseResumeRoutines', { epoch: 1, requestId: randomUUID(), routineIds: [ids.ready] });
   assert.equal(items[0].status, 'archived');
-  assert.equal(pilot.enabled, false);
+  assert.equal(records.get('auto_ready').enabled, false);
 });
 
 test('retry stops only failed routines in the same epoch and recovers a lost pause ACK', async t => {

@@ -75,7 +75,7 @@ export const en = {
   antennaEmoji: 'Antenna',
   apply: 'Apply',
   applyFreshContext: 'Apply in a fresh context',
-  applyPresetToEdits: 'Apply “{preset}” to the fields you changed?',
+
   applyingPause: 'Pausing',
   approval: 'Approval',
   approvalDeadline: 'L3 APPROVAL · DUE BY {time}',
@@ -118,7 +118,7 @@ export const en = {
   blocker: 'Blocked',
   brassColor: 'Brass',
   cancel: 'Cancel',
-  changePreset: 'Change preset',
+
   changesRequested: 'Changes requested',
   channelsUnknown: 'Notification channel availability is unknown',
   chat: 'Chat',
@@ -189,8 +189,7 @@ export const en = {
   detached: 'Detached',
   diffExcerpt: 'Diff excerpt',
   dismissOfferFailed: 'Couldn’t dismiss the suggestion. Try again.',
-  docsKeeper: 'Documentation Steward',
-  docsKeeperInstructions: 'Check the documentation against the project’s behavior. Point out outdated sections and cite your sources. Suggest minimal, precise edits and preserve the author’s terminology.',
+
   done: 'Done',
   draft: 'Draft',
   draftLost: 'The draft expired or was lost. Try again from the source thread.',
@@ -206,7 +205,7 @@ export const en = {
   emergencyPause: 'Emergency Pause',
   emergencyPauseOn: 'Emergency Pause is on',
   emoji: 'Emoji',
-  emptyPreset: 'Blank',
+
   environmentBranchPr: 'Environment branch PR',
   error: 'Error',
   eventsFound: 'Events found',
@@ -273,7 +272,7 @@ export const en = {
   keep: 'Keep',
   keepCurrentDraft: 'Keep current draft',
   keepMyInput: 'Keep my edits',
-  keepYourInput: 'Keep your edits',
+
   l3ApprovalCount: 'L3 approvals: {count}',
   l3Approvals: 'L3 approvals',
   lagoonColor: 'Lagoon',
@@ -291,7 +290,7 @@ export const en = {
   level: 'Level',
   liftPause: 'Lift pause',
   liftPauseBeforeResuming: 'Lift the global pause before resuming selected routines.',
-  linkedScheduleUnknown: 'The linked schedule’s status is unknown.',
+
   listLoadFailed: 'Couldn’t load the list.',
   listRefreshFailed: 'Couldn’t refresh the list.',
   loadCurrentValues: 'Load current values',
@@ -407,11 +406,10 @@ export const en = {
   policy: 'Policy',
   policyExample: 'e.g. daily_budget',
   prClosed: 'Closed',
-  prReviewer: 'PR Reviewer',
-  prReviewerInstructions: 'Review proposed changes for bugs, regressions, and gaps in tests. For each finding, give the file, how to reproduce it, and the impact. List anything you could not verify.',
+
   preparingPreview: 'Preparing preview…',
   preparingWorkThread: 'Preparing work thread…',
-  presets: 'Presets',
+
   previewLoadFailed: 'Couldn’t load the preview.',
   previewTruncated: 'The preview has been shortened.',
   previewWholeMessage: 'Preview full message',
@@ -450,11 +448,10 @@ export const en = {
   refreshLaunchInfo: 'Refresh launch information',
   refreshPreview: 'Refresh preview',
   rejectedByPolicy: 'Rejected by policy',
-  releaseWatcher: 'Release and PR Watcher',
-  releaseWatcherInstructions: 'Summarize changes in tracked releases and pull requests. Include the event, a link, and what needs attention. For automated notifications, use the facts provided.',
+
   reopen: 'Reopen',
   replaceDraft: 'Replace with new draft',
-  replaceEditedFields: 'Replace edited fields',
+
   replyBy: 'Respond by',
   reportUpdated: 'The report changed. Review it again',
   reset: 'Reset',
@@ -499,13 +496,11 @@ export const en = {
   startNewRootChat: 'Start new root chat',
   saveToMemory: 'Save to {name}’s memory',
   saveToPalMemory: 'Save to Pal memory',
-  scheduleActive: 'The schedule is active.',
-  scheduleMayDisable: 'BB may disable the schedule if it sends messages to this chat.',
-  scheduleMaySendToArchivedChat: 'The schedule will keep running and may try to send messages to the archived chat',
+
   scheduleNotLinked: 'No schedule linked',
-  schedulePaused: 'The schedule is paused.',
+
   scheduleTimeUnknown: 'Time to be confirmed',
-  scriptMayKeepRunning: 'The script may keep running after the chat is archived.',
+
   selectionTooLong: 'The selection is too long. Select a shorter passage.',
   sendToPal: 'Send to {name}',
   sendingHandoff: 'Sending handoff…',
@@ -597,7 +592,7 @@ export const en = {
   watch: 'Watch',
   watchError: 'Watch error',
   watchLens: 'Watch',
-  watchNotLinked: 'No watch is linked.',
+
   watchPaused: 'Watch paused',
   whatToDoWithContext: 'What should your Pal do with this context?',
   whatToDoWithMessage: 'What should your Pal do with this message?',
@@ -626,7 +621,7 @@ export const en = {
   accessDenied: 'Access denied.',
   activateRoutine: 'Activate routine',
   activateSchedule: 'Activate schedule',
-  activeState: 'Active',
+
   addAllowedThread: 'Add',
   addMemoryBlock: 'Add block',
   addNote: 'Add note',
@@ -639,19 +634,18 @@ export const en = {
   allProviders: 'All providers',
   applyBlueprintToPal: 'Apply changes to “{name}”',
   automationAlreadyLinked: 'This Automation is already linked to another profile.',
-  automationBindingInvalid: 'The link or record is invalid',
-  automationDirectMatch: 'This chat is the recipient',
+
   automationEnabled: 'Enabled',
-  automationNotFound: 'Automation not found',
+
   automationProject: 'Automation project',
-  automationScriptMatch: 'The script sends to this chat',
+
   automationSettingsRejected: 'Automations rejected the schedule or execution settings.',
-  automationsIncompatible: 'Incompatible Automations version',
+
   automationsLoadFailed: 'Couldn’t load Automations.',
   automationsMatchingChat: 'Matching this chat',
-  automationsUnavailable: 'Automations is unavailable',
+
   automationTargetChanged: 'The Automation recipient or mode changed. Check the link.',
-  automationUpdatedAt: 'Updated {time}',
+
   autonomy: 'Autonomy',
   autonomyAvailabilityFailed: 'Couldn’t verify the project and machine for L2 and L3.',
   autonomyGitRequired: 'L2 and L3 require a Git project with an available checkout.',
@@ -710,7 +704,7 @@ export const en = {
   chooseInterview: 'Choose an interview',
   choosePalValidation: 'Choose a Pal.',
   chooseProject: 'Choose a project',
-  chooseProjectToSearch: 'No matches. Choose a project to search manually.',
+
   commandCopied: 'Command copied.',
   composerChangedModel: 'BB changed the model when the composer opened. Review it before sending.',
   confirmAutoLaunch: 'I confirm that this Pal can launch work threads on its own in this project.',
@@ -750,12 +744,12 @@ export const en = {
   deleteTemplate: 'Delete template',
   description: 'Description',
   desktop: 'Desktop',
-  discardEdits: 'Discard edits',
+
   dryRun: 'Dry run',
   dryRunInProgress: 'Dry run in progress…',
   dryRunReconnecting: 'Waiting for the report. Connection lost, retrying.',
   dryRunReport: 'Dry run report',
-  dryRunStartFailed: 'Couldn’t start the dry run. Try again.',
+
   dryRunWouldNotSend: 'No notifications would be sent',
   dryRunWouldSend: 'Notifications that would be sent: {count}',
   duration: 'Duration',
@@ -772,7 +766,7 @@ export const en = {
   enableSchedule: 'Enable schedule',
   endTime: 'End',
   exactModelAndLaunchSettings: 'Exact model and launch settings',
-  executionHost: 'Execution machine',
+
   fieldContent: 'Content',
   fieldKey: 'Key',
   fieldTitle: 'Title',
@@ -781,7 +775,7 @@ export const en = {
   futureRunDate: 'Choose a future run date.',
   githubLoadFailed: 'Couldn’t load GitHub data.',
   githubTargets: 'GitHub targets',
-  goToReport: 'Go to report',
+
   handoffSelectionChanged: 'The selection no longer matches the source. Preview the whole message to continue.',
   hourly: 'Hourly',
   inactive: 'Inactive',
@@ -812,18 +806,17 @@ export const en = {
   interviewWillDraftBlueprint: 'The interviewer will draft a blueprint here once it understands the task.',
   interviewWithoutBlueprint: 'This interview has no blueprint.',
   invalidHandoffComment: 'Enter a comment from 1 to 2,000 characters.',
-  keepWatchTarget: 'Keep at least one watch target.',
-  lastCheck: 'Last check',
+
   latestOutcome: 'Latest outcome',
-  latestOutcomeUnavailable: 'Latest outcome unavailable',
+
   launchInProgress: 'A launch is already in progress.',
   launchLimits: 'Launch limits',
   legacyRoutine: 'Legacy',
-  legacyWatchSettings: 'Legacy bb Watch settings',
+
   liftAutonomyRestriction: 'Lift restriction',
   link: 'Link',
   linkAutomation: 'Link an Automation',
-  linkAutomationNamed: 'Link {name}',
+
   linkedWatcher: 'Linked watcher',
   liveRunCreatesSnapshot: 'A live run will create the first snapshot',
   loadBlueprintRevision: 'Load revision {revision}',
@@ -837,16 +830,15 @@ export const en = {
   loadingPushSettings: 'Loading notification settings…',
   loadingRoutines: 'Loading routines…',
   loadingRuns: 'Loading runs…',
-  loadingTargetList: 'Loading list…',
+
   loadingTemplates: 'Loading templates…',
-  loadingWatch: 'Loading Watch…',
+
   loopProtectionHours: 'Repeat protection window (hours)',
   lowQuotaAction: 'When quota is low',
   manually: 'Manual',
   manualOrPreset: 'Manually or from a preset',
   manualRunOutcome: 'Manual run · {outcome}',
-  manualSelection: 'Manually selected',
-  matchingAutomationsLoadFailed: 'Couldn’t load matching Automations.',
+
   memoryBlockNumber: 'Block {number}',
   memoryBlocks: 'Memory blocks',
   memoryBlocksInContext: '{included} of {total} blocks in context',
@@ -884,13 +876,13 @@ export const en = {
   newRoutine: 'New routine',
   newRoutineSeed: 'New routine seed',
   nextPage: 'Next page',
-  noChecksYet: 'No checks yet',
+
   noMatchingAutomations: 'No matching Automations found.',
   none: 'None',
   noNotificationsYet: 'No notifications yet',
-  noPalChat: 'This Pal has no chat yet',
+
   noPalRoutines: 'This Pal has no routines yet.',
-  noProjectAutomationMatches: 'No matching Automations in this project.',
+
   noQuietHours: 'No quiet hours',
   noRunsYet: 'No runs yet',
   noRunsYetPeriod: 'No runs yet.',
@@ -906,7 +898,7 @@ export const en = {
   notes: 'Notes',
   once: 'Once',
   oneOffAction: 'One-off action',
-  oneOffCheckKeepsPaused: 'This is a one-off check. The schedule will stay paused.',
+
   oneOffPromptRequired: 'Enter a prompt for the one-off action.',
   oneOffRunDateExpired: 'The one-time run date has passed. Choose a new date.',
   onSchedule: 'On a schedule',
@@ -933,7 +925,7 @@ export const en = {
   palWorkThread: 'Pal work thread',
   partialResults: 'Some results are available.',
   pauseAction: 'Pause',
-  pauseSchedule: 'Pause',
+
   personalTemplateCopy: 'Personal copy of template',
   phone: 'Phone',
   phoneNotifications: 'Phone notifications',
@@ -1016,7 +1008,7 @@ export const en = {
   rejectLaunch: 'Reject launch',
   releases: 'Releases',
   releasesForRepo: 'Releases for {repo}',
-  reloadTargetListDiscardEdits: 'Load current list and discard edits',
+
   removeAllowedThread: 'Remove',
   removeChange: 'Remove change',
   removePrTarget: 'Remove PR {repo}#{number}',
@@ -1032,7 +1024,7 @@ export const en = {
   retryBlueprintApply: 'Retry applying',
   retryInterviewArchive: 'Retry archiving',
   retryLoad: 'Retry loading',
-  retryLoadProjects: 'Retry loading projects',
+
   retrySearch: 'Retry search',
   retrySetup: 'Retry setup',
   syncExecution: 'Sync with chat model',
@@ -1063,9 +1055,9 @@ export const en = {
   rpcLimitReached: 'The limit has been reached.',
   rpcUnavailable: 'The service is currently unavailable.',
   runHistory: 'Run history',
-  runHistoryEmpty: 'No run history yet.',
+
   runHistoryLoadFailed: 'Couldn’t load run history.',
-  runHistoryUnavailable: 'Run history unavailable.',
+
   runNow: 'Run now',
   runOutcomeShowReason: '{outcome} · Show reason',
   saveAsNewNote: 'Save as a new note',
@@ -1074,20 +1066,20 @@ export const en = {
   saveNote: 'Save note',
   savePersonalCopy: 'Save a personal copy',
   saveRoutineSeed: 'Save routine seed',
-  saveTargetList: 'Save list',
+
   saveTemplate: 'Save template',
   schedule: 'Schedule',
-  scheduleActiveLabel: 'Schedule active',
+
   scheduleOnActivation: 'Schedule on activation',
-  schedulePausedLabel: 'Schedule paused',
+
   searchingAutomations: 'Searching Automations…',
-  searchResultsUnavailable: 'Some search results are unavailable.',
+
   seedName: 'Routine seed name',
   seeds: 'Routine seeds',
   seedScheduleUnset: 'Schedule not set',
   selectInterview: 'Select an interview',
   sendDestination: 'Send to',
-  sendFirstMessageToLinkWatch: 'Send the first message to link Watch.',
+
   sendTestNotification: 'Send test notification',
   serviceTier: 'Service tier',
   setOnActivation: 'Set on activation',
@@ -1116,7 +1108,7 @@ export const en = {
   timezoneUnset: 'Time zone not set',
   type: 'Type',
   unarchiveBeforeAdapt: 'Restore the Pal from the archive to begin adapting it.',
-  unassigned: 'Unassigned',
+
   unknownCount: 'unknown',
   unlink: 'Unlink',
   unlinked: 'Not linked',
@@ -1135,7 +1127,7 @@ export const en = {
   verifyBlueprintResult: 'Verify result',
   verifyLaunch: 'Verify launch',
   verifyOperation: 'Verify operation',
-  watchActionUnconfirmed: 'Couldn’t confirm the action. Try again.',
+
   watchConfigInvalid: 'The Watch configuration is invalid.',
   branchCommits: 'Branch commits',
   branchName: 'Branch',
@@ -1145,15 +1137,11 @@ export const en = {
   tags: 'Tags',
   watcherVsRitualHint: 'A watcher is a zero-LLM deterministic GitHub script. A ritual is a scheduled LLM turn in the Pal’s root chat.',
   watcher: 'Watcher',
-  watchLoadFailed: 'Couldn’t load Watch.',
+
   watchSnapshotInvalid: 'The Watch snapshot is invalid.',
   watchTargetInvalid: 'Use owner/repo for the repository and enter a PR number for pull requests. Check for duplicate targets and list limits.',
   watchTargetRequired: 'Add at least one valid watch target.',
-  watchTargets: 'Watch targets',
-  watchTargetsEditingUnavailable: 'This list can’t be edited right now.',
-  watchTargetsLoadFailed: 'Couldn’t load watch targets.',
-  watchTargetsReloadFailed: 'Couldn’t reload the list. Your edits are still in the form.',
-  watchTargetsSaveUnconfirmed: 'Couldn’t confirm that the list was saved. Try again.',
+
   web: 'Web',
   weekdaysAtNine: 'Weekdays at 9:00',
   wholeNumberRange: 'Enter a whole number from {min} to {max} for “{label}”.',
@@ -1197,7 +1185,7 @@ export const ru = {
   antennaEmoji: 'Антенна',
   apply: 'Применить',
   applyFreshContext: 'Применить в чистом контексте',
-  applyPresetToEdits: 'Применить «{preset}» к полям, которые вы изменили?',
+
   applyingPause: 'Пауза применяется',
   approval: 'Одобрение',
   approvalDeadline: 'ОДОБРЕНИЕ L3 · ДО {time}',
@@ -1240,7 +1228,7 @@ export const ru = {
   blocker: 'Блокер',
   brassColor: 'Латунь',
   cancel: 'Отмена',
-  changePreset: 'Смена пресета',
+
   changesRequested: 'Запрошены изменения',
   channelsUnknown: 'Доступность каналов неизвестна',
   chat: 'Чат',
@@ -1311,8 +1299,7 @@ export const ru = {
   detached: 'Отвязана',
   diffExcerpt: 'Фрагмент diff',
   dismissOfferFailed: 'Не удалось закрыть предложение. Повторите запрос.',
-  docsKeeper: 'Хранитель документации',
-  docsKeeperInstructions: 'Сверяй документацию с поведением проекта. Указывай устаревшие места и источники, предлагай минимальные точные правки и сохраняй терминологию автора.',
+
   done: 'Готово',
   draft: 'Черновик',
   draftLost: 'Черновик истёк или утрачен. Повторите действие в исходном треде.',
@@ -1328,7 +1315,7 @@ export const ru = {
   emergencyPause: 'Стоп-кран',
   emergencyPauseOn: 'Стоп-кран включён',
   emoji: 'Emoji',
-  emptyPreset: 'Пустой',
+
   environmentBranchPr: 'PR ветки окружения',
   error: 'Ошибка',
   eventsFound: 'Найдены события',
@@ -1395,7 +1382,7 @@ export const ru = {
   keep: 'Оставить',
   keepCurrentDraft: 'Сохранить текущий черновик',
   keepMyInput: 'Оставить мой ввод',
-  keepYourInput: 'Оставить свой ввод',
+
   l3ApprovalCount: 'Одобрения L3: {count}',
   l3Approvals: 'Одобрения L3',
   lagoonColor: 'Лагуна',
@@ -1413,7 +1400,7 @@ export const ru = {
   level: 'Уровень',
   liftPause: 'Снять паузу',
   liftPauseBeforeResuming: 'Чтобы возобновить выбранные рутины, сначала снимите общую паузу.',
-  linkedScheduleUnknown: 'Состояние связанного расписания неизвестно.',
+
   listLoadFailed: 'Не удалось загрузить список.',
   listRefreshFailed: 'Не удалось обновить список.',
   loadCurrentValues: 'Загрузить текущие',
@@ -1529,11 +1516,10 @@ export const ru = {
   policy: 'Правило',
   policyExample: 'Например, daily_budget',
   prClosed: 'Закрыт',
-  prReviewer: 'Ревьюер PR',
-  prReviewerInstructions: 'Проверяй предложенные изменения на ошибки, регрессии и пробелы в тестах. Для каждого замечания укажи файл, условие воспроизведения и последствия. Отдельно перечисли непроверенное.',
+
   preparingPreview: 'Подготовка предпросмотра…',
   preparingWorkThread: 'Подготовка рабочего треда…',
-  presets: 'Пресеты',
+
   previewLoadFailed: 'Не удалось загрузить предпросмотр.',
   previewTruncated: 'Текст предпросмотра усечён.',
   previewWholeMessage: 'Предпросмотреть целое сообщение',
@@ -1572,11 +1558,10 @@ export const ru = {
   refreshLaunchInfo: 'Обновить данные запуска',
   refreshPreview: 'Обновить предпросмотр',
   rejectedByPolicy: 'Отклонено правилом',
-  releaseWatcher: 'Наблюдатель релизов и PR',
-  releaseWatcherInstructions: 'Своди изменения отслеживаемых релизов и pull request. Укажи событие, ссылку и что требует внимания. При автоматическом уведомлении опирайся на переданные факты.',
+
   reopen: 'Открыть снова',
   replaceDraft: 'Заменить новым',
-  replaceEditedFields: 'Заменить изменённые поля',
+
   replyBy: 'Ответ до',
   reportUpdated: 'Отчёт обновился, проверьте ещё раз',
   reset: 'Сбросить',
@@ -1621,13 +1606,11 @@ export const ru = {
   startNewRootChat: 'Начать новый корневой чат',
   saveToMemory: 'В память «{name}»',
   saveToPalMemory: 'В память помощника',
-  scheduleActive: 'Расписание активно.',
-  scheduleMayDisable: 'BB может отключить расписание, если чат указан получателем.',
-  scheduleMaySendToArchivedChat: 'Расписание продолжит запускаться и может попытаться отправить сообщение в архивный чат',
+
   scheduleNotLinked: 'Расписание не привязано',
-  schedulePaused: 'Расписание на паузе.',
+
   scheduleTimeUnknown: 'Время уточняется',
-  scriptMayKeepRunning: 'Сценарий может продолжить запуски после архивации чата.',
+
   selectionTooLong: 'Выделение слишком длинное. Выделите более короткий фрагмент.',
   sendToPal: 'Отправить {name}',
   sendingHandoff: 'Передача…',
@@ -1719,7 +1702,7 @@ export const ru = {
   watch: 'Наблюдение',
   watchError: 'Ошибка наблюдения',
   watchLens: 'Дозор',
-  watchNotLinked: 'Наблюдение не привязано.',
+
   watchPaused: 'Наблюдение на паузе',
   whatToDoWithContext: 'Что сделать с контекстом?',
   whatToDoWithMessage: 'Что сделать с этим сообщением?',
@@ -1748,7 +1731,7 @@ export const ru = {
   accessDenied: 'Доступ запрещён.',
   activateRoutine: 'Активировать рутину',
   activateSchedule: 'Активировать расписание',
-  activeState: 'Активно',
+
   addAllowedThread: 'Добавить',
   addMemoryBlock: 'Добавить блок',
   addNote: 'Добавить заметку',
@@ -1761,19 +1744,18 @@ export const ru = {
   allProviders: 'Все провайдеры',
   applyBlueprintToPal: 'Применить изменения к «{name}»',
   automationAlreadyLinked: 'Automation уже привязана к другому профилю.',
-  automationBindingInvalid: 'Привязка или запись повреждена',
-  automationDirectMatch: 'Чат указан получателем',
+
   automationEnabled: 'Включена',
-  automationNotFound: 'Automation не найдена',
+
   automationProject: 'Проект Automation',
-  automationScriptMatch: 'Сценарий отправляет в этот чат',
+
   automationSettingsRejected: 'Automations отклонил параметры расписания или исполнения.',
-  automationsIncompatible: 'Несовместимая версия Automations',
+
   automationsLoadFailed: 'Не удалось загрузить Automation.',
   automationsMatchingChat: 'Подходящие для этого чата',
-  automationsUnavailable: 'Automations недоступен',
+
   automationTargetChanged: 'Получатель или режим Automation изменился. Проверьте привязку.',
-  automationUpdatedAt: 'Обновлено {time}',
+
   autonomy: 'Автономность',
   autonomyAvailabilityFailed: 'Не удалось проверить проект и машину для L2 и L3.',
   autonomyGitRequired: 'Для L2 и L3 нужен Git-проект с доступным checkout.',
@@ -1832,7 +1814,7 @@ export const ru = {
   chooseInterview: 'Выберите интервью',
   choosePalValidation: 'Выберите помощника.',
   chooseProject: 'Выберите проект',
-  chooseProjectToSearch: 'Совпадений нет. Выберите проект для ручного поиска.',
+
   commandCopied: 'Команда скопирована.',
   composerChangedModel: 'BB изменил модель при открытии композера. Проверьте выбор перед отправкой.',
   confirmAutoLaunch: 'Подтверждаю, что помощник сможет сам запускать рабочие треды в этом проекте.',
@@ -1872,12 +1854,12 @@ export const ru = {
   deleteTemplate: 'Удалить шаблон',
   description: 'Описание',
   desktop: 'Десктоп',
-  discardEdits: 'Отменить правки',
+
   dryRun: 'Тестовый прогон',
   dryRunInProgress: 'Тестовый прогон выполняется…',
   dryRunReconnecting: 'Ожидаем отчёт. Связь прервалась, повторяем запрос.',
   dryRunReport: 'Отчёт тестового прогона',
-  dryRunStartFailed: 'Не удалось запустить тест. Повторите запрос.',
+
   dryRunWouldNotSend: 'Уведомлений не будет',
   dryRunWouldSend: 'Было бы отправлено: {count}',
   duration: 'Длительность',
@@ -1894,7 +1876,7 @@ export const ru = {
   enableSchedule: 'Включить расписание',
   endTime: 'Конец',
   exactModelAndLaunchSettings: 'Точная модель и параметры запуска',
-  executionHost: 'Машина исполнения',
+
   fieldContent: 'Содержимое',
   fieldKey: 'Ключ',
   fieldTitle: 'Заголовок',
@@ -1903,7 +1885,7 @@ export const ru = {
   futureRunDate: 'Укажите будущую дату запуска.',
   githubLoadFailed: 'Не удалось получить данные GitHub.',
   githubTargets: 'Цели GitHub',
-  goToReport: 'К отчёту',
+
   handoffSelectionChanged: 'Выделение не совпало с исходным текстом. Можно отдельно предпросмотреть целое сообщение.',
   hourly: 'Каждый час',
   inactive: 'Неактивен',
@@ -1934,18 +1916,17 @@ export const ru = {
   interviewWillDraftBlueprint: 'Интервьюер соберёт черновик помощника здесь, как только прояснит задачу.',
   interviewWithoutBlueprint: 'У этого интервью нет черновика.',
   invalidHandoffComment: 'Введите комментарий от 1 до 2000 символов.',
-  keepWatchTarget: 'Оставьте хотя бы одну цель наблюдения.',
-  lastCheck: 'Последняя проверка',
+
   latestOutcome: 'Последний исход',
-  latestOutcomeUnavailable: 'Последний исход недоступен',
+
   launchInProgress: 'Запуск уже выполняется.',
   launchLimits: 'Лимиты запуска',
   legacyRoutine: 'Унаследовано',
-  legacyWatchSettings: 'Настройки прежнего bb Watch',
+
   liftAutonomyRestriction: 'Снять ограничение',
   link: 'Привязать',
   linkAutomation: 'Привязать Automation',
-  linkAutomationNamed: 'Привязать {name}',
+
   linkedWatcher: 'Подключённый наблюдатель',
   liveRunCreatesSnapshot: 'Рабочий запуск создаст первый снимок',
   loadBlueprintRevision: 'Загрузить ревизию {revision}',
@@ -1959,16 +1940,15 @@ export const ru = {
   loadingPushSettings: 'Загрузка настроек уведомлений…',
   loadingRoutines: 'Загрузка рутин…',
   loadingRuns: 'Загрузка запусков…',
-  loadingTargetList: 'Загрузка списка…',
+
   loadingTemplates: 'Загрузка шаблонов…',
-  loadingWatch: 'Загрузка наблюдения…',
+
   loopProtectionHours: 'Окно защиты от повторов, ч',
   lowQuotaAction: 'При низкой квоте',
   manually: 'Вручную',
   manualOrPreset: 'Вручную / из пресета',
   manualRunOutcome: 'Ручной запуск · {outcome}',
-  manualSelection: 'Выбор вручную',
-  matchingAutomationsLoadFailed: 'Не удалось загрузить подходящие Automation.',
+
   memoryBlockNumber: 'Блок {number}',
   memoryBlocks: 'Блоки памяти',
   memoryBlocksInContext: 'В контекст вошло {included} из {total}',
@@ -2006,13 +1986,13 @@ export const ru = {
   newRoutine: 'Новая рутина',
   newRoutineSeed: 'Новая заготовка',
   nextPage: 'Следующая страница',
-  noChecksYet: 'Проверок ещё не было',
+
   noMatchingAutomations: 'Подходящие Automation не найдены.',
   none: 'нет',
   noNotificationsYet: 'Уведомлений пока нет',
-  noPalChat: 'У помощника пока нет чата',
+
   noPalRoutines: 'У помощника пока нет рутин.',
-  noProjectAutomationMatches: 'В проекте нет подходящих Automation.',
+
   noQuietHours: 'Без тихих часов',
   noRunsYet: 'Пока нет запусков',
   noRunsYetPeriod: 'Запусков пока нет.',
@@ -2028,7 +2008,7 @@ export const ru = {
   notes: 'Заметки',
   once: 'Один раз',
   oneOffAction: 'Разовое действие',
-  oneOffCheckKeepsPaused: 'Это разовая проверка. Расписание останется на паузе.',
+
   oneOffPromptRequired: 'Введите промпт для разового действия.',
   oneOffRunDateExpired: 'Дата разового запуска истекла. Укажите новую дату.',
   onSchedule: 'По расписанию',
@@ -2055,7 +2035,7 @@ export const ru = {
   palWorkThread: 'Рабочий тред помощника',
   partialResults: 'Доступна часть результатов.',
   pauseAction: 'На паузу',
-  pauseSchedule: 'Пауза',
+
   personalTemplateCopy: 'Личная копия шаблона',
   phone: 'Телефон',
   phoneNotifications: 'Уведомления на телефон',
@@ -2138,7 +2118,7 @@ export const ru = {
   rejectLaunch: 'Отклонить запуск',
   releases: 'Релизы',
   releasesForRepo: 'Релизы {repo}',
-  reloadTargetListDiscardEdits: 'Загрузить текущий список и сбросить правки',
+
   removeAllowedThread: 'Удалить',
   removeChange: 'Убрать изменение',
   removePrTarget: 'Удалить PR {repo}#{number}',
@@ -2154,7 +2134,7 @@ export const ru = {
   retryBlueprintApply: 'Повторить применение',
   retryInterviewArchive: 'Повторить архивацию',
   retryLoad: 'Повторить загрузку',
-  retryLoadProjects: 'Повторить загрузку проектов',
+
   retrySearch: 'Повторить поиск',
   retrySetup: 'Повторить настройку',
   syncExecution: 'Синхронизировать с моделью чата',
@@ -2185,9 +2165,9 @@ export const ru = {
   rpcLimitReached: 'Достигнут лимит.',
   rpcUnavailable: 'Сервис сейчас недоступен.',
   runHistory: 'История запусков',
-  runHistoryEmpty: 'История пока пуста.',
+
   runHistoryLoadFailed: 'Не удалось загрузить историю.',
-  runHistoryUnavailable: 'История прогонов недоступна.',
+
   runNow: 'Запустить сейчас',
   runOutcomeShowReason: '{outcome} · показать причину',
   saveAsNewNote: 'Сохранить как новую заметку',
@@ -2196,20 +2176,20 @@ export const ru = {
   saveNote: 'Сохранить заметку',
   savePersonalCopy: 'Сохранить личную копию',
   saveRoutineSeed: 'Сохранить заготовку',
-  saveTargetList: 'Сохранить список',
+
   saveTemplate: 'Сохранить шаблон',
   schedule: 'Расписание',
-  scheduleActiveLabel: 'Расписание активно',
+
   scheduleOnActivation: 'Расписание при активации',
-  schedulePausedLabel: 'Расписание на паузе',
+
   searchingAutomations: 'Поиск Automation…',
-  searchResultsUnavailable: 'Часть результатов поиска недоступна.',
+
   seedName: 'Название заготовки',
   seeds: 'Заготовки',
   seedScheduleUnset: 'Расписание ещё не задано',
   selectInterview: 'Выбрать интервью',
   sendDestination: 'Куда отправить',
-  sendFirstMessageToLinkWatch: 'Отправьте первое сообщение, чтобы привязать наблюдение.',
+
   sendTestNotification: 'Отправить проверку',
   serviceTier: 'Уровень обслуживания',
   setOnActivation: 'Задать при активации',
@@ -2238,7 +2218,7 @@ export const ru = {
   timezoneUnset: 'Часовой пояс не задан',
   type: 'Тип',
   unarchiveBeforeAdapt: 'Чтобы начать адаптацию, верните помощника из архива.',
-  unassigned: 'Не назначен',
+
   unknownCount: 'неизвестно',
   unlink: 'Отвязать',
   unlinked: 'Не привязано',
@@ -2257,7 +2237,7 @@ export const ru = {
   verifyBlueprintResult: 'Сверить результат',
   verifyLaunch: 'Сверить запуск',
   verifyOperation: 'Сверить операцию',
-  watchActionUnconfirmed: 'Не удалось подтвердить действие. Повторите запрос.',
+
   watchConfigInvalid: 'Некорректная конфигурация наблюдения.',
   branchCommits: 'Коммиты ветки',
   branchName: 'Ветка',
@@ -2267,15 +2247,11 @@ export const ru = {
   tags: 'Теги',
   watcherVsRitualHint: 'Наблюдатель — детерминированный GitHub-скрипт без LLM. Ритуал — запланированный LLM-запуск в корневом чате помощника.',
   watcher: 'Наблюдатель',
-  watchLoadFailed: 'Не удалось загрузить наблюдение.',
+
   watchSnapshotInvalid: 'Некорректный снимок наблюдения.',
   watchTargetInvalid: 'Укажите репозиторий в формате owner/repo и номер PR для цели этого типа. Проверьте повторы и лимиты списка.',
   watchTargetRequired: 'Добавьте хотя бы одну корректную цель наблюдения.',
-  watchTargets: 'Цели наблюдения',
-  watchTargetsEditingUnavailable: 'Редактирование списка недоступно.',
-  watchTargetsLoadFailed: 'Не удалось загрузить цели наблюдения.',
-  watchTargetsReloadFailed: 'Не удалось перечитать список. Ваши правки сохранены в форме.',
-  watchTargetsSaveUnconfirmed: 'Не удалось подтвердить сохранение списка. Повторите запрос.',
+
   web: 'Веб',
   weekdaysAtNine: 'По будням в 09:00',
   wholeNumberRange: '«{label}» — укажите целое число от {min} до {max}.',
@@ -2292,7 +2268,7 @@ export function t(locale: Locale, key: MessageKey, params?: Parameters<Translate
 const rpcErrorKeys = {
   NOT_FOUND: 'notFound',
   NO_THREAD: 'openChatFirst',
-  UNBOUND: 'watchNotLinked',
+  UNBOUND: 'scheduleNotLinked',
   ALREADY_BOUND: 'automationAlreadyLinked',
   CONFLICT: 'rpcConflict',
   BUSY: 'operationBusy',

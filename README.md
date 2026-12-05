@@ -4,7 +4,7 @@ Pals gives you persistent, named AI assistants in BB. Each Pal has its own chat,
 
 ![Studio on a calm day, with Pal cards and upcoming routines](docs/pals-studio-calm.png)
 
-> Current release: **0.8.4** — operational reliability, Windows-compatible GitHub watcher execution, transparent run diagnostics, ritual model synchronization, and zero-blindness Today/sidebar health.
+> Current release: **0.9.1** — SQLite-first routines, the legacy 0.5.0 bb Watch pilot removed, safer autonomy loop controls, and deterministic migration of old watcher bindings.
 
 ## Install in BB
 
@@ -38,7 +38,7 @@ bb pals routine add-watcher <palId> --name "bb PR #123" \
 bb pals routine dry-run <palId> <routineId> --json
 ```
 
-The CLI also supports `show`, `start`, scheduled rituals, memory blocks, and the existing `watch run` / `watch-ingest` automation entrypoints. `bb pals show` includes the read-only `allowedTellThreads` autonomy list; users edit that list only in the Pals UI.
+The CLI also supports `show`, `start`, scheduled rituals, memory blocks, and the live `watch run` automation entrypoint. `bb pals show` includes the read-only `allowedTellThreads` autonomy list; users edit that list only in the Pals UI.
 
 ## Key capabilities
 
@@ -47,7 +47,7 @@ The CLI also supports `show`, `start`, scheduled rituals, memory blocks, and the
 - **Persistent Pals.** Each Pal has a hidden root chat. Reach it from the right rail or the fixed **Pals** thread inspector tab. Hand off a message or thread with context, or use the native `@Pals` mention provider.
 - **Assistant Constructor.** Open `/new` to build a Pal or adapt a profile from one of six built-in templates or your own. The model advisor helps you choose an available provider and model.
 - **SOP and curated memory.** Curate up to 32 memory blocks. The injected memory budget is 3,000 UTF-16 code units, with 8,192 for the SOP and memory combined. Applying changes to an existing root chat can require a confirmed BB `clearContext` reset. Pals reports whether session freshness is confirmed.
-- **SQLite routines and watchers.** Schedule rituals or GitHub watchers, edit release and PR targets, and preview changes with a dry run. BB Automations invokes watcher runs through `bb pals watch run`. The legacy bb Watch pilot is disabled by default.
+- **SQLite routines and watchers.** Schedule rituals or GitHub watchers, edit release and PR targets, and preview changes with a dry run. BB Automations invokes watcher runs through `bb pals watch run`. Pals 0.9.1 migrates any remaining pre-0.6 binding into a first-class legacy routine and removes the obsolete pilot control plane.
 - **Controlled autonomy.** L0 observes, L1 proposes, and L2 runs bounded diagnostics through a two-stage claim in an isolated `git-worktree`. On L1, a Pal may use `bb thread tell` only with target thread IDs explicitly approved under **Allowed target threads** in its autonomy settings, even in a non-Git project. The `worktree-guard` tripwire detects changes outside the permitted scope. L3 uses `action-approval` for scoped Git and PR actions, including commits. Emergency Pause blocks every autonomous message while leaving manual chats available, and the Decision Journal records autonomy decisions.
 
 ![Studio showing an L3 approval with a PR and head SHA, an active L2 diagnostic, and a completed result with a PR](docs/pals-studio-active.png)
@@ -56,7 +56,7 @@ The CLI also supports `show`, `start`, scheduled rituals, memory blocks, and the
 
 ## Requirements
 
-- BB 0.50.1 or newer
+- BB 0.51.0 or newer
 - `@get-bb/plugin-sdk` 0.6.216 or newer
 - Node.js 24 or newer for local development
 - GitHub CLI (`gh`) with access to the relevant repositories for GitHub watchers and PR actions

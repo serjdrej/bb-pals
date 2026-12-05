@@ -315,6 +315,35 @@ test('bot-to-bot ping-pong stops after consecutive tells without human activity'
   assert.equal(items[0].outcome, 'rejected');
 });
 
+test('the first reply of a bot pair is free; the loop guard trips on the next same-direction tell', async t => {
+  const h = await fixture(t);
+  const other = makeThread('thr_reply_pal', { projectId: target.projectId });
+  h.rows.push(other);
+  h.db.prepare('INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,root_thread_id,autonomy_level,autonomy_egress_scope) VALUES (?,?,?,?,?,?,?,?)')
+    .run('asst_reply', 'Reply', 'SOP', '{}', 1, other.id, 'L3', 'any');
+  h.db.prepare("UPDATE assistant_profiles SET autonomy_level='L3',autonomy_egress_scope='any' WHERE id=?").run(assistantId);
+  const toOther = { initiator: 'agent', senderThreadId: h.root.id, thread: other, experimental_submission: null, originPluginId: null };
+  const toRoot = { initiator: 'agent', senderThreadId: other.id, thread: h.root, experimental_submission: null, originPluginId: null };
+  // Regression: the first B→A reply must not trip the loop guard even after two A→B tells,
+  // because the reply direction itself has no prior tells.
+  assert.equal(await h.answer(toOther), 'proceed');
+  assert.equal(await h.answer(toOther), 'proceed');
+  assert.equal(await h.answer(toRoot), 'proceed');
+  // The accumulated exchange (forward > 0, backward > 0, total >= maxConsecutiveBotTells)
+  // makes the next A→B tell a loop.
+  assert.equal(await h.answer(toOther), 'reject');
+  const { items } = await h.rpc('decisionList', { action: 'egress', policy: 'egress_loop' });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].outcome, 'rejected');
+  assert.equal(items[0].threadId, other.id);
+  assert.equal(items[0].metadata.senderThreadId, h.root.id);
+  assert.equal(items[0].metadata.targetAssistantId, 'asst_reply');
+  const allowed = await h.rpc('decisionList', { action: 'egress', outcome: 'allowed' });
+  assert.equal(allowed.items.length, 3);
+  assert.ok(allowed.items.some(item => item.threadId === h.root.id && item.metadata.senderThreadId === other.id &&
+    item.metadata.targetAssistantId === assistantId));
+});
+
 test('a direct child thread is tellable on L1+ but not on L0, tripped or paused', async t => {
   const h = await fixture(t);
   const child = makeThread('thr_own_child', { parentThreadId: h.root.id, projectId: h.root.projectId });

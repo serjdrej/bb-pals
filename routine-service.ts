@@ -15,7 +15,8 @@ import { readGlobalAutonomy } from './autonomy-service.ts';
 import { routineId, routineSpec, routineTrigger, watchTarget, watchTargetCount,
   type RoutineSpec, type RoutineView, type RpcData, type RpcFailure, type RpcInput, type WatchConfig, type WatchTarget } from './rpc.ts';
 import { collect, compare, parseConfig, parseSnapshot, snapshotReleases } from './watcher-engine.ts';
-import { runWatchGh, watchInboxEvent, type watchService } from './watch-service.ts';
+import { runWatchGh } from './github-cli.ts';
+import { watchInboxEvent } from './watch-evaluator.ts';
 
 type Adapter = ReturnType<typeof automationsAdapter>;
 type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>;
@@ -168,27 +169,24 @@ function expose<T>(value: T) {
 }
 
 export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, adapter: Adapter, invalidate: Invalidate, {
-  github = runWatchGh, now = Date.now, legacyBusy = (_id: string) => false, onWatcherCommit, onOperationFinished, confirmedRoots, pilotVersion,
-}: { github?: typeof runWatchGh; now?: () => number; legacyBusy?: (id: string) => boolean; onWatcherCommit?: () => void;
+  github = runWatchGh, now = Date.now, profileBusy = (_id: string) => false, onWatcherCommit, onOperationFinished, confirmedRoots,
+}: { github?: typeof runWatchGh; now?: () => number; profileBusy?: (id: string) => boolean; onWatcherCommit?: () => void;
   onOperationFinished?: (assistantId: string) => void;
-  pilotVersion: ReturnType<typeof watchService>['pilotVersion'];
   confirmedRoots: (threads: Thread[]) => Promise<Map<string, Thread>> }, getLocale = defaultServerLocale) {
   const active = new Set<string>();
   const dry = new Map<string, DryJob>();
   const readOp = db.prepare('SELECT * FROM assistant_routine_ops WHERE request_id=?');
   const pending = db.prepare("SELECT * FROM assistant_routine_ops WHERE routine_id=? AND state<>'done'");
   const snapshots = db.prepare('SELECT * FROM assistant_watcher_state WHERE routine_id=?');
-  const readProfile = db.prepare('SELECT root_thread_id, watch_project_id, watch_automation_id FROM assistant_profiles WHERE id=?');
+  const readProfile = db.prepare('SELECT root_thread_id FROM assistant_profiles WHERE id=?');
   const ownerOfPair = db.prepare('SELECT id, assistant_id FROM assistant_routines WHERE project_id=? AND automation_id=?');
-  const oldOwner = db.prepare('SELECT id FROM assistant_profiles WHERE watch_project_id=? AND watch_automation_id=?');
   const notify = (id: string) => invalidate(['routines', id]);
   const operation = (id: string) => readOp.get(id) as Operation | undefined;
   const unfinished = (id: string) => pending.get(id) as Operation | undefined;
   const watcherState = (id: string) => snapshots.get(id) as WatchState;
 
   function profile(id: string) {
-    const row = readProfile.get(id) as { root_thread_id: string | null; watch_project_id: string | null;
-      watch_automation_id: string | null } | undefined;
+    const row = readProfile.get(id) as { root_thread_id: string | null } | undefined;
     if (!row) throw new WatchFault('NOT_FOUND');
     return row;
   }
@@ -208,8 +206,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
 
   function assertFree(target: WatchTarget, row: StoredRoutine) {
     const existing = ownerOfPair.get(target.projectId, target.automationId) as { id: string } | undefined;
-    const old = oldOwner.get(target.projectId, target.automationId) as { id: string } | undefined;
-    if ((existing && existing.id !== row.id) || (old && (old.id !== row.assistant_id || row.kind !== 'legacy')))
+    if (existing && existing.id !== row.id)
       throw new WatchFault('ALREADY_BOUND');
   }
 
@@ -276,8 +273,6 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       AND state='done' AND action IN ('create','attach') ORDER BY updated_at DESC,rowid DESC LIMIT 1`)
       .get(row.id) as { result_json: string } | undefined : undefined;
     const target = pair(row);
-    const legacyWatch = row.kind === 'legacy' && target &&
-      (oldOwner.get(target.projectId, target.automationId) as { id: string } | undefined)?.id === row.assistant_id;
     return {
       assistantId: row.assistant_id, routineId: row.id, kind: row.kind, state: row.state, revision: row.revision,
       projectId: row.project_id || null, automationId: row.automation_id, spec,
@@ -287,7 +282,6 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         : spec?.trigger.triggerType === 'once' && spec.trigger.runAt <= now() && !a ? 'INVALID_AUTOMATION'
         : row.state === 'failed' ? (lastFailure && (JSON.parse(lastFailure.result_json) as RpcFailure).code) || 'UNBOUND' : null),
       actions, pendingRequestId: op?.request_id ?? null,
-      ...(legacyWatch ? { legacyWatch: true as const } : {}),
     };
   }
 
@@ -328,7 +322,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       readGlobalAutonomy(db).paused) throw new WatchFault('BUSY', 'Сначала снимите общую паузу.');
     if ([...dry.values()].some(job => job.expires > now() && job.requestId === input.requestId))
       throw new WatchFault('CONFLICT');
-    if (!insideArchive && legacyBusy(input.assistantId)) throw new WatchFault('BUSY');
+    if (!insideArchive && profileBusy(input.assistantId)) throw new WatchFault('BUSY');
     profile(input.assistantId);
     let id: string;
     if ('routineId' in input) {
@@ -408,16 +402,6 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     db.prepare(`UPDATE assistant_routines SET state=?,automation_id=?,external_fingerprint=?,
       desired_config_json=?,revision=revision+1,updated_at=? WHERE id=?`)
       .run(state, a?.id ?? null, a ? fingerprint(a) : null, serial, now(), row.id);
-    if ((state === 'detached' || state === 'deleted') && row.kind === 'legacy') {
-      // v6 represents a partial v5 pair without an external ID. Failed attach
-      // attempts are separate rows and must never clear the v5 binding.
-      db.prepare(`UPDATE assistant_profiles SET watch_project_id=NULL,watch_automation_id=NULL,watch_revision=watch_revision+1
-        WHERE id=? AND (watch_project_id IS NOT NULL OR watch_automation_id IS NOT NULL)
-          AND coalesce(watch_project_id,'')=? AND (CASE WHEN watch_project_id IS NOT NULL THEN watch_automation_id END) IS ?
-          AND (? IS NOT NULL OR NOT EXISTS (
-          SELECT 1 FROM assistant_routine_ops WHERE routine_id=? AND action='attach'
-        ))`).run(row.assistant_id, row.project_id, row.automation_id, row.automation_id, row.id);
-    }
     // Compute the view with the operation already settled, in the same commit.
     const result = view(readRoutine(db, row.id)!, a, null, false);
     markDone(op, expose(result));
@@ -658,7 +642,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const a = await getAutomation(target);
     if (row.external_fingerprint && row.external_fingerprint !== fingerprint(a)) throw new WatchFault('CONFLICT');
     await checkRecipient(row, a, true);
-    const result = { run: await adapter.run(target, op.request_id, row.kind === 'watcher' || !!pilotVersion(a)) };
+    const result = { run: await adapter.run(target, op.request_id, row.kind === 'watcher') };
     markDone(op, expose(result));
     return result;
   }
@@ -666,7 +650,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   async function process<T>(op: Operation, insideArchive = false): Promise<T> {
     if (op.state === 'done') return completed<T>(op);
     const row = readRoutine(db, op.routine_id)!;
-    if (active.has(row.id) || (!insideArchive && legacyBusy(row.assistant_id))) throw new WatchFault('BUSY');
+    if (active.has(row.id) || (!insideArchive && profileBusy(row.assistant_id))) throw new WatchFault('BUSY');
     active.add(row.id);
     const intent = JSON.parse(op.intent_json) as Intent;
     try {
@@ -898,12 +882,11 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   }
 
   function removeForProfileDeletion(assistantId: string) {
-    const p = readProfile.get(assistantId) as ReturnType<typeof profile> | undefined;
-    if (p?.watch_automation_id || db.prepare(`SELECT 1 FROM assistant_routines r
+    if (db.prepare(`SELECT 1 FROM assistant_routines r
       WHERE r.assistant_id=? AND (r.automation_id IS NOT NULL OR r.state IN ('pending','uncertain') OR EXISTS (
         SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state<>'done'
-      )) LIMIT 1`).get(assistantId))
-      throw new WatchFault('CONFLICT', 'Сначала разберите привязки рутин помощника.');
+      )) LIMIT 1`).get(assistantId)
+    ) throw new WatchFault('CONFLICT', 'Сначала разберите привязки рутин помощника.');
     db.prepare('DELETE FROM assistant_routines WHERE assistant_id=?').run(assistantId);
   }
 
@@ -1025,8 +1008,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     get: (input: Key) => refreshView(owned(input)),
     create: (input: RpcInput<'routineCreate'>) => mutate(input, { action: 'create', spec: input.spec }),
     reserveCreateInTransaction,
-    async catalog(assistantId: string, target: { projectId: string; repo: string; number?: number } | undefined,
-      legacyConfig: (assistantId: string, binding: WatchTarget) => Promise<WatchConfig | undefined>) {
+    async catalog(assistantId: string, target: { projectId: string; repo: string; number?: number } | undefined) {
       const rows = db.prepare(`SELECT * FROM assistant_routines WHERE assistant_id=? AND state NOT IN ('detached','deleted')
         ORDER BY created_at,id`).all(assistantId) as StoredRoutine[];
       const repo = target?.repo.toLowerCase();
@@ -1034,7 +1016,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         const spec = specOf(row), binding = row.kind === 'legacy' ? pair(row) : null;
         const [legacy, config] = await Promise.all([
           binding ? refreshView(row) : null,
-          binding ? legacyConfig(assistantId, binding) : spec?.kind === 'watcher' ? spec.watchConfig : undefined,
+          spec?.kind === 'watcher' ? spec.watchConfig : undefined,
         ]);
         const v2 = config?.version === 2 ? config : null;
         const repoTarget = (values: string[]) => values.some(value => value.toLowerCase() === repo);
@@ -1060,7 +1042,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if (!target || finished(row)) throw new WatchFault('UNBOUND');
       const a = await getAutomation(target);
       if (row.external_fingerprint && row.external_fingerprint !== fingerprint(a)) throw new WatchFault('CONFLICT');
-      return adapter.runs(target, row.kind === 'watcher' || !!pilotVersion(a), input.cursor);
+      return adapter.runs(target, row.kind === 'watcher', input.cursor);
     },
     dryStart, dryGet,
     detach: (input: RpcInput<'routineDetach'>) => mutate(input, { action: 'detach' }),

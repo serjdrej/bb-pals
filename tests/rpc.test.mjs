@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import { RE2 } from 're2-wasm';
 import Ajv2020 from 'ajv/dist/2020.js';
 import {
-  assistantAvatar, assistantTemplate, assistantsRpc, blueprintSchema, blueprintSet, dryReport, dryRunState, normalizeAllowedTellThreads,
-  parseAllowedTellThreadsJson, rpcFailure, tellThreadIdPattern, runView, watchAlert, watchConfig, watchErrorCode, watchView,
+  assistantAvatar, assistantTemplate, assistantsRpc, blueprintSchema, blueprintSet, dryReport, normalizeAllowedTellThreads,
+  parseAllowedTellThreadsJson, rpcFailure, routineView, tellThreadIdPattern, runView, watchAlert, watchConfig, watchErrorCode,
 } from '../rpc.ts';
 import { z } from 'zod';
 import { handoffEligibilityInput, handoffPrepareInput, handoffSendInput, templateExportSelection, templatePreviewInput,
@@ -24,7 +24,7 @@ const initialProfile = { profileRevision: 0, templateId: null, onboardingState: 
 
 test('pause, quota and session RPC schemas are strict and preserve JSON on the wire', () => {
   const requestId = 'a931020b-9872-45ac-a8ca-00669fa640a7';
-  const routineId = 'pilot:' + assistantId;
+  const routineId = 'routine_' + 'a'.repeat(32);
   const pause = { paused: true, epoch: 1, revision: 1, pausedAt: 50, activeAutonomousCount: 0,
     routines: [{ routineId, assistantId, wasEnabled: true, pauseResult: 'paused', resumedAt: null }] };
   const desiredDigest = 'a'.repeat(64);
@@ -85,7 +85,7 @@ test('routine automation lastError accepts exactly 240 chars and rejects 241', (
   assert.equal(assistantsRpc.routineGet.output.safeParse({ ok: true, data: tooLong }).success, false);
 });
 
-test('migration #12 adds egress policy columns and preserves thirteen pinned hashes', () => {
+test('migration #13 detaches bound watch targets into legacy routines and preserves fourteen pinned hashes', () => {
   const hashes = [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
@@ -100,18 +100,20 @@ test('migration #12 adds egress policy columns and preserves thirteen pinned has
     '7ddfd905994542008f555cb97dc73ba3ad395cccdec9470af267db66c1ef7796',
     '5e4ceafd8067d60625ea70effd1de42e6e83ea4fccac653b298642a5eac195e0',
     '99fa95e37c2bd962ed5fdbb86d77e53ca64244ea5c43250378c9f0781c4d83b1',
+    '80f082f3b3234d38d0d6632936e361601313f55d6340d582e543f5f408a5c6a9',
   ];
   assert.deepEqual(storageMigrations.map(sql => createHash('sha256').update(sql).digest('hex')), hashes);
   const db = new DatabaseSync(':memory:');
   try {
     migrate(db, storageMigrations.slice(0, 8));
-    db.exec(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at) VALUES ('p','Profile','SOP','{}',1);
+    db.exec(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,updated_at,watch_project_id,watch_automation_id,watch_revision)
+      VALUES ('p','Profile','SOP','{}',1,2,'proj_watch','auto_watch',3);
       INSERT INTO assistant_root_sessions(assistant_id,root_thread_id,updated_at) VALUES ('p','thr_root',1);
       INSERT INTO assistant_memory_blocks(id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision)
       VALUES ('mu','p','note/user','User note','keep','user',1,1,1,1,0),
         ('ma','p','note/assistant','Pal note','suggest','assistant',0,0,1,1,0);
       INSERT INTO assistant_pause_routines(epoch, routine_id,assistant_id,was_enabled,pause_result,created_at)
-      VALUES (1,'pilot:p','p',1,'paused',1);`);
+      VALUES (1,'routine_p','p',1,'paused',1);`);
     migrate(db, storageMigrations);
     migrate(db, storageMigrations);
     assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
@@ -140,6 +142,12 @@ test('migration #12 adds egress policy columns and preserves thirteen pinned has
     for (const index of ['idx_routine_ops_updated', 'idx_autonomy_receipts_created', 'idx_template_receipts_created',
       'idx_watch_receipts_created', 'idx_push_deliveries_created'])
       assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name=?").get(index), index);
+    const legacy = db.prepare("SELECT * FROM assistant_routines WHERE assistant_id='p'").get();
+    assert.match(legacy.id, /^routine_[a-f\d]{32}$/);
+    assert.deepEqual([legacy.kind, legacy.project_id, legacy.automation_id, legacy.state, legacy.revision,
+      legacy.created_at, legacy.updated_at], ['legacy', 'proj_watch', 'auto_watch', 'ready', 0, 2, 2]);
+    assert.deepEqual({ ...db.prepare('SELECT watch_project_id,watch_automation_id,watch_revision FROM assistant_profiles WHERE id=?').get('p') },
+      { watch_project_id: null, watch_automation_id: null, watch_revision: 3 });
     const applied = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(row => row.statement_hash);
     assert.deepEqual(applied, hashes);
   } finally { db.close(); }
@@ -489,24 +497,26 @@ test('handoffEligibility accepts only a bounded JSON batch and returns strict pe
 
 const id = 'thr_bb-watch';
 const target = { projectId: 'proj_example', automationId: 'auto_example' };
-const watchBase = { id, revision: 0, target };
-const bound = { id, expectedRevision: 0 };
 const uuid = '86ad98cd-9d69-4553-9a85-062445b97bf7';
+const routineId = 'routine_' + 'a'.repeat(32);
+const routineKey = { assistantId, routineId };
+const routineCas = { ...routineKey, expectedRevision: 0, requestId: uuid };
 const candidate = { target, name: 'bb Watch', mode: 'script', enabled: true, match: 'watch-env' };
 const run = {
   id: 'arun_xxuq9mzduzu', startedAt: 100, finishedAt: 200, trigger: 'manual',
   status: 'skipped', outcome: 'quiet', count: null, exitCode: 0, summary: null,
 };
-const ready = {
-  ...watchBase, state: 'ready', name: 'bb Watch', enabled: true, mode: 'script',
-  trigger: { triggerType: 'schedule', cron: '0 9 * * *', timezone: 'Europe/Moscow' },
-  host: { id: null, label: 'Сервер BB' }, nextRunAt: 300, runs: [run], lastCompleted: run,
-  historyState: 'ready', capabilities: { control: true, dryRun: true, configRead: true, configWrite: false, inboxDelivery: false },
-  capabilityReason: 'Сценарий старой версии',
-  inboxDeliveryReason: 'Доставка во Входящие доступна после обновления сценария',
-};
 const config = { version: 1, releases: ['get-bb/bb'], pulls: [{ repo: 'get-bb/bb', number: 8037 }] };
-const etag = '0123456789abcdef'.repeat(4);
+const watcherSpec = { kind: 'watcher', name: 'bb Watch', projectId: target.projectId,
+  trigger: { triggerType: 'schedule', cron: '0 9 * * *', timezone: 'Europe/Moscow' }, enabled: true, watchConfig: config };
+const routine = {
+  ...routineKey, projectId: target.projectId, automationId: target.automationId,
+  kind: 'watcher', revision: 0, state: 'ready', spec: watcherSpec,
+  automation: { name: 'bb Watch', enabled: true,
+    trigger: { triggerType: 'schedule', cron: '0 9 * * *', timezone: 'Europe/Moscow' },
+    nextRunAt: 300, lastRunStatus: 'skipped', lastError: null },
+  health: null, actions: ['run', 'dry_run', 'detach', 'delete'], pendingRequestId: null,
+};
 const release = {
   kind: 'release', repo: 'get-bb/bb', url: 'https://github.com/get-bb/bb/releases/tag/v0.5.0', text: 'Вышел релиз.',
 };
@@ -515,8 +525,9 @@ const report = {
   baseline: 'existing', previousCheckedAt: '2026-11-24T06:00:00.000Z',
   targets: { releases: 1, pulls: 1 }, alerts: [release], wouldNotify: true,
 };
+const routineReport = { ...report, alerts: [{ ...release, importance: 'urgent' }] };
 const unavailable = { ok: false, code: 'UNAVAILABLE', message: 'Метод подключается на следующем шаге.', retryable: false };
-const archivePreview = { threadId: id, archived: false, visibleDependentCount: null, watch: 'unknown' };
+const archivePreview = { threadId: id, archived: false, visibleDependentCount: null };
 const archiveInput = { id, expectedThreadId: id, archived: true, confirmCascade: true };
 const archiveResult = { id, archived: true, affectedThreadIds: [id, 'thr_child'] };
 const owner = { assistantId };
@@ -574,16 +585,23 @@ const newMethods = [
   ['pushSettingsSave', pushSave, { revision: 3 }],
   ['pushStatus', {}, status],
   ['pushTest', owner, { channels: [] }],
-  ['watchGet', { id }, ready],
-  ['watchCandidates', { id, projectId: target.projectId }, { items: [candidate], partial: false }],
-  ['watchSetBinding', { ...bound, target }, { target, revision: 1 }],
-  ['watchBadges', { ids: [id, assistantId] }, { items: [{ id, paused: true, failed: true, stale: false }] }],
-  ['watchSetEnabled', { ...bound, enabled: false, expectedEnabled: true }, { enabled: false, nextRunAt: null }],
-  ['watchRunNow', { ...bound, requestId: uuid }, { run }],
-  ['watchDryRun', { ...bound, requestId: uuid }, { jobId: uuid }],
-  ['watchDryRunResult', { ...bound, jobId: uuid }, { state: 'done', report }],
-  ['watchConfigGet', bound, { config, etag: 'default', source: 'default', editable: true }],
-  ['watchConfigSave', { ...bound, config, expectedEtag: 'default' }, { config, etag }],
+  ['routineList', { assistantId }, [routine]],
+  ['routineGet', routineKey, routine],
+  ['routineCreate', { assistantId, requestId: uuid, spec: watcherSpec }, routine],
+  ['routineAttach', { assistantId, requestId: uuid, target }, { ...routine, kind: 'legacy', spec: null }],
+  ['routineUpdate', { ...routineCas, patch: { name: 'Renamed watch' } }, routine],
+  ['routineSetEnabled', { ...routineCas, enabled: false }, routine],
+  ['routineRunNow', routineCas, { run }],
+  ['routineHistory', routineKey, { runs: [run], nextCursor: null }],
+  ['routineDryStart', routineCas, { jobId: uuid }],
+  ['routineDryGet', { ...routineKey, jobId: uuid }, { state: 'done', report: routineReport }],
+  ['routineDetach', routineCas, routine],
+  ['routineDelete', { ...routineCas, confirm: true }, routine],
+  ['routineRetry', { ...routineKey, requestId: uuid }, routine],
+  ['routineSyncExecution', routineCas, routine],
+  ['routineCandidates', { id, projectId: target.projectId }, { items: [candidate], partial: false }],
+  ['routineBadges', { ids: [id, assistantId] }, { items: [{ assistantId: id, routineId,
+    enabled: true, paused: false, missing: false, conflict: false, attention: false }] }],
   ['cloneProfile', { id, draftId: `asst_${uuid}` }, { id: `asst_${uuid}` }],
   ['archivePreview', { id }, archivePreview],
   ['setArchived', archiveInput, archiveResult],
@@ -709,41 +727,38 @@ test('Result failures have the complete vocabulary and bounded safe message shap
   }
 });
 
-test('watch inputs check identifiers, revisions, UUIDs, badge limits and mutator fields', () => {
+test('routine candidate and badge inputs check identifiers, revisions and badge limits', () => {
   const reject = (name, input) => assert.equal(assistantsRpc[name].input.safeParse(input).success, false, JSON.stringify(input));
-  assert.deepEqual(assistantsRpc.watchCandidates.input.parse({ id }), { id });
-  assert.equal(assistantsRpc.watchSetBinding.input.parse({ ...bound, target: null }).target, null);
-  assert.deepEqual(assistantsRpc.watchBadges.input.parse({ ids: [] }), { ids: [] });
-  assert.equal(assistantsRpc.watchBadges.input.parse({ ids: Array.from({ length: 100 }, (_, i) => `thr_${i}`) }).ids.length, 100);
+  assert.deepEqual(assistantsRpc.routineCandidates.input.parse({ id }), { id });
+  assert.deepEqual(assistantsRpc.routineBadges.input.parse({ ids: [] }), { ids: [] });
+  assert.equal(assistantsRpc.routineBadges.input.parse({ ids: Array.from({ length: 100 }, (_, i) => `asst_${uuid.slice(0, 8)}-0000-4000-8000-${String(i).padStart(12, '0')}`) }).ids.length, 100);
   for (const projectId of ['prj_wrong', 'proj_', 'proj_has/slash', 'proj_' + 'x'.repeat(124)]) {
-    reject('watchCandidates', { id, projectId });
+    reject('routineCandidates', { id, projectId });
+    reject('routineAttach', { assistantId, requestId: uuid, target: { projectId, automationId: target.automationId } });
   }
   for (const automationId of ['run_wrong', 'auto_', 'auto_has space', 'auto_' + 'x'.repeat(124)]) {
-    reject('watchSetBinding', { ...bound, target: { ...target, automationId } });
+    reject('routineAttach', { assistantId, requestId: uuid, target: { ...target, automationId } });
   }
-  reject('watchSetBinding', { ...bound, target: { ...target, env: {} } });
-  reject('watchSetBinding', { ...bound, target: { projectId: target.projectId } });
+  reject('routineAttach', { assistantId, requestId: uuid, target: null });
+  reject('routineAttach', { assistantId, requestId: uuid, target: { ...target, env: {} } });
+  reject('routineAttach', { assistantId, requestId: uuid, target: { projectId: target.projectId } });
   for (const expectedRevision of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '1', undefined]) {
-    reject('watchConfigGet', { id, expectedRevision });
+    reject('routineSetEnabled', { ...routineKey, expectedRevision, requestId: uuid, enabled: false });
   }
-  reject('watchBadges', { ids: [id, id] });
-  reject('watchBadges', { ids: Array.from({ length: 101 }, (_, i) => `thr_${i}`) });
-  reject('watchBadges', { ids: ['thr_'] });
-  reject('watchSetEnabled', { ...bound, enabled: true });
-  reject('watchSetEnabled', { ...bound, enabled: true, expectedEnabled: 0 });
+  reject('routineBadges', { ids: [id, id] });
+  reject('routineBadges', { ids: Array.from({ length: 101 }, (_, i) => `thr_${i}`) });
+  reject('routineBadges', { ids: ['thr_'] });
+  reject('routineSetEnabled', { ...routineCas, enabled: 'yes' });
   for (const invalid of ['request-1', '00000000-0000-0000-0000-00000000000x', `asst_${uuid}`, undefined]) {
-    reject('watchRunNow', { ...bound, requestId: invalid });
-    reject('watchDryRun', { ...bound, requestId: invalid });
-    reject('watchDryRunResult', { ...bound, jobId: invalid });
+    reject('routineRunNow', { ...routineKey, expectedRevision: 0, requestId: invalid });
+    reject('routineDryStart', { ...routineKey, expectedRevision: 0, requestId: invalid });
+    reject('routineDryGet', { ...routineKey, jobId: invalid });
   }
-  for (const expectedEtag of [etag.toUpperCase(), 'sha1', etag.slice(1), 'DEFAULT', undefined]) {
-    reject('watchConfigSave', { ...bound, config, expectedEtag });
-  }
-  assert.equal(assistantsRpc.watchConfigSave.input.parse({ ...bound, config, expectedEtag: etag }).expectedEtag, etag);
 });
 
+
 test('candidate replies expose only the declared Automation fields and match reasons', () => {
-  const schema = assistantsRpc.watchCandidates.output;
+  const schema = assistantsRpc.routineCandidates.output;
   const response = (patch, partial = true) => ({ ok: true, data: { items: [{ ...candidate, ...patch }], partial } });
   for (const match of ['target-thread', 'watch-env', 'manual']) assert.deepEqual(schema.parse(response({ match })), response({ match }));
   assert.deepEqual(schema.parse(response({ updatedAt: 123 })), response({ updatedAt: 123 }));
@@ -753,31 +768,21 @@ test('candidate replies expose only the declared Automation fields and match rea
   assert.equal(schema.safeParse(response({}, 'yes')).success, false);
 });
 
-test('WatchView distinguishes all states and validates nested triggers, history, runs and capabilities', () => {
-  const unbound = { ...watchBase, target: null, state: 'unbound', hasThread: true };
-  assert.deepEqual(watchView.parse(unbound), unbound);
-  assert.equal(watchView.safeParse({ ...unbound, items: [] }).success, false);
-  for (const state of ['missing', 'invalid', 'unavailable', 'incompatible']) {
-    const view = { ...watchBase, state, message: 'Состояние недоступно.' };
-    assert.deepEqual(watchView.parse(view), view);
-    assert.equal(watchView.safeParse({ ...view, message: 'x'.repeat(301) }).success, false);
-    assert.equal(watchView.safeParse({ ...view, hasThread: true }).success, false);
+test('routineView distinguishes all states and validates nested triggers, automation details and actions', () => {
+  for (const state of ['draft', 'pending', 'waiting_root', 'ready', 'uncertain', 'failed', 'detached', 'deleted'])
+    assert.equal(routineView.parse({ ...routine, state }).state, state);
+  for (const patch of [
+    { state: 'paused' }, { revision: -1 }, { kind: 'pilot' }, { projectId: 'bad' }, { automationId: 'bad' },
+    { health: 'EACCES' }, { legacyWatch: false }, { actions: ['explode'] }, { pendingRequestId: 'x' },
+    { spec: { ...watcherSpec, extra: true } }, { spec: { ...watcherSpec, kind: 'ritual' } },
+    { automation: { ...routine.automation, url: 'https://example.com' } },
+    { automation: { ...routine.automation, trigger: { triggerType: 'once', runAt: -1 } } },
+    { automation: { ...routine.automation, lastError: 'x'.repeat(241) } },
+  ]) {
+    assert.equal(routineView.safeParse({ ...routine, ...patch }).success, false, JSON.stringify(patch));
   }
   const running = { ...run, status: 'running', outcome: 'running', finishedAt: null, exitCode: null };
-  const once = {
-    ...ready, enabled: false, mode: 'agent', trigger: { triggerType: 'once', runAt: 300 }, nextRunAt: null,
-    runs: [running], lastCompleted: null, historyState: 'unavailable', capabilityReason: null,
-  };
-  assert.deepEqual(watchView.parse(once), once);
-  for (const patch of [
-    { state: 'paused' }, { revision: -1 }, { nextRunAt: -1 }, { historyState: 'partial' },
-    { host: { ...ready.host, url: 'https://example.com' } },
-    { trigger: { ...ready.trigger, runAt: 200 } }, { trigger: { triggerType: 'once', runAt: -1 } },
-    { capabilities: { ...ready.capabilities, runNow: true } }, { capabilityReason: 'x'.repeat(301) },
-    { runs: [{ ...run, finishedAt: 1.25 }] }, { lastCompleted: { ...run, output: 'raw' } },
-  ]) {
-    assert.equal(watchView.safeParse({ ...ready, ...patch }).success, false, JSON.stringify(patch));
-  }
+  assert.deepEqual(runView.parse(running), running);
   for (const outcome of ['running', 'quiet', 'events', 'error', 'skipped', 'success']) {
     assert.equal(runView.parse({ ...run, outcome }).outcome, outcome);
   }
@@ -785,6 +790,16 @@ test('WatchView distinguishes all states and validates nested triggers, history,
     { status: 'cancelled' }, { trigger: 'system' }, { startedAt: -1 }, { count: 1.5 },
     { exitCode: '0' }, { summary: 'x'.repeat(301) }, { output: 'raw' },
   ]) assert.equal(runView.safeParse({ ...run, ...patch }).success, false, JSON.stringify(patch));
+});
+
+test('routineDryGet validates the running, done and failed job states', () => {
+  const dryGet = assistantsRpc.routineDryGet.output;
+  for (const state of [
+    { state: 'running' }, { state: 'done', report: routineReport }, { state: 'failed', code: 'TIMEOUT', message: 'Просрочено.' },
+  ]) assert.deepEqual(dryGet.parse({ ok: true, data: state }), { ok: true, data: state });
+  for (const state of [
+    { state: 'running', report: routineReport }, { state: 'done' }, { state: 'failed', code: 'timeout', message: 'bad status' },
+  ]) assert.equal(dryGet.safeParse({ ok: true, data: state }).success, false);
 });
 
 test('WatchConfig rejects invalid or duplicate targets, extra properties and out-of-range inputs', () => {
@@ -806,12 +821,6 @@ test('WatchConfig rejects invalid or duplicate targets, extra properties and out
 test('DryReport checks report variants, counts, timestamps, alert kinds and repository URL ownership', () => {
   const missing = { ...report, baseline: 'missing', previousCheckedAt: null, alerts: [], wouldNotify: false };
   assert.deepEqual(dryReport.parse(missing), missing);
-  for (const state of [
-    { state: 'running' }, { state: 'done', report }, { state: 'failed', code: 'TIMEOUT', message: 'Просрочено.' },
-  ]) assert.deepEqual(dryRunState.parse(state), state);
-  for (const state of [
-    { state: 'running', report }, { state: 'done' }, { state: 'failed', code: 'timeout', message: 'bad status' },
-  ]) assert.equal(dryRunState.safeParse(state).success, false);
   for (const patch of [
     { mode: 'live' }, { version: 2 }, { ok: false }, { checkedAt: 'now' }, { previousCheckedAt: -1 },
     { baseline: 'new' }, { targets: { releases: 11, pulls: 0 } }, { targets: { releases: 1, pulls: 31 } },
@@ -841,11 +850,15 @@ test('cloneProfile accepts a legacy source and requires a complete new assistant
 
 test('archivePreview and setArchived expose preview uncertainty and strictly typed cascade confirmation', () => {
   const preview = assistantsRpc.archivePreview.output;
-  for (const watch of ['enabled', 'paused', 'unbound', 'unknown']) {
-    const data = { ...archivePreview, watch, visibleDependentCount: 0 };
+  for (const state of ['enabled', 'paused', 'unbound', 'error']) {
+    const data = { ...archivePreview, routines: [{ routineId, name: 'bb Watch', state }], visibleDependentCount: 0 };
     assert.deepEqual(preview.parse({ ok: true, data }).data, data);
   }
-  for (const patch of [{ watch: 'scheduled' }, { visibleDependentCount: 0.5 }, { threadId: null }]) {
+  for (const patch of [
+    { routines: [{ routineId: 'x', name: 'bb Watch', state: 'enabled' }] },
+    { routines: [{ routineId, name: 'bb Watch', state: 'scheduled' }] },
+    { visibleDependentCount: 0.5 }, { threadId: null }, { watch: 'unbound' },
+  ]) {
     assert.equal(preview.safeParse({ ok: true, data: { ...archivePreview, ...patch } }).success, false);
   }
   const { input, output } = assistantsRpc.setArchived;

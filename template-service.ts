@@ -95,8 +95,7 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
   function projected(input: RpcInput<'templateSavePreview'>): RpcData<'templateSavePreview'> {
     const { assistantId, selection, includeTargets, modelMode, includePlacement } = input;
     const row = readProfile.get(assistantId) as { name: string; instructions: string; profile_revision: number;
-      instructions_revision: number; preferences_json: string; avatar_json: string | null;
-      watch_automation_id: string | null } | undefined;
+      instructions_revision: number; preferences_json: string; avatar_json: string | null } | undefined;
     if (!row) throw new WatchFault('NOT_FOUND');
     const selected = preferences.parse(JSON.parse(row.preferences_json));
     const avatar = row.avatar_json ? assistantAvatar.safeParse(JSON.parse(row.avatar_json)).data ?? null : null;
@@ -154,9 +153,6 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
         routines: [
           ...allRoutines.map(({ routine, spec }) => ({ id: routine.id, name: spec?.name ?? (routine.kind === 'legacy'
             ? text('Унаследованная Automation') : text('Рутина')), kind: routine.kind, unavailableReason: spec ? null : unavailableReason })),
-          ...(row.watch_automation_id && !routineRows.some(routine => routine.kind === 'legacy' &&
-            routine.automation_id === row.watch_automation_id)
-            ? [{ id: 'legacy-watch', kind: 'legacy' as const, name: text('Унаследованный bb Watch'), unavailableReason }] : []),
         ],
         seeds: allSeeds.map(({ seedId, seed }) => ({ id: seedId, kind: seed.kind, name: seed.name, unavailableReason: null })),
       },

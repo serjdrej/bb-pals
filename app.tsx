@@ -306,10 +306,20 @@ function Assistants({ subPath }: PluginNavPanelProps) {
     read: async signal => {
       const batches = [];
       for (let index = 0; index < watchBadgeIds.length; index += 100) batches.push(watchBadgeIds.slice(index, index + 100));
-      const results = await Promise.allSettled(batches.map(ids => rpc.call('watchBadges', { ids })));
+      const results = await Promise.allSettled(batches.map(ids => rpc.call('routineBadges', { ids })));
       if (signal.aborted) return;
-      setBadges(new Map(results.flatMap(result => result.status === 'fulfilled' && result.value.ok
-        ? result.value.data.items.map(badge => [badge.id, badge] as const) : [])));
+      const next = new Map<string, WatchBadge>();
+      for (const result of results) {
+        if (result.status !== 'fulfilled' || !result.value.ok) continue;
+        for (const item of result.value.data.items) {
+          const badge = next.get(item.assistantId) ?? { paused: false, failed: false, stale: false };
+          badge.paused ||= item.paused;
+          badge.failed ||= item.attention;
+          badge.stale ||= item.missing || item.conflict;
+          next.set(item.assistantId, badge);
+        }
+      }
+      setBadges(next);
     },
   });
 
@@ -629,9 +639,7 @@ export default definePluginApp(app => {
     id: 'handoff-message', title: t('en', 'handoffToPal'), icon: 'Bot',
     run(ctx) {
       const draft = handoffMessageSource(ctx);
-      // BB 0.50.x exposed the same panel controller as experimental_panel.
-      const panel = ctx.panel ?? (ctx as { experimental_panel?: typeof ctx.panel }).experimental_panel;
-      if (draft) openHandoff(draft.source, panel, draft.selectionTooLong);
+      if (draft) openHandoff(draft.source, ctx.panel, draft.selectionTooLong);
     },
   });
   app.slots.experimental_threadAction({
@@ -642,10 +650,8 @@ export default definePluginApp(app => {
       if (!data?.allowed(thread.id)) return null;
       const capturedFocus = data.focusThreadId;
       return { label: data.label, icon: 'Bot', run() {
-        // BB 0.50.x exposed the same panel controller as experimental_panel.
-        const panel = ctx.panel ?? (ctx as { experimental_panel?: typeof ctx.panel }).experimental_panel;
         openHandoff({ kind: 'thread', threadId: thread.id },
-          handoffMenuPanel(panel, thread.id, capturedFocus, data.focused.current));
+          handoffMenuPanel(ctx.panel, thread.id, capturedFocus, data.focused.current));
       } };
     },
   });

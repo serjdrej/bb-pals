@@ -86,8 +86,8 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
       const confirmed = confirmedDigest(previous);
       if (confirmed !== null && confirmed === target.digest && previous.pending_apply_at === null &&
         previous.content_digest === null) {
-        db.prepare('UPDATE assistant_root_sessions SET content_digest=?,updated_at=? WHERE assistant_id=?')
-          .run(target.contentDigest, now(), id);
+        db.prepare("UPDATE assistant_root_sessions SET content_digest=?,desired_digest=?,status='fresh',updated_at=? WHERE assistant_id=?")
+          .run(target.contentDigest, target.digest, now(), id);
         return;
       }
       if (confirmed !== null && confirmed !== target.digest && previous.pending_apply_at === null &&

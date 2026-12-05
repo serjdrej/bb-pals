@@ -289,8 +289,8 @@ test('profile export projects only selected portable fields and checks every sel
     preferences: { ...first.preferences, model: exactModel } });
   await h.call('start', { id: assistantId, request: composerRequest });
   const live = unwrap(await h.call('routineCreate', { assistantId, requestId: randomUUID(), spec: watcher }));
-  h.db.prepare('UPDATE assistant_profiles SET watch_automation_id=?,watch_project_id=? WHERE id=?')
-    .run('auto_legacy', projectId, assistantId);
+  h.db.prepare(`INSERT INTO assistant_routines (id,assistant_id,kind,project_id,automation_id,state,revision,created_at,updated_at)
+    VALUES ('routine_legacy',?,'legacy',?,'auto_legacy','ready',0,1,1)`).run(assistantId, projectId);
   h.db.prepare('UPDATE assistant_watcher_state SET snapshot_json=? WHERE routine_id=?')
     .run('{"privateBaseline":"internal_snapshot_value"}', live.routineId);
   await h.call('save', profileInput);
@@ -302,7 +302,7 @@ test('profile export projects only selected portable fields and checks every sel
   assert.deepEqual(initial.template.routines, []);
   assert.equal(Object.hasOwn(initial.template, 'defaultModel'), false);
   assert.equal(Object.hasOwn(initial.template, 'placement'), false);
-  assert.ok(initial.options.routines.some(item => item.id === 'legacy-watch' && item.unavailableReason));
+  assert.ok(initial.options.routines.some(item => item.id === 'routine_legacy' && item.unavailableReason));
   assert.equal((await h.call('templateSavePreview', { ...empty, memoryIds: [foreign.id] })).code, 'NOT_FOUND');
   const keep = initial.options.memory[0].id;
   const seedId = initial.options.seeds[0].id;
