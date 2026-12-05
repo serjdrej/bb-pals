@@ -723,3 +723,28 @@ test('configure handles a legacy oversized name, escaped Unicode and tied memory
   assert.ok(prompt.length <= 8192);
   assert.equal(view.usedPromptChars, prompt.length - prompt.indexOf(sop) - sop.length);
 });
+
+test('inboxBulkResolve closes only open non-urgent items and respects assistant filter', async t => {
+  const h = await setup(t);
+  await h.call('save', { ...profileInput, id: second, name: 'Second' });
+  const write = (assistantId, key, importance = 'normal') => writeInboxItem(h.db, {
+    assistantId, key, title: key, evidence: 'Evidence', source: 'watch', kind: 'event', importance,
+  }, 100).item;
+  const first = write(assistantId, 'bulk-first');
+  const urgent = write(assistantId, 'bulk-urgent', 'urgent');
+  const other = write(second, 'bulk-other');
+  const resolved = write(assistantId, 'bulk-resolved');
+  h.db.prepare("UPDATE assistant_inbox_items SET status='resolved' WHERE id=?").run(resolved.id);
+
+  const scoped = await h.rpc('inboxBulkResolve', { assistantId, includeUrgent: false, limit: 200 });
+  assert.deepEqual(scoped, { resolvedCount: 1 });
+  assert.equal((await h.item(first.id)).status, 'resolved');
+  assert.equal((await h.item(urgent.id)).status, 'open');
+  assert.equal((await h.item(other.id)).status, 'open');
+
+  const rest = await h.rpc('inboxBulkResolve', { limit: 200 });
+  assert.equal(rest.resolvedCount, 1);
+  assert.equal((await h.item(other.id)).status, 'resolved');
+  assert.equal((await h.item(urgent.id)).status, 'open');
+  assert.deepEqual(await h.rpc('inboxBulkResolve', {}), { resolvedCount: 0 });
+});

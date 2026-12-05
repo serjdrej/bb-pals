@@ -33,7 +33,7 @@ export function latestSettings<Saved, Current>(saved: Saved | undefined, current
 }
 
 export function approvalTargetDetails({ kind, target }: ApprovalParameters, locale: Locale = 'ru') {
-  return [target?.repo, target?.prNumber === undefined ? null : '#' + target.prNumber, target?.ref, target?.headSha,
+  return [target?.repo, target?.prNumber === undefined ? null : '#' + target.prNumber, target?.ref, target?.headSha ? shortSha(target.headSha) : null,
     kind === 'pr_merge' ? target?.mergeMethod ?? 'squash' : kind === 'pr_ready' ? t(locale, 'withoutMerging') : null]
     .filter(Boolean).join(' · ');
 }
@@ -944,4 +944,39 @@ export function watchBadge(badge?: WatchBadge, locale: Locale = 'ru') {
 
 export function automationUrl({ projectId, automationId }: WatchTarget) {
   return `/plugins/automations/automations/${encodeURIComponent(projectId)}/${encodeURIComponent(automationId)}`;
+}
+
+export function shortSha(value: string | null | undefined) {
+  return value && /^[0-9a-f]{7,40}$/i.test(value) ? value.slice(0, 7).toLowerCase() : value ?? '';
+}
+
+export function chunkIds<T>(ids: readonly T[], size = 50) {
+  if (!Number.isInteger(size) || size < 1) throw new Error('Chunk size must be a positive integer');
+  const chunks: T[][] = [];
+  for (let index = 0; index < ids.length; index += size) chunks.push(ids.slice(index, index + size));
+  return chunks;
+}
+
+type ScheduleMarkerBase = { nextRunAt: number };
+export type ScheduleMarkerCluster<T extends ScheduleMarkerBase> = {
+  at: number; position: number; count: number; items: T[];
+};
+
+/** Cluster timeline markers whose centers are closer than the axis percentage threshold. */
+export function clusterScheduleMarkers<T extends ScheduleMarkerBase>(rows: readonly T[], left: number, span: number, thresholdPercent = 4): ScheduleMarkerCluster<T>[] {
+  const sorted = [...rows].sort((a, b) => a.nextRunAt - b.nextRunAt);
+  const clusters: ScheduleMarkerCluster<T>[] = [];
+  for (const row of sorted) {
+    const position = 100 * (row.nextRunAt - left) / span;
+    const last = clusters[clusters.length - 1];
+    if (last && position - last.position < thresholdPercent) {
+      last.items.push(row);
+      last.count = last.items.length;
+      last.at = last.items[0].nextRunAt;
+      last.position = 100 * (last.items.reduce((sum, item) => sum + item.nextRunAt, 0) / last.items.length - left) / span;
+    } else {
+      clusters.push({ at: row.nextRunAt, position, count: 1, items: [row] });
+    }
+  }
+  return clusters;
 }

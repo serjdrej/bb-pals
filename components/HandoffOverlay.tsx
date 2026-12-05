@@ -9,6 +9,7 @@ import { assistantsRpc, type HandoffSource } from '../rpc.ts';
 import { t } from '../i18n.ts';
 import { handoffFocusedThread } from '../ui-logic.ts';
 import { HandoffComposer } from './HandoffComposer.tsx';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 
 export function openHandoff(source: HandoffSource, panel: ExperimentalPanelController | null,
   selectionTooLong?: true) {
@@ -48,30 +49,14 @@ export function HandoffOverlay() {
 function HandoffDialog() {
   const { locale, t } = useLocale();
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
-  return <div className="assistants-handoff-backdrop" onMouseDown={event => {
-      if (event.target === event.currentTarget) restoreHandoffFocus(overlayHandoff.close());
-    }}>
-    <div lang={locale} className="assistants-panel assistants-handoff-overlay bg-background text-foreground" role="dialog" aria-modal="true"
-      aria-label={t('handoffToPal')} onKeyDown={event => {
-        if (event.key === 'Escape' && !event.defaultPrevented) {
-          event.preventDefault();
-          restoreHandoffFocus(overlayHandoff.close());
-          return;
-        }
-        if (event.key !== 'Tab' || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
-        const controls = [...event.currentTarget.querySelectorAll<HTMLElement>(
-          'button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]',
-        )].filter(node => node.tabIndex >= 0 && !node.closest('[inert]') && !node.matches(':disabled') && node.getClientRects().length);
-        const edge = event.shiftKey ? controls[0] : controls.at(-1);
-        if (edge && document.activeElement === edge) {
-          event.preventDefault();
-          (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
-        }
-      }}>
-      <h2 className="assistants-page-title">{t('handoffToPal')}</h2>
+  const close = () => restoreHandoffFocus(overlayHandoff.close());
+  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
+    <DialogContent lang={locale} className="assistants-panel assistants-handoff-overlay bg-background text-foreground max-w-2xl"
+      aria-label={t('handoffToPal')}>
+      <DialogTitle className="assistants-page-title">{t('handoffToPal')}</DialogTitle>
       <HandoffComposer channel={overlayHandoff} profiles={list.data ?? []} loading={list.isLoading}
         listError={!!list.error} onRefresh={() => void list.refetch()}
-        onClose={() => restoreHandoffFocus(overlayHandoff.close())} />
-    </div>
-  </div>;
+        onClose={close} />
+    </DialogContent>
+  </Dialog>;
 }

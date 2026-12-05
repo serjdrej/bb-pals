@@ -437,3 +437,44 @@ test('UTF-8 size and installation count are limited, with section-bound pages of
   assert.equal(all.items.filter(item => item.source === 'builtin').length, 6);
   assert.equal(assistantsRpc.templateList.output.parse({ ok: true, data: all }).data.items.length, 25);
 });
+
+test('portable template export/import roundtrips, rejects secrets and malformed payloads, and replays requestId', async t => {
+  const h = fixture(t);
+  const created = unwrap(await h.call('templateCreate', { requestId: randomUUID(), template: defaultContent }));
+  const exported = unwrap(await h.call('templateExport', { templateId: created.templateId }));
+  assert.match(exported.filename, /^[a-z0-9-]+\.pals\.json$/);
+  assert.equal(exported.payload.format, 'bb-pals-template');
+  assert.equal(exported.payload.version, 1);
+  assert.ok(Date.parse(exported.payload.exportedAt));
+  assert.deepEqual(exported.payload.template, templateContent.parse(defaultContent));
+  assert.equal('id' in exported.payload.template, false);
+  assert.equal('source' in exported.payload.template, false);
+  assert.equal('revision' in exported.payload.template, false);
+
+  const requestId = randomUUID();
+  const imported = unwrap(await h.call('templateImport', { payload: exported.payload, requestId }));
+  assert.equal(imported.name, defaultContent.name);
+  const replayed = unwrap(await h.call('templateImport', { payload: exported.payload, requestId }));
+  assert.deepEqual(replayed, imported);
+  assert.equal(h.count('assistant_templates'), 2);
+  const copy = unwrap(await h.call('templateGet', { templateId: imported.templateId }));
+  assert.deepEqual(templateContent.parse(contentOf(copy)), exported.payload.template);
+
+  for (const [name, payload, code] of [
+    ['malformed', { format: 'wrong' }, 'INVALID_CONFIG'],
+    ['secret', { ...exported.payload, template: { ...exported.payload.template, instructions: 'token sk-test123456' } }, 'INVALID_CONFIG'],
+    ['oversize', { ...exported.payload, padding: 'x'.repeat(256 * 1024) }, 'LIMIT_REACHED'],
+  ]) {
+    const result = await h.call('templateImport', { payload, requestId: randomUUID() });
+    assert.equal(result.ok, false, name);
+    assert.equal(result.code, code, name);
+  }
+
+  const secretTemplate = { ...defaultContent, instructions: 'use sk-test123456' };
+  h.db.prepare('INSERT INTO assistant_templates(id,definition_json,revision,created_at,updated_at) VALUES (?,?,1,1,1)')
+    .run('user:' + randomUUID(), JSON.stringify(secretTemplate));
+  const secretId = h.db.prepare("SELECT id FROM assistant_templates WHERE definition_json LIKE '%sk-test123456%'").get().id;
+  const rejectedExport = await h.call('templateExport', { templateId: secretId });
+  assert.equal(rejectedExport.ok, false);
+  assert.equal(rejectedExport.code, 'INVALID_CONFIG');
+});

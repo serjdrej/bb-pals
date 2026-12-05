@@ -10,8 +10,19 @@
     "url": "git+https://github.com/serjdrej/bb-pals.git"
   },
   "homepage": "https://github.com/serjdrej/bb-pals#readme",
-  "bugs": { "url": "https://github.com/serjdrej/bb-pals/issues" },
-  "keywords": ["bb", "bb-plugin", "pals", "ai-assistants", "ai-agents", "autonomy", "codex", "claude-code"],
+  "bugs": {
+    "url": "https://github.com/serjdrej/bb-pals/issues"
+  },
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "pals",
+    "ai-assistants",
+    "ai-agents",
+    "autonomy",
+    "codex",
+    "claude-code"
+  ],
   "type": "module",
   "files": [
     "LICENSE",
@@ -23,6 +34,9 @@
     "*.ts",
     "*.tsx",
     "components/",
+    "lib/",
+    "hooks/",
+    "components.json",
     "panel.css",
     "skills/",
     "tsconfig.json"
@@ -39,14 +53,22 @@
   "bb": {
     "name": "Pals",
     "description": "Persistent named AI assistants with SOP, curated memory, SQLite routines, and L0–L3 controlled autonomy.",
-    "branding": { "icon": "Bot" },
+    "branding": {
+      "icon": "Bot"
+    },
     "server": "./server.ts",
     "app": "./app.tsx",
-    "skills": ["skills"]
+    "skills": [
+      "skills"
+    ]
   },
   "bbMarketplace": {
     "category": "agents-and-providers",
-    "secondaryCategories": ["tasks-and-workflows", "memory-and-context", "notifications"],
+    "secondaryCategories": [
+      "tasks-and-workflows",
+      "memory-and-context",
+      "notifications"
+    ],
     "screenshots": [
       "./docs/pals-studio-calm.png",
       "./docs/pals-studio-active.png",
@@ -58,10 +80,20 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@radix-ui/react-dialog": "^1.3.1",
+    "@radix-ui/react-popover": "^1.3.1",
+    "@radix-ui/react-tooltip": "^1.4.1",
     "@types/node": "^24.19.4",
     "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.3.0",
     "ajv": "8.17.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "re2-wasm": "1.0.2",
-    "typescript": "^5.7.0"
+    "sonner": "^1.7.4",
+    "tailwind-merge": "^3.7.0",
+    "typescript": "^5.7.0",
+    "vaul": "^1.1.2",
+    "@radix-ui/react-slot": "^1.5.1"
   }
 }

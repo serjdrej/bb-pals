@@ -479,7 +479,13 @@ const english = new Map(Object.entries({
   'Восстановление автономного запуска выполняет autonomy-gate.': 'Autonomy Gate handles autonomous launch recovery.',
   'Не удалось подтвердить отсутствие рабочего треда. Подтвердите завершение запуска.': 'Could not confirm that the work thread is absent. Confirm ending the launch.',
   'Сверка нашла неоднозначное состояние рабочего треда. Подтвердите завершение запуска.': 'Reconciliation found an ambiguous work-thread state. Confirm ending the launch.',
-
+  'Экспортировать шаблон в portable .pals.json.': 'Export the template as a portable .pals.json file.',
+  'ID шаблона.': 'Template ID.',
+  'Импортировать portable .pals.json шаблон.': 'Import a portable .pals.json template.',
+  'Путь к файлу .pals.json.': 'Path to the .pals.json file.',
+  'JSON шаблона; при omit читается из stdin.': 'Template JSON; when omitted it is read from stdin.',
+  'Некорректный файл шаблона.': 'Invalid template file.',
+  'Рабочая папка вызова недоступна на хосте плагина. Передайте JSON через stdin или используйте локальный абсолютный путь к файлу.': 'The caller working directory is unavailable on the plugin host. Pass JSON through stdin or use a local absolute file path.',
 }));
 
 export function serverText(locale: Locale, message: string, params?: Record<string, string | number>): string {

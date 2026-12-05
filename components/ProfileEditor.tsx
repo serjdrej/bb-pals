@@ -514,6 +514,11 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         }
       }}>
         <h2 className="assistants-page-title">{profile ? t('palSettings') : t('newPal')}</h2>
+        {profile && !isDraft && <dl className="assistants-binding-summary" aria-label={t('bindingSummary')}>
+          <div><dt>{t('project')}</dt><dd>{preferences.projectId ?? '—'}</dd></div>
+          <div><dt>{t('host')}</dt><dd>{preferences.hostId ?? '—'}</dd></div>
+          <div><dt>{t('model')}</dt><dd>{preferences.model ? preferences.model.providerId + ' / ' + preferences.model.model : '—'}</dd></div>
+        </dl>}
         <ProfileFields id={id} value={{ name, instructions, avatar, preferences }} disabled={busy}
           nameField={nameField} nameError={nameError} preferences={isDraft} onVoiceInputActiveChange={setVoiceInputActive}
           onChange={patch => {
@@ -583,6 +588,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           <button type="button" className="assistants-button" disabled={busy || confirming || !!preview} onClick={clone}>
             {dirty ? t('cloneSavedProfile') : t('cloneProfile')}
           </button>
+          <section className="assistants-danger-zone" aria-label={t('dangerZone')}><h3>{t('dangerZone')}</h3>
           {!canDiscard && profile.id.startsWith('asst_') && !profile.rootUnavailable && (profile.archived || !profile.threadId) && !confirmDelete && (
             <button type="button" className="assistants-button assistants-quiet assistants-danger" disabled={busy || confirming || !!preview}
               onClick={() => setConfirmDelete(true)}>{t('deletePal')}</button>
@@ -615,6 +621,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
               </div>
             </div>
           )}
+          </section>
         </div>}
       </form>
       {profile && savingTemplate && <SaveAsTemplateDialog profile={profile} onClose={() => setSavingTemplate(false)} />}

@@ -1,10 +1,11 @@
 import { useLocale } from './LocaleContext.tsx';
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, templateContent, type AssistantProfile, type RpcData, type RpcInput } from '../rpc.ts';
 import { templateExportSelection } from '../ui-logic.ts';
 import { useRoutineAction } from './RoutinesPanel.tsx';
 import { TemplateTextPreview } from './TemplateTextPreview.tsx';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 
 type Selection = RpcInput<'templateSavePreview'>;
 type Preview = RpcData<'templateSavePreview'>;
@@ -12,12 +13,6 @@ type Preview = RpcData<'templateSavePreview'>;
 export function SaveAsTemplateDialog({ profile, onClose }: { profile: AssistantProfile; onClose(): void }) {
   const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
-  const dialog = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const node = dialog.current;
-    node?.showModal();
-    return () => node?.close();
-  }, []);
   const [selection, setSelection] = useState(() => templateExportSelection(profile.id));
   const [metadata, setMetadata] = useState({ name: profile.name, description: '', category: '' });
   const [preview, setPreview] = useState<{ key: string; data: Preview }>();
@@ -55,10 +50,10 @@ export function SaveAsTemplateDialog({ profile, onClose }: { profile: AssistantP
     void action.run(input, requestId => rpc.call('templateCreate', { ...input, requestId }), () => setSaved(true));
   }
 
-  return <dialog ref={dialog} className="assistants-template-dialog" aria-label={t('saveAsTemplate')}
-    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+    <DialogContent hideCloseButton className="assistants-template-dialog max-w-2xl" aria-label={t('saveAsTemplate')}>
     <form className="assistants-template-form" onSubmit={submit}>
-      <h2 className="assistants-page-title">{t('saveAsTemplate')}</h2>
+      <DialogTitle className="assistants-page-title">{t('saveAsTemplate')}</DialogTitle>
       {saved ? <>
         <p role="status">{t('templateSaved')}</p>
         <button type="button" className="assistants-button assistants-primary" onClick={onClose}>{t('done')}</button>
@@ -118,5 +113,6 @@ export function SaveAsTemplateDialog({ profile, onClose }: { profile: AssistantP
         </div>
       </>}
     </form>
-  </dialog>;
+    </DialogContent>
+  </Dialog>;
 }

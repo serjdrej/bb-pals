@@ -311,21 +311,6 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
         {numericFields.map(([field, label, min, max]) => <label key={field} className="assistants-field">{t(label)}
           <input className="assistants-control" type="number" min={min} max={max} step={1} required value={draft[field]}
             onChange={event => edit({ [field]: event.target.value })} />
-          {field === 'quotaFloorPct' && <span className="assistants-quota-summary">
-            <strong>{t('quotaSnapshot')}</strong>
-            {visibleQuotas.length === 0 && <small>{t('quotaUnavailable', { provider: '—' })}</small>}
-            {visibleQuotas.map(row => {
-              const hostName = row.hostId ? hostsById.get(row.hostId) ?? row.hostId : '';
-              const provider = row.providerId + (hostName ? ' · ' + hostName : '');
-              const low = row.remainingPct !== null && row.remainingPct <= Number(draft.quotaFloorPct || 0);
-              return <small key={row.resourceId} data-low={low || undefined}>
-                {row.remainingPct === null ? t('quotaUnavailable', { provider }) :
-                  t('quotaRemaining', { provider, remaining: Math.round(row.remainingPct) })}
-                {low && ' · ' + t('quotaLow')}
-                {row.observedAt !== null && ' · ' + t('quotaObserved', { time: formatClock(locale, row.observedAt) })}
-              </small>;
-            })}
-          </span>}
         </label>)}
         <label className="assistants-field">{t('lowQuotaAction')}
           <select className="assistants-control" value={draft.quotaAction} disabled={draft.quotaFloorPct === '0'}
@@ -334,6 +319,21 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
           </select>
         </label>
       </div>
+      <span className="assistants-quota-summary assistants-quota-strip">
+  <strong>{t('quotaSnapshot')}</strong>
+  {visibleQuotas.length === 0 && <small>{t('quotaUnavailable', { provider: '—' })}</small>}
+  {visibleQuotas.map(row => {
+    const hostName = row.hostId ? hostsById.get(row.hostId) ?? row.hostId : '';
+    const provider = row.providerId + (hostName ? ' · ' + hostName : '');
+    const low = row.remainingPct !== null && row.remainingPct <= Number(draft.quotaFloorPct || 0);
+    return <small key={row.resourceId} data-low={low || undefined}>
+      {row.remainingPct === null ? t('quotaUnavailable', { provider }) :
+        t('quotaRemaining', { provider, remaining: Math.round(row.remainingPct) })}
+      {low && ' · ' + t('quotaLow')}
+      {row.observedAt !== null && ' · ' + t('quotaObserved', { time: formatClock(locale, row.observedAt) })}
+    </small>;
+  })}
+</span>
       <label className="assistants-snooze-option">
         <input type="checkbox" checked={draft.respectQuiet} onChange={event => edit({ respectQuiet: event.target.checked })} />
         {t('respectQuietHours')}

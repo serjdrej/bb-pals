@@ -790,6 +790,13 @@ export const assistantTemplate = z.discriminatedUnion('source', [
 ]);
 export type AssistantTemplate = z.infer<typeof assistantTemplate>;
 export type TemplateContent = z.infer<typeof templateContent>;
+export const portableTemplateFile = z.strictObject({
+  format: z.literal('bb-pals-template'),
+  version: z.literal(1),
+  exportedAt: z.string().datetime(),
+  template: templateContent,
+});
+export type PortableTemplateFile = z.infer<typeof portableTemplateFile>;
 const templateCard = z.strictObject({ ...templateMetadata, templateId, source: templateSource, revision: positiveInt,
   avatar: newProfile.shape.avatar, recommendedTier: modelTier, memoryCount: revision, seedCount: revision });
 const templateKey = { templateId };
@@ -875,6 +882,21 @@ const todaySnapshot = z.strictObject({
 export type TodaySnapshot = z.infer<typeof todaySnapshot>;
 export type GuardState = z.infer<typeof guardState>;
 
+const efficiencyCounts = <K extends readonly string[]>(keys: K) => z.strictObject(
+  Object.fromEntries(keys.map(key => [key, revision])) as { [P in K[number]]: typeof revision }
+);
+export const efficiencySummary = z.strictObject({
+  windowDays: z.int().min(1).max(30), since: ms, until: ms,
+  launches: efficiencyCounts(['allowed', 'deferred', 'rejected'] as const),
+  workOutcomes: efficiencyCounts(['done', 'blocked', 'failed', 'settled'] as const),
+  approvals: efficiencyCounts(['approved', 'denied', 'expired'] as const),
+  egress: efficiencyCounts(['allowed', 'rejected', 'loops'] as const),
+  watchEvents: revision,
+  topPals: z.array(z.strictObject({ ...owner, assistantName: z.string(),
+    launches: revision, workDone: revision, approvals: revision })).max(5),
+});
+export type EfficiencySummary = z.infer<typeof efficiencySummary>;
+
 export const localeState = z.strictObject({
   preference: z.enum(localePreferences),
   resolved: z.enum(locales),
@@ -901,6 +923,10 @@ export const assistantsRpc = defineRpcContract({
   templateUpdate: { input: jsonInput(z.strictObject({ ...templateCas, requestId: uuid, template: templateContent })),
     output: templateWritten },
   templateDelete: { input: jsonInput(z.strictObject({ ...templateCas, requestId: uuid })), output: deleted },
+  templateExport: { input: jsonInput(z.strictObject(templateKey)),
+    output: resultSchema(z.strictObject({ filename: z.string().min(1).max(160), payload: portableTemplateFile })) },
+  templateImport: { input: jsonInput(z.strictObject({ payload: z.unknown(), requestId: uuid })),
+    output: resultSchema(z.strictObject({ templateId: entityId, revision, name: z.string().min(1).max(120) })) },
   onboardingDismiss: { input: jsonInput(z.strictObject(owner)), output: resultSchema(z.strictObject({
     onboardingState: profile.shape.onboardingState,
   })) },
@@ -1022,6 +1048,11 @@ export const assistantsRpc = defineRpcContract({
     }),
     output: resultSchema(inboxItem),
   },
+  inboxBulkResolve: {
+    input: z.strictObject({ assistantId: owner.assistantId.optional(), includeUrgent: z.literal(false).optional(),
+      limit: z.int().min(1).max(200).optional() }),
+    output: resultSchema(z.strictObject({ resolvedCount: revision })),
+  },
   workPrepare: {
     input: z.strictObject({ ...owner, itemId: entityId.optional() }),
     output: resultSchema(z.strictObject({ requestId: uuid, itemRevision: revision.optional(), initialPrompt: z.string().max(32768),
@@ -1104,6 +1135,8 @@ export const assistantsRpc = defineRpcContract({
     input: z.strictObject({}), output: resultSchema(todaySnapshot),
   },
   todayRefreshRoutines: { input: z.strictObject({}), output: resultSchema(todayRoutinesHealth) },
+  efficiencyGet: { tags: () => ['today', 'decisions', 'inbox', 'approvals'],
+    input: z.strictObject({ days: z.int().min(1).max(30).optional() }), output: resultSchema(efficiencySummary) },
   pauseSet: {
     input: z.strictObject({ expectedRevision: revision, requestId: uuid, paused: z.boolean(), stopRunning: z.boolean().optional() }),
     output: resultSchema(pauseSetResult),

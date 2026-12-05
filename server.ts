@@ -37,6 +37,7 @@ import { worktreeGuard } from './worktree-guard.ts';
 import { getDecision, listDecisions, pruneDecisions, pruneOperationalTables, recordDecision } from './decision-log.ts';
 import { pauseService } from './pause-service.ts';
 import { quotaService } from './quota-service.ts';
+import { readEfficiency } from './efficiency-service.ts';
 import { todayService } from './today-service.ts';
 import { sessionFreshness } from './session-freshness.ts';
 import { registerPalsCli, type PalsCliProfile } from './pals-cli.ts';
@@ -661,7 +662,7 @@ export function registerAssistants(bb: BbPluginApi,
   registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, getLocale);
 
   registerPalsCli(bb, {
-    routines, memory, inbox, sessions, models, transaction,
+    routines, memory, inbox, sessions, models, templates, transaction,
     readProfile: id => readProfile.get(id) as PalsCliProfile | undefined,
     readProfiles: () => readProfiles.all() as PalsCliProfile[],
     routineCount: id => (db.prepare("SELECT count(*) AS count FROM assistant_routines WHERE assistant_id=? AND state NOT IN ('detached','deleted')")
@@ -793,6 +794,8 @@ export function registerAssistants(bb: BbPluginApi,
     templateCreate: input => result(() => templates.create(input)),
     templateUpdate: input => result(() => templates.update(input)),
     templateDelete: input => result(() => templates.delete(input)),
+    templateExport: input => result(() => templates.export(input)),
+    templateImport: input => result(() => templates.import(input)),
     onboardingDismiss: input => result(() => templates.dismiss(input)),
     routineSeedList: input => result(() => routines.listSeeds(input)),
     routineSeedEdit: input => result(() => routines.editSeed(input)),
@@ -893,6 +896,7 @@ export function registerAssistants(bb: BbPluginApi,
     pauseGet: () => result(pause.get),
     todayGet: () => result(today.get),
     todayRefreshRoutines: () => result(today.refreshRoutines),
+    efficiencyGet: input => result(() => readEfficiency(db, input, options.now?.())),
     pauseSet: (input, { experimental_caller }) => result(() => {
       if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
       return pause.set(input);
@@ -919,6 +923,7 @@ export function registerAssistants(bb: BbPluginApi,
     inboxGet: input => result(() => inbox.get(input)),
     inboxCounts: input => result(() => inbox.counts(input)),
     inboxSetState: input => result(() => inbox.setState(input)),
+    inboxBulkResolve: input => result(() => inbox.bulkResolve(input)),
     workPrepare: input => result(() => work.prepare(input)),
     workStart: input => result(() => work.start(input)),
     workGet: (input, { experimental_signal }) => result(() => work.get(input, experimental_signal)),

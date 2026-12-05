@@ -12,6 +12,7 @@ import type { memoryService } from './memory-service.ts';
 import { recommend, type modelAdvisor } from './model-advisor.ts';
 import type { routineService } from './routine-service.ts';
 import type { sessionFreshness } from './session-freshness.ts';
+import type { templateService } from './template-service.ts';
 import {
   catalogId, catalogModelId, maxStateMemoryChars, modelEffort, parseAllowedTellThreadsJson, preferences, profileId, routineId, routineSpec, watchConfig,
   type AssistantPreferences, type MemoryBlock, type ModelCatalogEntry, type Result, type RoutineSpec,
@@ -47,6 +48,7 @@ type Deps = {
   inbox: Pick<ReturnType<typeof inboxService>, 'list' | 'get' | 'setState'>;
   sessions: Pick<ReturnType<typeof sessionFreshness>, 'status' | 'apply'>;
   models: ReturnType<typeof modelAdvisor>;
+  templates: Pick<ReturnType<typeof templateService>, 'export' | 'import'>;
   transaction: Transaction;
   readProfile(id: string): PalsCliProfile | undefined;
   readProfiles(): PalsCliProfile[];
@@ -177,7 +179,7 @@ function parseWatchTargets(releases: string[] | undefined, pulls: string[] | und
 
 export const maxCliFileBytes = 32 * 1024;
 export function readBody(textValue: string | undefined, file: string | undefined, message: string, cwd?: string,
-  cwdMessage = message) {
+  cwdMessage = message, maxBytes = maxCliFileBytes) {
   if ((textValue === undefined) === (file === undefined)) throw new WatchFault('INVALID_CONFIG', message);
   if (textValue !== undefined) return textValue;
   let fd: number | undefined;
@@ -196,15 +198,15 @@ export function readBody(textValue: string | undefined, file: string | undefined
     }
     fd = openSync(name, 'r');
     const stats = fstatSync(fd);
-    if (!stats.isFile() || stats.size > maxCliFileBytes) throw new Error();
-    const buffer = Buffer.alloc(maxCliFileBytes + 1);
+    if (!stats.isFile() || stats.size > maxBytes) throw new Error();
+    const buffer = Buffer.alloc(maxBytes + 1);
     let length = 0;
     while (length < buffer.length) {
       const count = readSync(fd, buffer, length, buffer.length - length, null);
       if (!count) break;
       length += count;
     }
-    if (length > maxCliFileBytes) throw new Error();
+    if (length > maxBytes) throw new Error();
     return buffer.subarray(0, length).toString('utf8');
   } catch (error) {
     if (error instanceof WatchFault) throw error;
@@ -1042,6 +1044,39 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
             const current = deps.inbox.get({ itemId: positionals.itemId });
             const item = deps.inbox.setState({ itemId: current.id, expectedRevision: current.revision, action: 'resolve' });
             return output(item, options.json, `${item.id}\tresolved\n`);
+          });
+        },
+      }),
+      'template export': cliCommand({
+        summary: text('Экспортировать шаблон в portable .pals.json.'),
+        positionals: [{ name: 'templateId', required: true, description: text('ID шаблона.') }],
+        options: { json: jsonOption },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const value = deps.templates.export({ templateId: positionals.templateId });
+            const human = JSON.stringify(value.payload, null, 2) + '\n';
+            return output(value, options.json, human);
+          });
+        },
+      }),
+      'template import': cliCommand({
+        summary: text('Импортировать portable .pals.json шаблон.'),
+        options: {
+          file: { type: 'string', description: text('Путь к файлу .pals.json.') },
+          input: { type: 'string', description: text('JSON шаблона; при omit читается из stdin.'), stdin: true },
+          json: jsonOption,
+        },
+        async run({ options }, { cwd }) {
+          return guard(async () => {
+            const body = readBody(options.input, options.file, text('Некорректный файл шаблона.'), cwd,
+              text('Рабочая папка вызова недоступна на хосте плагина. Передайте JSON через stdin или используйте локальный абсолютный путь к файлу.'),
+              256 * 1024);
+            let payload: unknown;
+            try { payload = JSON.parse(body); }
+            catch { throw new WatchFault('INVALID_CONFIG', text('Некорректный файл шаблона.')); }
+            const value = deps.templates.import({ payload, requestId: randomUUID() });
+            return output(value, options.json, `${value.templateId}	${value.revision}	${value.name}
+`);
           });
         },
       }),

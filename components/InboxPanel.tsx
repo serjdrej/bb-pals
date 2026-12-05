@@ -1,6 +1,7 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { experimental_usePluginId, experimental_useRpcQuery, UrlLink, useBbNavigate, useRpc, type PluginSidebarThread } from '@get-bb/plugin-sdk/app';
+import { toast } from 'sonner';
 import { assistantsRpc, type AssistantProfile, type InboxItem, type RpcInput } from '../rpc.ts';
 import { fullTime, inboxTabLabels, relativeTime, snoozeOptions, workThreadStatus } from '../ui-logic.ts';
 import { useInboxWakeup, useVisiblePolling } from '../use-visible-polling.ts';
@@ -175,35 +176,13 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
             }
           }}>{t('openSource')}</a> :
           <UrlLink className="assistants-watch-link" href={sourceUrl} target="_blank" rel="noreferrer">{t('openSource')}</UrlLink>)}
-        {item.status === 'open' && <button type="button" className="assistants-button assistants-quiet" ref={snoozeOpener}
-          aria-expanded={!!snooze} aria-controls={snooze ? id + '-snooze' : undefined} disabled={busy}
-          onClick={() => {
-            if (snooze) cancelSnooze();
-            else { setChoice(0); setSnoozingAt(Date.now()); }
-          }}>{t('snooze')}</button>}
+        {item.status === 'open' && snoozeOptions(now, locale).map(option => (
+          <button key={option.until} type="button" className="assistants-button assistants-quiet" disabled={busy}
+            title={option.localTime} onClick={() => void change('snooze', option.until)}>{option.label}</button>
+        ))}
         <button type="button" className="assistants-button assistants-quiet" disabled={busy}
           onClick={() => void change(stateAction)}>{stateLabel}</button>
       </div>
-      {snooze && item.status === 'open' && (
-        <fieldset id={id + '-snooze'} className="assistants-item-inset" disabled={busy}
-          onKeyDown={event => {
-            if (event.key === 'Escape') { event.stopPropagation(); cancelSnooze(); }
-          }}>
-          <legend>{t('snoozeUntil')}</legend>
-          {snooze.map((option, index) => (
-            <label key={option.until} className="assistants-snooze-option">
-              <input type="radio" name={id} checked={choice === index} ref={index === 0 ? snoozeField : undefined}
-                onChange={() => setChoice(index)} />
-              <span>{option.label} <small>{option.localTime}</small></span>
-            </label>
-          ))}
-          <div className="assistants-actions">
-            <button type="button" className="assistants-button assistants-primary"
-              onClick={() => void change('snooze', snooze[choice].until)}>{t('confirm')}</button>
-            <button type="button" className="assistants-button" onClick={cancelSnooze}>{t('cancel')}</button>
-          </div>
-        </fieldset>
-      )}
       {error && <p className="assistants-error" role="alert">{error}</p>}
       {workDetails}
     </article>
@@ -246,6 +225,37 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
   const page = result.data?.ok ? result.data.data : undefined;
   const error = result.data?.ok === false ? rpcMessage(result.data) : result.error ? t('inboxLoadFailed') : undefined;
   useInboxWakeup(result.refetch, page);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
+  const visibleItems = page?.items.filter(item => {
+    if (!normalizedSearch) return true;
+    const name = profiles.find(profile => profile.id === item.assistantId)?.name ?? '';
+    return [item.title, item.evidence, item.recommendation ?? '', name].some(value => value.toLocaleLowerCase().includes(normalizedSearch));
+  }) ?? [];
+  const openNonUrgentCount = status === 'open' ? visibleItems.filter(item => item.status === 'open' && item.importance !== 'urgent').length : 0;
+  const rpcBulk = useRpc<typeof assistantsRpc>();
+
+  async function closeNonUrgent() {
+    if (!openNonUrgentCount || bulkBusy) return;
+    if (!window.confirm(t('confirmCloseNonUrgent', { count: openNonUrgentCount }))) return;
+    setBulkBusy(true);
+    try {
+      const resultBulk = await rpcBulk.call('inboxBulkResolve', {
+        ...(assistantId === undefined ? {} : { assistantId }), includeUrgent: false, limit: 200,
+      });
+      if (resultBulk.ok) {
+        toast.success(t('closedNonUrgent', { count: resultBulk.data.resolvedCount }));
+        await result.refetch();
+      } else {
+        toast.error(rpcMessage(resultBulk));
+      }
+    } catch {
+      toast.error(t('itemStateChangeFailed'));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
 
   function goToPage(next: readonly (string | undefined)[]) {
     activeTab.current?.focus();
@@ -263,13 +273,19 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
               onClick={() => onStatus(value)}>{label}</button>
           ))}
         </nav>
+        <div className="assistants-inbox-toolbar">
+          <input className="assistants-control" type="search" value={searchQuery} placeholder={t('searchInbox')}
+            aria-label={t('searchInbox')} onChange={event => setSearchQuery(event.target.value)} />
+          {status === 'open' && openNonUrgentCount > 0 && <button type="button" className="assistants-button"
+            disabled={bulkBusy} onClick={() => void closeNonUrgent()}>{t('closeNonUrgent')}</button>}
+        </div>
         {countsError && !error && <InboxReadState error={t('inboxCountsRefreshFailed')}
           fetching={false} retry={retryCounts} />}
         {(!page || error) && <InboxReadState error={error} fetching={result.isFetching} retry={result.refetch} />}
-        {page?.items.length === 0 && <p className="assistants-empty"><PanelIcon name="inbox" size={22} />
+        {visibleItems.length === 0 && page && <p className="assistants-empty"><PanelIcon name="inbox" size={22} />
           {status === 'open' ? t('noOpenItems') :
             status === 'snoozed' ? t('noSnoozedItems') : t('noClosedItems')}</p>}
-        {page?.items.map(item => (
+        {visibleItems.map(item => (
           <InboxCard key={item.id} item={item} profile={profiles.find(profile => profile.id === item.assistantId)}
             thread={item.workThreadId ? threads.get(item.workThreadId) : undefined}
             now={now} onItem={onItem} onWork={onWork}

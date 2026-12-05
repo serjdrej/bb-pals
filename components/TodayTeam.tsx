@@ -86,7 +86,7 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
   }
   return <>
     {pulse && active.length > 0 ? <table className="today-table">
-      <thead><tr>{[t('nameAndStatus'), t('level'), t('nextRun'), t('chat')].map(h => <th key={h}>{h}</th>)}</tr></thead>
+      <thead><tr>{[t('nameAndStatus'), t('level'), t('nextRun'), t('actionsColumn')].map(h => <th key={h}>{h}</th>)}</tr></thead>
       <tbody>{active.map(({ p, att, chatTone, st }) => {
         const next = data.upcomingRoutines.find(row => row.assistantId === p.id);
         return <tr key={p.id} data-attention={chatTone}><td><div className="today-person">{avatar(p, 42)}<div>

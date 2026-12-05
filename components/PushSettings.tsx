@@ -159,7 +159,7 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDi
         void refetch();
       }}>{t('loadCurrentSettings')}</button>}
     </div>
-    <p role="status" className="assistants-push-status">{notice}</p>
+    {notice && <p role="status" className="assistants-push-status">{notice}</p>}
     {error && <p role="alert" className="assistants-error">{error}</p>}
   </form>;
 }
@@ -199,7 +199,7 @@ function PushChannels({ status }: { status: RpcData<'pushStatus'> }) {
       </p>}
       <code className="assistants-push-command">{registrationCommand}</code>
       <button type="button" className="assistants-button" onClick={() => void copyCommand()}>{t('copyCommand')}</button>
-      <p role="status" className="assistants-push-status">{copy}</p>
+      {copy && <p role="status" className="assistants-push-status">{copy}</p>}
     </>}
     {(register || web.enabled || desktop.enabled) && <p className="assistants-hint">
       {t('pushOpenBb')}
@@ -265,7 +265,7 @@ export function PushSettings({ assistantId, now, onDirtyChange, resetSignal }: {
       {!status.data && !statusError && <p role="status" className="assistants-hint">{t('loadingPushChannels')}</p>}
       <button className="assistants-button" type="button" aria-disabled={testBusy || undefined} aria-busy={testBusy || undefined}
         onClick={() => void sendTest()}>{t('sendTestNotification')}</button>
-      <p role="status" className="assistants-push-status">{testNotice}</p>
+      {testNotice && <p role="status" className="assistants-push-status">{testNotice}</p>}
       {testError && <p role="alert" className="assistants-error">{testError}</p>}
     </div>
     {data && <div className="assistants-item-inset assistants-push-group">

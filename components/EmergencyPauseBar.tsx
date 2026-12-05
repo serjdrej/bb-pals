@@ -3,7 +3,7 @@ import { useId, useState } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData, type TodaySnapshot } from '../rpc.ts';
 import { pluralKey, type MessageKey } from '../i18n.ts';
-import { fullTime, todayInputs } from '../ui-logic.ts';
+import { chunkIds, fullTime, todayInputs } from '../ui-logic.ts';
 import { PanelIcon } from './PanelUi.tsx';
 import { useTodayAction } from './use-today-action.ts';
 
@@ -48,8 +48,18 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
 
   async function resume() {
     if (paused || selected.length === 0) return;
-    const result = await action.run(JSON.stringify([epoch, selected]),
-      id => rpc.call('pauseResumeRoutines', todayInputs.resume(epoch, id, selected)));
+    const result = await action.run(JSON.stringify([epoch, selected]), async id => {
+      const batches = chunkIds(selected, 50);
+      const items: RpcData<'pauseResumeRoutines'>['items'] = [];
+      for (const [index, batch] of batches.entries()) {
+        const suffix = index.toString(16).padStart(4, '0').slice(-4);
+        const requestId = id.slice(0, -4) + suffix;
+        const result = await rpc.call('pauseResumeRoutines', todayInputs.resume(epoch, requestId, batch));
+        if (!result.ok) return result;
+        items.push(...result.data.items);
+      }
+      return { ok: true as const, data: { epoch, items } };
+    });
     if (result) {
       setResumed(result);
       setSelection({ epoch, ids: [] });
@@ -107,13 +117,19 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
         {pending.map(row => <li key={row.routineId}>
           <label className="assistants-console-check">
             {eligible.has(row.routineId) && <input type="checkbox" checked={selected.includes(row.routineId)}
-              disabled={action.busy || (!selected.includes(row.routineId) && selected.length >= 50)} onChange={e => {
+              disabled={action.busy} onChange={e => {
                 setSelection({ epoch, ids: e.target.checked ? [...selected, row.routineId] : selected.filter(id => id !== row.routineId) });
               }} />}
             <span>{names.get(row.routineId)} <small>{t(pauseStates[row.pauseResult])}</small></span>
           </label>
         </li>)}
       </ul>
+      <div className="assistants-actions">
+        <button type="button" className="assistants-button assistants-quiet" disabled={action.busy || eligible.size === 0}
+          onClick={() => setSelection({ epoch, ids: [...eligible] })}>{t('selectAllEligible')}</button>
+        <button type="button" className="assistants-button assistants-quiet" disabled={action.busy || selected.length === 0}
+          onClick={() => setSelection({ epoch, ids: [] })}>{t('clearSelection')}</button>
+      </div>
       <button type="button" className="assistants-button" disabled={paused || action.busy || selected.length === 0}
         onClick={() => void resume()}>{t('resumeSelected')}{selected.length ? ` (${selected.length})` : ''}</button>
     </details>}

@@ -7,7 +7,7 @@ import { recordDecision } from '../decision-log.ts';
 import { writeInboxItem } from '../inbox-service.ts';
 import { attentionBadge } from '../ui-logic.ts';
 import { autonomyToolNames as tools } from '../work-roles.ts';
-import { architectRitual, assistantId } from './fixtures.mjs';
+import { architectRitual, assistantId, profileInput } from './fixtures.mjs';
 import { autonomyFixture, flush, harness, makeThread } from './server-fixture.mjs';
 
 const now = Date.parse('2026-11-27T10:00:00Z');
@@ -355,4 +355,59 @@ test('pending routine operations resolve through the routine_pending_op partial 
     assert.ok(!plan.some(row => /^SCAN\s+(o|assistant_routine_ops)\b/.test(row.detail)),
       `${name} must not SCAN assistant_routine_ops: ${JSON.stringify(plan)}`);
   }
+});
+
+test('efficiencyGet counts exact 7-day cutoff buckets and top Pals from existing tables', async t => {
+  const h = fixture(t);
+  const { db } = h;
+  const since = now - 7 * day;
+  const decision = (outcome, at, action = 'launch', policy = 'admission') => recordDecision(db, {
+    epoch: 0, assistantId, level: 'L2', action, policy, outcome, reason: 'test', metadata: {},
+  }, at);
+  decision('allowed', since);
+  decision('deferred', since + 1);
+  decision('rejected', now);
+  decision('allowed', since - 1);
+  decision('allowed', since, 'egress', 'egress_scope');
+  decision('rejected', since + 2, 'egress', 'egress_loop');
+  decision('rejected', since - 1, 'egress', 'egress_loop');
+
+  const work = (key, at, outcome) => writeInboxItem(db, {
+    key, assistantId, title: key, evidence: 'result', source: 'work', kind: 'work_result',
+    workThreadId: 'thr_' + key, workOutcome: outcome,
+  }, at).item;
+  work('done-edge', since, 'done');
+  work('blocked', since + 1, 'blocked');
+  work('failed', now, 'failed');
+  work('settled', now, 'settled');
+  work('old', since - 1, 'done');
+  writeInboxItem(db, { key: 'watch-edge', assistantId, title: 'watch', evidence: 'watch', source: 'watch', kind: 'event' }, since);
+  writeInboxItem(db, { key: 'watch-old', assistantId, title: 'watch old', evidence: 'watch', source: 'watch', kind: 'event' }, since - 1);
+
+  const approval = (status, at) => {
+    const approvalId = randomUUID();
+    const decisionId = recordDecision(db, { epoch: 0, assistantId, level: 'L3', action: 'approval', policy: 'test',
+      outcome: 'pending', reason: 'test', threadId: 'thr_approval_' + status, metadata: {} }, at);
+    db.prepare(`INSERT INTO assistant_approvals(id,decision_id,assistant_id,thread_id,kind,title,payload_json,
+      payload_hash,nonce,status,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      approvalId, decisionId, assistantId, 'thr_approval_' + status, 'file_edit', 'title', '{"kind":"file_edit","title":"title","plan":["x"],"risk":"x"}',
+      'hash-' + approvalId, randomUUID(), status, at + 100, at);
+  };
+  approval('approved', since);
+  approval('denied', now);
+  approval('expired', now);
+  approval('approved', since - 1);
+
+  const summary = await h.rpc('efficiencyGet', {});
+  assert.equal(summary.windowDays, 7);
+  assert.equal(summary.until, now);
+  assert.equal(summary.since, since);
+  assert.deepEqual(summary.launches, { allowed: 1, deferred: 1, rejected: 1 });
+  assert.deepEqual(summary.workOutcomes, { done: 1, blocked: 1, failed: 1, settled: 1 });
+  assert.deepEqual(summary.approvals, { approved: 1, denied: 1, expired: 1 });
+  assert.deepEqual(summary.egress, { allowed: 1, rejected: 1, loops: 1 });
+  assert.equal(summary.watchEvents, 1);
+  assert.deepEqual(summary.topPals, [{ assistantId, assistantName: profileInput.name, launches: 3, workDone: 1, approvals: 1 }]);
+  const thirty = await h.rpc('efficiencyGet', { days: 30 });
+  assert.equal(thirty.windowDays, 30);
 });

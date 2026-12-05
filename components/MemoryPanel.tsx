@@ -114,7 +114,8 @@ function MemoryRow({ block, suggestion, busy, includedIds, onEdit, onToggle, onD
       <div className="assistants-item-meta">
         <span>{t('currentNoteAuthor', { author: author(block, t) })}</span>
         <time dateTime={new Date(block.updatedAt).toISOString()}>{fullTime(block.updatedAt, locale)}</time>
-        {excluded && <span className="assistants-hint">{t('memoryExcludedByBudget')}</span>}
+        {excluded && <span className="assistants-console-chip" data-tone="amber">{t('memoryExcludedByBudget')}</span>}
+        {assistantState && <span className="assistants-neutral-chip">{t('readOnly')}</span>}
       </div>
       <p className="assistants-note-body">{block.body}</p>
       <div className="assistants-actions">
@@ -143,7 +144,7 @@ function MemoryRow({ block, suggestion, busy, includedIds, onEdit, onToggle, onD
   );
 }
 
-export function MemoryPanel({ assistantId }: { assistantId: string }) {
+export function MemoryPanel({ assistantId, sopChars = 0 }: { assistantId: string; sopChars?: number }) {
   const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'memoryList', input: { assistantId } });
@@ -159,7 +160,8 @@ export function MemoryPanel({ assistantId }: { assistantId: string }) {
   const add = useRef<HTMLButtonElement>(null);
   const blocks = memory?.blocks ?? [];
   const suggestions = blocks.filter(block => block.source === 'assistant' && !block.active);
-  const regular = blocks.filter(block => block.source !== 'assistant' || block.active);
+  const stateBlocks = blocks.filter(block => block.source === 'assistant_state');
+  const regular = blocks.filter(block => block.source !== 'assistant_state' && (block.source !== 'assistant' || block.active));
 
   function focusReturn() {
     window.requestAnimationFrame(() => {
@@ -246,6 +248,16 @@ export function MemoryPanel({ assistantId }: { assistantId: string }) {
     );
   }
 
+  function budgetRow(label: string, used: number, max: number) {
+    const pct = Math.min(100, Math.round(100 * used / max));
+    const tone = memory && memory.omittedActiveCount > 0 || pct >= 90 ? 'critical' : pct >= 75 ? 'warning' : 'neutral';
+    return <div className="assistants-memory-meter-row">
+      <span>{label}</span>
+      <span className="assistants-memory-track"><span className="assistants-memory-fill" data-tone={tone} style={{ width: pct + '%' }} /></span>
+      <span>{used.toLocaleString(locale)} / {max.toLocaleString(locale)} · {pct}%</span>
+    </div>;
+  }
+
   return (
     <div className="assistants-main-scroll">
       <section className="assistants-records" aria-label={t('palMemory')}>
@@ -258,6 +270,11 @@ export function MemoryPanel({ assistantId }: { assistantId: string }) {
           </div>}
           <p className="assistants-hint">{t('memoryNextSession')}</p>
         </div>
+        {memory && <div className="assistants-memory-meter" role="status">
+          {budgetRow(t('memoryPromptBudget'), memory.usedPromptChars, 3000)}
+          {budgetRow(t('combinedMemoryBudget'), sopChars + memory.usedPromptChars, 8192)}
+          {memory.omittedActiveCount > 0 && <p className="assistants-console-chip" data-tone="amber">{t('memoryOmittedFromSession', { count: memory.omittedActiveCount })}</p>}
+        </div>}
         {readError && <div className="assistants-query-error">
           <p className="assistants-error" role="alert">{readError}</p>
           <button type="button" className="assistants-button" disabled={result.isFetching} onClick={() => void result.refetch()}>{t('retry')}</button>
@@ -281,6 +298,10 @@ export function MemoryPanel({ assistantId }: { assistantId: string }) {
         </div>}
         {error && <p className="assistants-error" role="alert">{error}</p>}
         {memory && blocks.length === 0 && !editor && <p className="assistants-empty">{t('memoryEmpty')}</p>}
+        {stateBlocks.length > 0 && <details className="assistants-memory-system">
+          <summary>{t('systemStateCursors')} <span className="assistants-neutral-chip">{t('readOnly')}</span></summary>
+          {section(t('systemStateCursors'), stateBlocks)}
+        </details>}
         {section(t('palSuggestions'), suggestions, true)}
         {section(t('pinnedNotes'), regular.filter(block => block.pinned))}
         {section(t('notes'), regular.filter(block => !block.pinned))}

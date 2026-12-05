@@ -178,6 +178,24 @@ export function inboxService(db: Database, transaction: Transaction, invalidate:
       }
       return { open, urgent, byAssistant, serverNow, nextWakeAt };
     },
+    bulkResolve({ assistantId, limit = 200 }: RpcInput<'inboxBulkResolve'>) {
+      const now = wake();
+      const resolvedCount = transaction(() => {
+        const where = ["status='open'", "importance<>'urgent'"];
+        const args: (string | number)[] = [];
+        if (assistantId) { where.push('assistant_id=?'); args.push(assistantId); }
+        const rows = db.prepare(`SELECT id FROM assistant_inbox_items WHERE ${where.join(' AND ')}
+          ORDER BY updated_at DESC,id LIMIT ?`).all(...args, limit) as { id: string }[];
+        if (!rows.length) return 0;
+        const update = db.prepare(`UPDATE assistant_inbox_items SET status='resolved',snoozed_until=NULL,
+          updated_at=?,revision=revision+1 WHERE id=? AND status='open' AND importance<>'urgent'`);
+        let count = 0;
+        for (const row of rows) count += update.run(now, row.id).changes;
+        return count;
+      });
+      if (resolvedCount) refresh();
+      return { resolvedCount };
+    },
     setState(input: RpcInput<'inboxSetState'>) {
       const now = wake();
       const item = transaction(() => {

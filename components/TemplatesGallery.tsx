@@ -2,6 +2,7 @@ import { modelRationaleText, pluralKey } from '../i18n.ts';
 import { useLocale } from './LocaleContext.tsx';
 import { VoiceInputGuardProvider, VoiceInputTextarea } from './VoiceInputTextarea.tsx';
 import { useState, type FormEvent } from 'react';
+import { toast } from 'sonner';
 import { experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import {
   assistantsRpc, templateContent, templateDraft, type AssistantTemplate, type ModelRoute, type RpcData, type TemplateContent,
@@ -17,6 +18,7 @@ import { RoutineSeedListFields } from './RoutineSeedFields.tsx';
 import { tierLabels } from './TemplateTextPreview.tsx';
 import { ProjectModelPicker } from './ProjectModelPicker.tsx';
 import { browserTimezone } from '../timezone.ts';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 
 type Card = RpcData<'templateList'>['items'][number];
 type Draft = RpcData<'templatePreview'>['draft'];
@@ -29,11 +31,24 @@ function TemplateStatus({ error, onRetry }: { error: string; onRetry(): void }) 
   </div> : <p role="status">{t('loadingTemplates')}</p>;
 }
 
+async function downloadTemplate(rpc: ReturnType<typeof useRpc<typeof assistantsRpc>>, templateId: string) {
+  const result = await rpc.call('templateExport', { templateId });
+  if (!result.ok) throw Object.assign(new Error(result.message), { result });
+  const blob = new Blob([JSON.stringify(result.data.payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = result.data.filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: string): void; refresh(): void }) {
   const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useRoutineAction(refresh);
   const [confirming, setConfirming] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const bound = { templateId: card.templateId, expectedRevision: card.revision };
   return <article className="assistants-template-card">
     <div className="assistants-template-card-title">
@@ -45,6 +60,11 @@ function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: stri
       { tier: t(tierLabels[card.recommendedTier]), memory: card.memoryCount, seeds: card.seedCount })}</p>
     <div className="assistants-actions">
       <button type="button" className="assistants-button" onClick={() => onOpen(templatePath(card.templateId))}>{t('preview')}</button>
+      <button type="button" className="assistants-button assistants-quiet" disabled={exporting} onClick={() => {
+        setExporting(true);
+        void downloadTemplate(rpc, card.templateId).then(() => toast.success(t('templateExported')))
+          .catch(() => toast.error(t('templateExportFailed'))).finally(() => setExporting(false));
+      }}>{t('exportTemplate')}</button>
       {card.source === 'user' && <>
         <button type="button" className="assistants-button assistants-quiet"
           onClick={() => onOpen(templatePath(card.templateId, 'edit'))}>{t('editAction')}</button>
@@ -92,6 +112,59 @@ function TemplateSection({ source, onOpen }: { source: AssistantTemplate['source
   </section>;
 }
 
+function ImportTemplateDialog() {
+  const { t, rpcMessage } = useLocale();
+  const rpc = useRpc<typeof assistantsRpc>();
+  const [open, setOpen] = useState(false);
+  const [json, setJson] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    setBusy(true);
+    setError('');
+    try {
+      if (new Blob([json]).size > 256 * 1024) throw new Error('size');
+      const payload: unknown = JSON.parse(json);
+      const result = await rpc.call('templateImport', { payload, requestId: crypto.randomUUID() });
+      if (!result.ok) {
+        setError(rpcMessage(result));
+        return;
+      }
+      toast.success(t('templateImported'));
+      setJson('');
+      setOpen(false);
+    } catch {
+      setError(t('templateImportInvalid'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Dialog open={open} onOpenChange={setOpen}>
+    <DialogTrigger asChild><button type="button" className="assistants-button">{t('importTemplate')}</button></DialogTrigger>
+    <DialogContent className="assistants-template-import">
+      <DialogHeader><DialogTitle>{t('importTemplateTitle')}</DialogTitle>
+        <DialogDescription>{t('templateImportHint')}</DialogDescription></DialogHeader>
+      <label className="assistants-field">{t('templateFile')}
+        <input type="file" accept=".json,.pals.json,application/json" onChange={event => {
+          const file = event.target.files?.[0];
+          if (!file) return;
+          if (file.size > 256 * 1024) { setError(t('templateImportInvalid')); return; }
+          void file.text().then(text => { setJson(text); setError(''); });
+        }} />
+      </label>
+      <label className="assistants-field">{t('pasteTemplateJson')}
+        <textarea className="assistants-control" rows={9} value={json} onChange={event => setJson(event.target.value)} />
+      </label>
+      {error && <p role="alert" className="assistants-error">{error}</p>}
+      <DialogFooter>
+        <button type="button" className="assistants-button assistants-primary" disabled={busy || !json.trim()} onClick={() => void submit()}>{t('importTemplate')}</button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}
+
 export function TemplatesGallery({ onOpen }: { onOpen(path: string): void }) {
   const { t } = useLocale();
   return <div className="assistants-main-scroll"><div className="assistants-template-page">
@@ -99,6 +172,7 @@ export function TemplatesGallery({ onOpen }: { onOpen(path: string): void }) {
       <button type="button" className="assistants-button assistants-primary"
         onClick={() => onOpen('new/interview')}>{t('buildThroughInterview')}</button>
       <button type="button" className="assistants-button" onClick={() => onOpen('new/manual')}>{t('blankManual')}</button>
+      <ImportTemplateDialog />
     </div>
     <TemplateSection source="builtin" onOpen={onOpen} />
     <TemplateSection source="user" onOpen={onOpen} />

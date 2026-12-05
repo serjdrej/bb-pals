@@ -114,9 +114,9 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
   return (
     <>
       <div className="assistants-watch-targets">
-        {repoList(t('releases'), 'releases', parts.releases)}
-        {(allowV2 || parts.tags.length > 0) && repoList(t('tags'), 'tags', parts.tags)}
-        <div>
+        {parts.releases.length > 0 && repoList(t('releases'), 'releases', parts.releases)}
+        {parts.tags.length > 0 && repoList(t('tags'), 'tags', parts.tags)}
+        {parts.pulls.length > 0 && <div>
           <h4>{t('pullRequests')}</h4>
           {parts.pulls.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
             <ul>{parts.pulls.map(pull => <li key={`${pull.repo}#${pull.number}`}>
@@ -125,9 +125,9 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
                 aria-label={t('removePrTarget', { repo: pull.repo, number: pull.number })} disabled={disabled}
                 onClick={() => removePull(pull)}>{t('delete')}</button>}
             </li>)}</ul>}
-        </div>
-        {(allowV2 || parts.repoPulls.length > 0) && repoList(t('repositoryPullRequests'), 'repoPulls', parts.repoPulls)}
-        {(allowV2 || parts.branches.length > 0) && <div>
+        </div>}
+        {parts.repoPulls.length > 0 && repoList(t('repositoryPullRequests'), 'repoPulls', parts.repoPulls)}
+        {parts.branches.length > 0 && <div>
           <h4>{t('branchCommits')}</h4>
           {parts.branches.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
             <ul>{parts.branches.map(value => <li key={`${value.repo}@${value.branch}`}>

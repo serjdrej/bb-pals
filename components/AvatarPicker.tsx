@@ -1,5 +1,5 @@
 import { useLocale } from './LocaleContext.tsx';
-import { useId, useRef, useState, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
+import { useId, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
 import {
   automaticAvatar, avatarColorHex, avatarEmojiChoices, avatarPalette, hexColorPattern, lensName, lenses, resolveAvatarDisplay, validateEmoji,
 } from '../avatars.ts';
@@ -9,6 +9,14 @@ import { PanelIcon } from './PanelUi.tsx';
 
 const tabs = [['preset', 'lenses'], ['emoji', 'emoji']] as const;
 type Tab = (typeof tabs)[number][0];
+
+function swatchInk(source: string) {
+  if (!hexColorPattern.test(source)) return 'white';
+  const channels = [1, 3, 5].map(start => parseInt(source.slice(start, start + 2), 16) / 255);
+  const linear = channels.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  return luminance > 0.42 ? 'black' : 'white';
+}
 
 export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
   id: string;
@@ -144,6 +152,7 @@ export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
             <div className="assistants-swatches" role="group" aria-labelledby={`${pickerId}-palette`}>
               {avatarPalette(locale).map(([key, label, source]) => (
                 <button type="button" key={key} className="assistants-swatch" aria-pressed={color === key}
+                  style={{ '--assistants-swatch-check': swatchInk(source) } as CSSProperties}
                   aria-label={label} data-assistants-tip={`${label} · ${source}`} onClick={() => {
                     setHex(undefined);
                     recolor(key);

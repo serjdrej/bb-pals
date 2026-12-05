@@ -9,6 +9,9 @@ import { assistantsRpc, type AssistantProfile } from '../rpc.ts';
 import { groupProfiles, templatePath, todayInputs, workOutcomeLabel } from '../ui-logic.ts';
 import { useAttentionSummary } from '../use-assistant-attention.ts';
 import { PanelIcon } from './PanelUi.tsx';
+import { AssistantAvatar } from './AssistantAvatar.tsx';
+import { Icon } from '@/components/ui/icon';
+import { SettingsList, SettingsListItem, SettingsListMessage } from '@/components/ui/settings-section';
 import { useTodayAction } from './use-today-action.ts';
 
 type PalContext = {
@@ -91,7 +94,8 @@ export function PalRowMetadata({ thread, data }: {
 }) {
   const row = data.data?.[thread.id] as PalContext | null | undefined;
   if (!row) return null;
-  return <span className="assistants-thread-pal-badge" title={row.assistantName}>{row.assistantName}</span>;
+  const label = row.assistantName + ' · ' + row.kind;
+  return <span className="assistants-thread-pal-badge" title={label}><Icon name="Bot" style={{ width: 11, height: 11 }} aria-hidden />{row.assistantName}</span>;
 }
 
 function relevantPals(profiles: readonly AssistantProfile[], projectId: string | null) {
@@ -114,11 +118,13 @@ export function PalsHomepageSection({ projectId }: { projectId: string | null })
       return <div className="assistants-home-pal" key={profile.id}>
         <button type="button" className="assistants-native-link" title={t('openPalChat')}
           onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id })}>
-          <PanelIcon name="chat" size={13} /><span>{profile.name}</span>
+          <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={20} /><span>{profile.name}</span>
         </button>
         <span className="assistants-home-badges">
           {!!counts?.urgent && <span className="assistants-home-badge" data-tone="critical">{t('urgentCount', { count: counts.urgent })}</span>}
           {!!counts?.pendingApprovals && <span className="assistants-home-badge" data-tone="critical">{t('l3ApprovalCount', { count: counts.pendingApprovals })}</span>}
+          {!!counts?.pendingRoots && <span className="assistants-home-badge" data-tone="warning">{t('waitingForReplyCount', { count: counts.pendingRoots })}</span>}
+          {!!counts?.unreadRoots && <span className="assistants-home-badge">{t('unreadChatCount', { count: counts.unreadRoots })}</span>}
         </span>
       </div>;
     })}
@@ -163,6 +169,7 @@ export function PalsSettingsSection() {
       <button type="button" className="assistants-button" onClick={() => void query.refetch()}>{t('retry')}</button>
     </div> : <p role="status">{t('loadingAutonomy')}</p>)}
     {current && <form className="assistants-settings-grid" onSubmit={event => void save(event)}>
+      <SettingsList label={t('globalSettings')}>
       <label>{t('parallelLaunches')}
         <input className="assistants-control" type="number" min={1} max={10} required disabled={action.busy}
           value={values.maxParallel} onChange={event => setDraft({ ...values, maxParallel: event.target.value })} />
@@ -182,7 +189,8 @@ export function PalsSettingsSection() {
         {current.paused ? t('emergencyPauseOn') : t('autonomyActive')}
         {confirmed?.revision === current.revision && !draft && !action.busy ? ' · ' + t('settingsSaved') : ''}
       </p>
-      {action.error && <p role="alert" className="assistants-error">{action.error}</p>}
+      {action.error && <SettingsListMessage tone="error">{action.error}</SettingsListMessage>}
+      </SettingsList>
     </form>}
   </div>;
 }

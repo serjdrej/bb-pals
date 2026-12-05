@@ -12,6 +12,7 @@ import { AutomationLink, DryRunReport, RunTable } from './RoutineRunWidgets.tsx'
 import { WatchTargetEditor, type WatchTargetEditorHandle } from './WatchTargets.tsx';
 import { RoutineSeedFields, seedKindKeys, seedScheduleLabel } from './RoutineSeedFields.tsx';
 import { TimezoneSelect, browserTimezone } from './TimezoneSelect.tsx';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 const kinds = { ...seedKindKeys, legacy: 'legacyRoutine' } as const;
 const runStatuses = { running: 'running', succeeded: 'completed', failed: 'error', skipped: 'skipped' } as const;
@@ -274,7 +275,7 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
 
   return <article className="assistants-watch-section assistants-routine-card">
     <div className="assistants-routine-heading">
-      <h3>{name}</h3><span className="assistants-hint">{t(kinds[row.kind])} · {state}</span>
+      <h3><span className="assistants-status-dot" data-tone={row.health || row.state === 'failed' || row.state === 'uncertain' ? 'error' : !enabled ? 'paused' : row.state === 'ready' ? 'ready' : 'muted'} /></h3><span className="assistants-hint">{t(kinds[row.kind])} · {state}</span>
     </div>
     <dl className="assistants-watch-meta">
       <div><dt>{t('schedule')}</dt><dd>{trigger ? watchSchedule(trigger, locale) : t('unlinked')}</dd></div>
@@ -289,32 +290,42 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
     {run && <p role="status">{t('manualRunOutcome', { outcome: runOutcome(run, locale) })}</p>}
     {action.error && <p className="assistants-error" role="alert">{action.error}</p>}
     <div className="assistants-actions">
-      {has('open_root') && <button type="button" className="assistants-button"
-        onClick={onOpenRoot}>{profile.threadId ? t('openChat') : t('openFirstChat')}</button>}
-      {!profile.archived && has('update') && <button type="button" className="assistants-button" disabled={action.busy || !!editing}
-        onClick={() => setEditing(row)}>{t('editAction')}</button>}
+      {!profile.archived && has('run') && <button type="button" className="assistants-button assistants-primary" disabled={action.busy}
+        onClick={() => void action.run(['run', row.revision], id => rpc.call('routineRunNow', routineInputs.runNow(row, id)),
+          value => setRun(value.run))}>{t('runNow')}</button>}
       {has('set_enabled') && (!profile.archived || enabled) && <button type="button" className="assistants-button" disabled={action.busy}
         onClick={() => void action.run(['enabled', row.revision, !enabled], id =>
           rpc.call('routineSetEnabled', routineInputs.setEnabled(row, id, !enabled)))}>{enabled ? t('pauseAction') : t('resumeAction')}</button>}
-      {!profile.archived && has('run') && <button type="button" className="assistants-button" disabled={action.busy}
-        onClick={() => void action.run(['run', row.revision], id => rpc.call('routineRunNow', routineInputs.runNow(row, id)),
-          value => setRun(value.run))}>{t('runNow')}</button>}
-      {!profile.archived && has('dry_run') && <button type="button" className="assistants-button"
-        disabled={action.busy || dry?.state === 'running'} onClick={() => void action.run(['dry', row.revision],
-          id => rpc.call('routineDryStart', routineInputs.dryStart(row, id)), value => {
-            setDryId(value.jobId); setDryPollError(false); setDry({ state: 'running' });
-          })}>{t('dryRun')}</button>}
-      {!profile.archived && has('retry') && <button type="button" className="assistants-button" disabled={action.busy}
-        onClick={() => void action.run(['retry', row.revision, row.pendingRequestId], id =>
-          rpc.call('routineRetry', routineInputs.retry(row, id)))}>{row.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
-      {!profile.archived && has('sync') && <button type="button" className="assistants-button" disabled={action.busy}
-        onClick={() => void action.run(['sync', row.revision], id =>
-          rpc.call('routineSyncExecution', routineInputs.syncExecution(row, id)))}>{t('syncExecution')}</button>}
-      {has('detach') && target && <button type="button" className="assistants-button" disabled={action.busy}
-        onClick={() => void action.run(['detach', row.revision], id => rpc.call('routineDetach', routineInputs.detach(row, id)))}>{t('unlink')}</button>}
-      {has('delete') && <button type="button" className="assistants-button assistants-danger" disabled={action.busy || confirm}
-        onClick={() => setConfirm(true)}>{t('delete')}</button>}
-      {target && <AutomationLink target={target} />}
+      {!profile.archived && has('retry') && (row.health === 'ROUTINE_UNCERTAIN' || row.state === 'failed' || row.state === 'uncertain') &&
+        <button type="button" className="assistants-button" disabled={action.busy}
+          onClick={() => void action.run(['retry', row.revision, row.pendingRequestId], id =>
+            rpc.call('routineRetry', routineInputs.retry(row, id)))}>{row.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
+      <Popover>
+        <PopoverTrigger asChild><button type="button" className="assistants-button assistants-quiet" aria-label={t('moreFilters')}>…</button></PopoverTrigger>
+        <PopoverContent className="assistants-routine-menu">
+          {has('open_root') && <button type="button" className="assistants-button assistants-quiet" onClick={onOpenRoot}>
+            {profile.threadId ? t('openChat') : t('openFirstChat')}</button>}
+          {!profile.archived && has('update') && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy || !!editing}
+            onClick={() => setEditing(row)}>{t('editAction')}</button>}
+          {!profile.archived && has('dry_run') && <button type="button" className="assistants-button assistants-quiet"
+            disabled={action.busy || dry?.state === 'running'} onClick={() => void action.run(['dry', row.revision],
+              id => rpc.call('routineDryStart', routineInputs.dryStart(row, id)), value => {
+                setDryId(value.jobId); setDryPollError(false); setDry({ state: 'running' });
+              })}>{t('dryRun')}</button>}
+          {!profile.archived && has('retry') && !(row.health === 'ROUTINE_UNCERTAIN' || row.state === 'failed' || row.state === 'uncertain') &&
+            <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
+              onClick={() => void action.run(['retry', row.revision, row.pendingRequestId], id =>
+                rpc.call('routineRetry', routineInputs.retry(row, id)))}>{row.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
+          {!profile.archived && has('sync') && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
+            onClick={() => void action.run(['sync', row.revision], id =>
+              rpc.call('routineSyncExecution', routineInputs.syncExecution(row, id)))}>{t('syncExecution')}</button>}
+          {has('detach') && target && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
+            onClick={() => void action.run(['detach', row.revision], id => rpc.call('routineDetach', routineInputs.detach(row, id)))}>{t('unlink')}</button>}
+          {target && <AutomationLink target={target} />}
+          {has('delete') && <button type="button" className="assistants-button assistants-quiet assistants-danger" disabled={action.busy || confirm}
+            onClick={() => setConfirm(true)}>{t('delete')}</button>}
+        </PopoverContent>
+      </Popover>
     </div>
     {confirm && <div className="assistants-confirm" role="group" aria-label={t('routineDeletion')}>
       <p>{target ? t('deleteRoutineWithAutomation', { name }) : t('deleteRoutineNamed', { name })}</p>

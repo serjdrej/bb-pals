@@ -56,7 +56,7 @@ test('Today groups chats that need attention by active Pal, with waiting chats f
 test('approval targets show the exact repository, PR, branch, SHA and applicable merge method', () => {
   const scope = { title: 'Approve', plan: ['Check'], risk: 'Low',
     target: { repo: 'acme/widgets', prNumber: 42, ref: 'refs/heads/fix', headSha: 'a'.repeat(40) } };
-  const destination = 'acme/widgets · #42 · refs/heads/fix · ' + scope.target.headSha;
+  const destination = 'acme/widgets · #42 · refs/heads/fix · aaaaaaa';
   assert.equal(approvalTargetDetails({ ...scope, kind: 'pr_merge' }), destination + ' · squash');
   assert.equal(approvalTargetDetails({ ...scope, kind: 'pr_merge', target: { ...scope.target, mergeMethod: 'rebase' } }),
     destination + ' · rebase');

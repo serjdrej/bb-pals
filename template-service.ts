@@ -10,7 +10,7 @@ import { modelTierOf, type modelAdvisor } from './model-advisor.ts';
 import type { memoryService } from './memory-service.ts';
 import type { pushService } from './push-service.ts';
 import {
-  assistantAvatar, assistantTemplate, preferences, routineSpec, templateContent,
+  assistantAvatar, assistantTemplate, portableTemplateFile, preferences, routineSpec, templateContent,
   type AssistantTemplate, type RoutineSeed, type RpcData, type RpcInput, type TemplateContent,
 } from './rpc.ts';
 
@@ -37,6 +37,39 @@ function secretFields(value: unknown, path = ''): string[] {
   if (typeof value === 'string') return containsSecret(value) ? [path] : [];
   if (!value || typeof value !== 'object') return [];
   return Object.entries(value).flatMap(([key, child]) => secretFields(child, path ? path + '.' + key : key));
+}
+
+function portableContent(template: AssistantTemplate): TemplateContent {
+  const { id: _id, source: _source, revision: _revision, ...content } = template;
+  return templateContent.parse(content);
+}
+
+function templateSlug(name: string) {
+  const slug = name.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+  return slug || 'template';
+}
+
+function portablePayload(template: AssistantTemplate) {
+  const content = portableContent(template);
+  storedDefinition(content);
+  const payload = portableTemplateFile.parse({
+    format: 'bb-pals-template', version: 1, exportedAt: new Date().toISOString(), template: content,
+  });
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > maxBytes)
+    throw new WatchFault('LIMIT_REACHED', 'Определение шаблона превышает 256 КиБ.');
+  return payload;
+}
+
+function parsePortablePayload(payload: unknown) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+    throw new WatchFault('INVALID_CONFIG', 'Некорректный файл шаблона.');
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > maxBytes)
+    throw new WatchFault('LIMIT_REACHED', 'Файл шаблона превышает 256 КиБ.');
+  const parsed = portableTemplateFile.safeParse(payload);
+  if (!parsed.success) throw new WatchFault('INVALID_CONFIG', 'Некорректный файл шаблона.');
+  storedDefinition(parsed.data.template);
+  return parsed.data;
 }
 
 function storedDefinition(template: TemplateContent) {
@@ -226,7 +259,7 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
     return result;
   }
 
-  function mutate<K extends 'templateCreate' | 'templateUpdate' | 'templateDelete', T extends object>(
+  function mutate<K extends 'templateCreate' | 'templateUpdate' | 'templateDelete' | 'templateImport', T extends object>(
     method: K, input: RpcInput<K>, write: (now: number) => T,
   ) {
     const result = tx(() => {
@@ -268,6 +301,21 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
 
   return {
     list, get, current, preview, createProfile, create,
+    export(input: RpcInput<'templateExport'>) {
+      const template = get(input);
+      return { filename: templateSlug(template.name) + '.pals.json', payload: portablePayload(template) };
+    },
+    import(input: RpcInput<'templateImport'>) {
+      return mutate('templateImport', input, now => {
+        const parsed = parsePortablePayload(input.payload);
+        if ((db.prepare('SELECT count(*) AS n FROM assistant_templates').get() as { n: number }).n >= maxTemplates)
+          throw new WatchFault('LIMIT_REACHED', 'На этой установке уже есть 100 шаблонов.');
+        const templateId = 'user:' + randomUUID();
+        db.prepare('INSERT INTO assistant_templates(id,definition_json,revision,created_at,updated_at) VALUES (?,?,1,?,?)')
+          .run(templateId, storedDefinition(parsed.template), now, now);
+        return { templateId, revision: 1, name: parsed.template.name };
+      });
+    },
     savePreview: (input: RpcInput<'templateSavePreview'>) => tx(() => projected(input)),
     update(input: RpcInput<'templateUpdate'>) {
       return mutate('templateUpdate', input, now => {

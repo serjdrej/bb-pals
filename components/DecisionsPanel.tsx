@@ -1,10 +1,12 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useState, type FormEvent } from 'react';
-import { experimental_useRpcQuery, useBbNavigate } from '@get-bb/plugin-sdk/app';
+import { experimental_copyToClipboard, experimental_useRpcQuery, useBbNavigate } from '@get-bb/plugin-sdk/app';
+import { toast } from 'sonner';
 import { assistantsRpc, type AssistantProfile, type DecisionView } from '../rpc.ts';
 import type { MessageKey } from '../i18n.ts';
 import { decisionDetailInput, decisionListInput, fullTime, type DecisionFilters } from '../ui-logic.ts';
 import { PanelLink } from './PanelUi.tsx';
+import { AssistantAvatar } from './AssistantAvatar.tsx';
 
 const actions = {
   launch: 'launch', approval: 'approval', egress: 'outboundMessage', pause: 'emergencyPause',
@@ -44,6 +46,9 @@ function DecisionDetails({ decisionId, onItem }: { decisionId: string; onItem(id
     </div>
     {metadata !== null && JSON.stringify(metadata) !== '{}' && <>
       <strong>{t('decisionMetadata')}</strong>
+      <button type="button" className="assistants-copy" onClick={() => {
+        void experimental_copyToClipboard({ text: JSON.stringify(metadata, null, 2) }).then(copied => copied && toast.success(t('copied')));
+      }}>{t('copyJson')}</button>
       <pre>{JSON.stringify(metadata, null, 2)}</pre>
     </>}
   </div>;
@@ -56,6 +61,7 @@ function DecisionRow({ row, name, onItem }: { row: DecisionView; name: string; o
     <details onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary>
         <span className="assistants-console-line">
+          {row.assistantId && <AssistantAvatar profileId={row.assistantId} avatar={null} size={20} />}
           <strong>{t(actions[row.action])} · {name}{row.level ? ` · ${row.level}` : ''}</strong>
           <time className="assistants-hint" dateTime={new Date(row.createdAt).toISOString()}>{fullTime(row.createdAt, locale)}</time>
         </span>
@@ -90,6 +96,12 @@ export function DecisionsPanel({ profiles, assistantId, onItem }: {
   const error = query.error || query.data?.ok === false;
   const nextCursor = data?.nextCursor;
 
+  function updateReactive(patch: Partial<DecisionFilters>) {
+    setFilterError(false);
+    setFilters(current => ({ ...current, ...patch }));
+    setCursors([undefined]);
+  }
+
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -115,26 +127,29 @@ export function DecisionsPanel({ profiles, assistantId, onItem }: {
         setCursors([undefined]);
         setFilterError(false);
       }}>
-      <label>{t('pal')}<select className="assistants-control" name="assistant" defaultValue={assistantId ?? ''}>
+      <label>{t('pal')}<select className="assistants-control" name="assistant" value={filters.assistantId ?? ''} onChange={event => updateReactive({ assistantId: event.target.value || undefined })}>
         <option value="">{t('all')}</option>
         {assistantId && !names.has(assistantId) && <option value={assistantId}>{assistantId}</option>}
         {profiles.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
       </select></label>
-      <label>{t('action')}<select className="assistants-control" name="action">
+      <label>{t('action')}<select className="assistants-control" name="action" value={filters.action ?? ''} onChange={event => updateReactive({ action: (event.target.value || undefined) as DecisionView['action'] | undefined })}>
         <option value="">{t('all')}</option>
         {Object.entries(actions).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
       </select></label>
-      <label>{t('outcome')}<select className="assistants-control" name="outcome">
+      <label>{t('outcome')}<select className="assistants-control" name="outcome" value={filters.outcome ?? ''} onChange={event => updateReactive({ outcome: (event.target.value || undefined) as DecisionView['outcome'] | undefined })}>
         <option value="">{t('all')}</option>
         {Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}
       </select></label>
-      <label>{t('policy')}<input className="assistants-control" name="policy" maxLength={128} placeholder={t('policyExample')} /></label>
-      <label>{t('fromDate')}<input className="assistants-control" name="since" type="date" /></label>
-      <label>{t('toDate')}<input className="assistants-control" name="until" type="date" /></label>
-      <div className="assistants-console-actions">
-        <button type="submit" className="assistants-button">{t('apply')}</button>
-        <button type="reset" className="assistants-button assistants-quiet">{t('reset')}</button>
-      </div>
+      <details className="assistants-decision-more">
+        <summary>{t('moreFilters')}</summary>
+        <label>{t('policy')}<input className="assistants-control" name="policy" maxLength={128} placeholder={t('policyExample')} /></label>
+        <label>{t('fromDate')}<input className="assistants-control" name="since" type="date" /></label>
+        <label>{t('toDate')}<input className="assistants-control" name="until" type="date" /></label>
+        <div className="assistants-console-actions">
+          <button type="submit" className="assistants-button">{t('apply')}</button>
+          <button type="reset" className="assistants-button assistants-quiet">{t('reset')}</button>
+        </div>
+      </details>
       {filterError && <p role="alert" className="assistants-console-error">{t('decisionFilterInvalid')}</p>}
     </form>
     {error && <div className="assistants-console-line" role="alert">

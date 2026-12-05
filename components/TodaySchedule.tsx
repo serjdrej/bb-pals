@@ -1,7 +1,7 @@
 import { useLocale } from './LocaleContext.tsx';
 import { formatClock } from '../i18n.ts';
 import type { TodaySnapshot } from '../rpc.ts';
-import { routineTime } from '../ui-logic.ts';
+import { clusterScheduleMarkers, routineTime } from '../ui-logic.ts';
 import { PanelLink } from './PanelUi.tsx';
 
 const problems = {
@@ -21,7 +21,11 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error }: {
   const left = start.getTime() - hour, span = 6 * hour;
   const marks = pulse ? rows.filter(row => row.nextRunAt !== null && row.nextRunAt >= asOf && row.nextRunAt <= left + span) : [];
   const marked = new Set(marks.map(row => row.routineId));
+  const clusters = clusterScheduleMarkers(marks.filter(row => row.nextRunAt !== null) as (typeof rows[number] & { nextRunAt: number })[], left, span);
   const percent = (ms: number) => (100 * (ms - left) / span) + '%';
+  const healthOf = (items: typeof marks) => items.some(row => row.problem === 'failed' || row.problem === 'uncertain' || row.problem === 'unavailable') ? 'error'
+    : items.some(row => row.problem === 'paused') ? 'paused'
+    : items.some(row => row.problem === 'waiting_root') ? 'muted' : 'healthy';
   function link(row: typeof rows[number]) {
     return <PanelLink subPath={row.assistantId + '/routines'} onNavigate={() => onOpen(row.assistantId + '/routines')}>
       {row.name}</PanelLink>;
@@ -35,7 +39,10 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error }: {
     {marks.length > 0 && <div className="today-ruler" aria-label={t('upcomingTimeline')}>
       <div className="today-hours">{Array.from({ length: 7 }, (_, i) => <time key={i}>{clock(left + hour * i)}</time>)}</div>
       <div className="today-axis"><span className="today-now" style={{ left: percent(asOf) }} title={t('now')}>{clock(asOf)}</span>
-        {marks.map(row => <i key={row.routineId} style={{ left: percent(row.nextRunAt!) }} title={clock(row.nextRunAt!) + ' · ' + row.name} />)}</div>
+        {clusters.map(cluster => <span className="today-marker" key={cluster.items.map(row => row.routineId).join(':')} style={{ left: cluster.position + '%' }}>
+          <i data-health={healthOf(cluster.items)} title={cluster.items.map(row => clock(row.nextRunAt!) + ' · ' + row.name).join('\n')} />
+          {cluster.count > 1 && <b title={cluster.items.map(row => clock(row.nextRunAt!) + ' · ' + row.name).join('\n')}>×{cluster.count}</b>}
+        </span>)}</div>
       <div className="today-legend">{marks.map(row => <span key={row.routineId}>{clock(row.nextRunAt!)} · {link(row)}
         {row.problem && ' · ' + t(problems[row.problem])}</span>)}</div>
     </div>}

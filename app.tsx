@@ -176,7 +176,7 @@ function ReadScreen({ state, fetching, onAction }: {
 
 const sessionBlockKeys = ['sessionWaitingForMessage', 'sessionWaitingForIdle', 'sessionWaitingForQueue', 'sessionWaitingForForms'] as const;
 
-function SessionFreshnessBanner({ assistantId }: { assistantId: string }) {
+function SessionFreshnessBanner({ assistantId, onOpenMemory }: { assistantId: string; onOpenMemory(): void }) {
   const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'sessionStatus', input: { assistantId } });
@@ -206,7 +206,9 @@ function SessionFreshnessBanner({ assistantId }: { assistantId: string }) {
   }
 
   return <div className="assistants-session-banner" aria-live="polite">
-    {omittedMemory > 0 && <span>{t('memoryOmittedFromSession', { count: omittedMemory })}</span>}
+    {omittedMemory > 0 && <span className="assistants-console-chip" data-tone="amber">{t('memoryOmittedFromSession', { count: omittedMemory })}
+      <button type="button" className="assistants-button assistants-quiet" onClick={onOpenMemory}>{t('openMemory')}</button>
+    </span>}
     {session.status === 'applying' && <span>{t('sessionApplying')}</span>}
     {session.status === 'stale' && <>
       <div className="assistants-session-actions">
@@ -583,9 +585,9 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         }} />
       {view === 'routines' ? <RoutinesPanel key={profile.id} profile={profile} onBadgeChange={refreshBadges}
         onOpenRoot={() => open(profile.id, 'heading')} /> :
-        view === 'memory' ? <MemoryPanel key={selected.id} assistantId={selected.id} /> : selected.threadId ? (
+        view === 'memory' ? <MemoryPanel key={selected.id} assistantId={selected.id} sopChars={selected.instructions.length} /> : selected.threadId ? (
         <>
-          {!selected.archived && <SessionFreshnessBanner key={'session:' + selected.threadId} assistantId={selected.id} />}
+          {!selected.archived && <SessionFreshnessBanner key={'session:' + selected.threadId} assistantId={selected.id} onOpenMemory={() => open(profile.id + '/memory', 'heading')} />}
           <ThreadChat key={selected.threadId} threadId={selected.threadId} variant="full" className="min-h-0 flex-1" />
         </>
       ) : (
@@ -631,7 +633,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 export default definePluginApp(app => {
   app.slots.homepageSection({ id: 'pals-home', title: 'Pals',
     component: props => <LocaleProvider><PalsHomepageSection {...props} /></LocaleProvider> });
-  app.slots.settingsSection({ id: 'pals-settings', title: 'Pals',
+  app.slots.settingsSection({ id: 'pals-settings', title: 'Pals', description: 'Shared autonomy limits and quick access to the Pals operations view.',
     component: props => <LocaleProvider><PalsSettingsSection {...props} /></LocaleProvider> });
   app.slots.experimental_threadContextItem({
     id: 'pal-context', title: 'Pal', group: experimental_THREAD_INFO_ROW_GROUPS.thread, order: 20,

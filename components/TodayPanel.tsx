@@ -11,6 +11,7 @@ import { TodayTeam } from './TodayTeam.tsx';
 import { TodaySchedule } from './TodaySchedule.tsx';
 import { PanelIcon, PanelLink } from './PanelUi.tsx';
 import { useTodayAction } from './use-today-action.ts';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 const guardStates = {
   clean: 'clean', changed: 'hasChanges', tripped: 'tripwireTriggered', unknown: 'unknown',
@@ -86,25 +87,6 @@ function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budget
   const action = useTodayAction(refetch);
   const [confirmed, setConfirmed] = useState<RpcData<'globalSettingsSave'>>();
   const [draft, setDraft] = useState<{ maxParallel: string; retention: string; revision: number }>();
-  const root = useRef<HTMLDetailsElement>(null);
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    const element = root.current;
-    if (!open || !element) return;
-    const details = element;
-    function close(event: MouseEvent) {
-      if (!details.contains(event.target as Node)) details.open = false;
-    }
-    function escape(event: KeyboardEvent) {
-      if (event.key === 'Escape') details.open = false;
-    }
-    document.addEventListener('mousedown', close);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('keydown', escape);
-    };
-  }, [open]);
   const current = confirmed && confirmed.revision > settings.revision ? confirmed : settings;
   const values = draft ?? { maxParallel: String(current.maxParallel), retention: String(current.decisionRetentionDays), revision: current.revision };
   const conflict = draft !== undefined && values.revision !== current.revision;
@@ -120,9 +102,11 @@ function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budget
     }
   }
 
-  return <details ref={root} className="assistants-console-settings" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary aria-label={t('settings')} title={t('globalSettings')}><PanelIcon name="settings" /><span>{t('settings')}</span></summary>
-    <div className="today-popover">
+  return <Popover>
+    <PopoverTrigger asChild><button type="button" className="assistants-console-settings-trigger" aria-label={t('settings')} title={t('globalSettings')}>
+      <PanelIcon name="settings" /><span>{t('settings')}</span>
+    </button></PopoverTrigger>
+    <PopoverContent className="today-popover" align="end">
       <LocaleSwitcher />
       <form onSubmit={event => void save(event)} className="assistants-console-fields">
         <label>{t('parallelLaunches')}<input className="assistants-control" type="number" min={1} max={10} required
@@ -137,7 +121,30 @@ function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budget
       {conflict && <p role="status">{t('globalSettingsConflict')}</p>}
       {action.error && <p role="alert" className="assistants-console-error">{action.error}</p>}
       {confirmed && !draft && !action.busy && <p role="status">{t('settingsSaved')}</p>}
+    </PopoverContent>
+  </Popover>;
+}
+
+function EfficiencyActivity() {
+  const { t } = useLocale();
+  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'efficiencyGet', input: {} });
+  const data = query.data?.ok ? query.data.data : undefined;
+  if (!data) return null;
+  const metric = (label: string, value: number, detail?: string) => <div key={label}>
+    <b className="assistants-efficiency-value">{value}</b><small>{label}{detail ? ' · ' + detail : ''}</small>
+  </div>;
+  return <details className="today-efficiency">
+    <summary>{t('activity7Days')} · {data.workOutcomes.done} {t('efficiencyCompleted').toLowerCase()} · {data.watchEvents} {t('efficiencyWatchEvents').toLowerCase()}</summary>
+    <div className="today-efficiency-grid">
+      {metric(t('efficiencyLaunches'), data.launches.allowed, `${data.launches.deferred} ↷ · ${data.launches.rejected} ×`)}
+      {metric(t('efficiencyCompleted'), data.workOutcomes.done, `${data.workOutcomes.blocked} ${t('blocked').toLowerCase()} · ${data.workOutcomes.failed} ${t('failed').toLowerCase()}`)}
+      {metric(t('efficiencyApprovals'), data.approvals.approved, `${data.approvals.denied} ${t('denied').toLowerCase()} · ${data.approvals.expired} ${t('expired').toLowerCase()}`)}
+      {metric(t('efficiencyEgress'), data.egress.allowed, `${data.egress.rejected} ${t('rejected').toLowerCase()} · ${data.egress.loops} ${t('loop').toLowerCase()}`)}
+      {metric(t('efficiencyWatchEvents'), data.watchEvents)}
     </div>
+    {data.topPals.length > 0 && <div className="today-efficiency-pals"><strong>{t('efficiencyTopPals')}</strong>
+      <ol>{data.topPals.map(row => <li key={row.assistantId}>{row.assistantName} · {row.launches}/{row.workDone}/{row.approvals}</li>)}</ol>
+    </div>}
   </details>;
 }
 
@@ -209,6 +216,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
           try { localStorage.setItem(viewKey, v); } catch { /* Panel-local preference still works. */ }
         }}>{v === 'studio' ? t('studio') : t('pulse')}</button>)}</div>{pulse && newPal}</div>}
       {!firstRun && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
+      {!firstRun && pulse && <EfficiencyActivity />}
       {!firstRun && <GlobalSettings settings={budgetAndQuotas} refetch={query.refetch} />}
       <div className="today-body">
         {error && <p role="alert">{t('staleSnapshot')} <button type="button" onClick={() => void query.refetch()}>{t('retry')}</button></p>}
@@ -217,7 +225,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
         {!firstRun && pulse && <div className="today-numbers">{[
           [t('l3Approvals'), approvals.length], [t('working'), jobs.length], [t('results24hShort'), recentResults.length],
           [t('healthyRoutines'), routinesHealth.healthyCount],
-        ].map(([label, n]) => <div key={label}><b>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
+        ].map(([label, n]) => <div key={label}><b data-empty={label === t('l3Approvals') && n === 0}>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
         {!firstRun && (priorityCount > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
           {approvals.length > 0 && <ul className="assistants-console-list">
             {approvals.map(row => <TodayApproval key={row.approvalId} row={row} blocked={pause.paused || !!error}

@@ -1,8 +1,9 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useRef, useState, type ReactNode } from 'react';
-import { experimental_Diff as Diff, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, UrlLink, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
+import { experimental_copyToClipboard, experimental_Diff as Diff, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, UrlLink, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
 import { approvalFormPayload, assistantsRpc, type ApprovalFormPayload, type ApprovalParameters, type RpcInput } from '../rpc.ts';
 import type { MessageKey } from '../i18n.ts';
+import { toast } from 'sonner';
 import { approvalDiffPatch, approvalFormSubmission, approvalTargetDetails, fullTime } from '../ui-logic.ts';
 
 const labels: Record<ApprovalParameters['kind'], MessageKey> = {
@@ -14,8 +15,12 @@ const labels: Record<ApprovalParameters['kind'], MessageKey> = {
 export function ActionApprovalTarget({ payload }: { payload: ApprovalParameters }) {
   const { locale, t } = useLocale();
   const destination = approvalTargetDetails(payload, locale);
+  const sha = payload.target?.headSha;
   return <div className="assistants-approval-target" aria-label={t('target')}>
     {t(labels[payload.kind])}{destination && ' · ' + destination}
+    {sha && <button type="button" className="assistants-copy" title={sha} aria-label={t('copy')} onClick={() => {
+      void experimental_copyToClipboard({ text: sha }).then(copied => copied && toast.success(t('copied')));
+    }}>{t('copy')}</button>}
   </div>;
 }
 
