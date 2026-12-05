@@ -1272,6 +1272,14 @@ export const en = {
   decisionPolicyAutonomyLaunch: 'Autonomous launch',
   unknownProject: 'Unavailable project',
   unknownHost: 'Unavailable host',
+  templates: 'Templates',
+  searchPals: 'Search Pals',
+  noMatchingPals: 'No Pals match this filter',
+  waitingOnYou: 'Waiting on you',
+  configureStartInPals: 'Configure & start in Pals',
+  adaptWithArchitect: 'Adapt with Architect',
+  workspaceDefaults: 'Workspace and model defaults',
+  noWorkspaceDefaults: 'Defaults are chosen when the chat starts',
   palsSettingsDescription: 'Shared autonomy limits and quick access to the Pals operations view.',
 } as const;
 
@@ -2510,6 +2518,14 @@ export const ru = {
   decisionPolicyAutonomyLaunch: 'Автономный запуск',
   unknownProject: 'Проект недоступен',
   unknownHost: 'Хост недоступен',
+  templates: 'Шаблоны',
+  searchPals: 'Найти помощника',
+  noMatchingPals: 'По фильтру нет помощников',
+  waitingOnYou: 'Ждёт вас',
+  configureStartInPals: 'Настроить и запустить в Pals',
+  adaptWithArchitect: 'Адаптировать с Архитектором',
+  workspaceDefaults: 'Рабочая область и модель по умолчанию',
+  noWorkspaceDefaults: 'Параметры выбираются при запуске чата',
   palsSettingsDescription: 'Общие лимиты автономности и быстрый переход к операционному обзору Pals.',
 } satisfies Record<MessageKey, string>;
 

@@ -5,6 +5,7 @@ import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInput
 import { assistantsRpc, type AssistantProfile, type AttentionSummary, type RpcData, type TodaySnapshot } from '../rpc.ts';
 import { formatClock, formatDay, type MessageKey } from '../i18n.ts';
 import { fullTime, prChip, todayChatAttention, todayInputs, workOutcomeLabel, workOutcomeTone, type profileStatus } from '../ui-logic.ts';
+import { useTodayView } from '../today-view-store.ts';
 import { useInboxWakeup } from '../use-visible-polling.ts';
 import { ActionApprovalCard, ActionApprovalTarget } from './ActionApprovalCard.tsx';
 import { EmergencyPauseBar } from './EmergencyPauseBar.tsx';
@@ -82,7 +83,7 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
   </li>;
 }
 
-function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budgetAndQuotas']; refetch(): Promise<void> }) {
+export function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budgetAndQuotas']; refetch(): Promise<void> }) {
   const { t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useTodayAction(refetch);
@@ -149,8 +150,6 @@ function EfficiencyActivity() {
   </details>;
 }
 
-const viewKey = 'bb-pals.today.view';
-
 export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxStale, retryInbox, listLoading, listError, retryList,
   onNew, onInbox, onAssistantInbox, onOpen, onItem }: {
   profiles: AssistantProfile[]; statusOf(profile: AssistantProfile): ReturnType<typeof profileStatus>;
@@ -159,9 +158,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
   onNew(): void; onInbox(): void; onAssistantInbox(id: string): void; onOpen(path: string): void; onItem(id: string): void;
 }) {
   const { locale, t } = useLocale();
-  const [view, setView] = useState<'studio' | 'pulse'>(() => {
-    try { return localStorage.getItem(viewKey) === 'pulse' ? 'pulse' : 'studio'; } catch { return 'studio'; }
-  });
+  const [view] = useTodayView();
   const pulse = view === 'pulse';
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'todayGet', input: todayInputs.snapshot() });
   const data = query.data?.ok ? query.data.data : undefined;
@@ -203,21 +200,8 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
   const newPal = <button type="button" className="assistants-button" onClick={onNew}><PanelIcon name="plus" />{t('newPal')}</button>;
   return <div className="assistants-main-scroll today-scroll">
     <div className="today-shell" data-view={view} data-paused={pause.paused}>
-      <header className="today-title"><time dateTime={new Date(asOf).toISOString()}>
-        {formatDay(locale, asOf)}</time>
-        <h1 tabIndex={-1} data-assistants-focus="heading">{t('today')}</h1></header>
-      {!firstRun && <nav aria-label={t('workspace')} className="today-nav">
-        {pulse && <><small>{t('workspaceHeading')}</small><span aria-current="page"><PanelIcon name="aperture" />{t('today')}</span></>}
-        <button type="button" onClick={onInbox} aria-label={t('inbox')} title={t('inbox')}><PanelIcon name="inbox" /><span>{t('inbox')}</span>{!!inboxCount && inboxCount > 0 && <b>{inboxCount}</b>}</button>
-        <PanelLink subPath="decisions" aria-label={t('decisionJournal')} title={t('decisionJournal')} onNavigate={() => onOpen('decisions')}><PanelIcon name="draft" /><span>{t('decisionJournal')}</span></PanelLink>
-      </nav>}
-      {!firstRun && <div className="today-views"><div role="group" aria-label={t('todayView')}>
-        {(['studio', 'pulse'] as const).map(v => <button type="button" key={v} aria-pressed={v === view} onClick={() => {
-          setView(v);
-          try { localStorage.setItem(viewKey, v); } catch { /* Panel-local preference still works. */ }
-        }}>{v === 'studio' ? t('studio') : t('pulse')}</button>)}</div>{pulse && newPal}</div>}
+      <div className="today-date"><time dateTime={new Date(asOf).toISOString()}>{formatDay(locale, asOf)}</time></div>
       {!firstRun && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
-      {!firstRun && <GlobalSettings settings={budgetAndQuotas} refetch={query.refetch} />}
       <div className="today-body">
         {!firstRun && <EfficiencyActivity />}
         {error && <p role="alert">{t('staleSnapshot')} <button type="button" onClick={() => void query.refetch()}>{t('retry')}</button></p>}
@@ -276,9 +260,9 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
             <p>{t('firstPalDescription')}</p>
             <LocaleSwitcher />
             <div className="assistants-actions">
-              <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen('new/manual')}>{t('blankManual')}</button>
-              <button type="button" className="assistants-button" onClick={() => onOpen('new/interview')}>{t('buildThroughInterview')}</button>
-              <button type="button" className="assistants-button" onClick={onNew}>{t('firstPalQuickTemplates')}</button>
+              <button type="button" className="assistants-button assistants-primary" onClick={onNew}>{t('firstPalQuickTemplates')}</button>
+              <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen('new/interview')}>{t('buildThroughInterview')}</button>
+              <button type="button" className="assistants-button" onClick={() => onOpen('new/manual')}>{t('blankManual')}</button>
             </div>
           </section>}
           {!firstRun && !listLoading && !listError && !profiles.some(p => !p.archived) && <p>{t('noActivePals')}</p>}

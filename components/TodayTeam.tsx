@@ -1,7 +1,7 @@
 import { useLocale } from './LocaleContext.tsx';
 import { pluralKey } from '../i18n.ts';
 import type { CSSProperties } from 'react';
-import { useBbNavigate } from '@get-bb/plugin-sdk/app';
+import { experimental_useSidebarThreads, useBbNavigate } from '@get-bb/plugin-sdk/app';
 import { avatarColorHex, resolveAvatarDisplay } from '../avatars.ts';
 import type { AssistantProfile, AttentionCounts, AttentionSummary, TodaySnapshot } from '../rpc.ts';
 import { inboxPath, rootAttention, routineTime, type profileStatus } from '../ui-logic.ts';
@@ -31,6 +31,8 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
 }) {
   const { locale, t } = useLocale();
   const navigate = useBbNavigate();
+  const { projects } = experimental_useSidebarThreads();
+  const projectNames = new Map(projects.map(project => [project.id, project.name]));
   const active = profiles.filter(profile => !profile.archived).map(p => {
     const att = attention?.byAssistant[p.id];
     const chatAtt = rootAttention(att, locale);
@@ -84,6 +86,14 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
   function level(p: AssistantProfile) {
     return <span className="today-level">{levels.get(p.id) ?? '—'}</span>;
   }
+  function metadata(p: AssistantProfile) {
+    const projectId = p.preferences.projectId ?? p.rootProjectId;
+    const project = projectId ? projectNames.get(projectId) : undefined;
+    const model = p.preferences.model?.model;
+    const next = data.upcomingRoutines.find(row => row.assistantId === p.id);
+    const parts = [project, model, next ? routineTime(next, data.asOf, locale) : undefined].filter(Boolean);
+    return parts.length ? <p className="today-meta" title={parts.join(' · ')}>{parts.join(' · ')}</p> : null;
+  }
   return <>
     {pulse && active.length > 0 ? <table className="today-table">
       <thead><tr>{[t('nameAndStatus'), t('level'), t('nextRun'), t('actionsColumn')].map(h => <th key={h}>{h}</th>)}</tr></thead>
@@ -95,11 +105,12 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
           <td>{next ? <PanelLink subPath={p.id + '/routines'} onNavigate={() => onOpen(p.id + '/routines')}>
             {routineTime(next, data.asOf, locale)}<small>{next.name}</small></PanelLink> : '—'}</td>
           <td>{link(p.id, t('palChatLink', { name: p.name }), 'chat')}{shortcuts(p, att)}</td></tr>;
-      })}</tbody></table> : <div className="today-cards">{active.map(({ p, att, chatTone, st }) =>
+      })}</tbody></table> : <div className="today-cards" data-dense={active.length > 6}>{active.map(({ p, att, chatTone, st }) =>
         <article key={p.id} data-attention={chatTone} style={{ '--pal-color': avatarColorHex(resolveAvatarDisplay(p.id, p.avatar).color) } as CSSProperties}>
           <div className="today-portrait"><svg aria-hidden="true" className="today-waves" viewBox="0 0 620 124" preserveAspectRatio="none">{waves}</svg>
-            {avatar(p, 85)}{level(p)}</div>
+            {avatar(p, 56)}{level(p)}</div>
           <div className="today-bio"><div className="today-name"><h3>{p.name}</h3>{shortcuts(p, att)}</div>
+            {metadata(p)}
             <div className="today-card-base">{status(p, st, chatTone)}{link(p.id, t('palChatLink', { name: p.name }), 'chat', true)}</div></div>
         </article>)}</div>}
     {work.filter(row => !visible.has(row.assistantId)).map(row => <p key={row.requestId}>

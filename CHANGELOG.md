@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.0]
+
+### Added
+
+- Native BB 0.51 shell integration: left Pal directory, breadcrumbs and page titles, header actions, page-scoped commands and shortcuts, global Emergency Pause command, and lazy-loaded UI surfaces.
+- Studio 2.0 and Pulse 2.0 operation views with compact Pal cards, responsive tables, structured results, project/model/next-run metadata, and a compact 420px thread-tab launch card.
+- SQLite checkpoint compatibility tests covering legacy v1, pre-autonomy v5, v10, and v12 databases through migration 13, including foreign-key integrity and representative data preservation.
+
+### Changed
+
+- Today view state is shared between the panel, header segmented control, and `pals.toggle-view`; plugin-local UI preferences are scoped by plugin id with legacy fallback.
+- Duplicate in-panel navigation and headers were removed in favor of BB chrome; creation and adaptation CTAs are clearer for first-run and narrow-thread contexts.
+
 ## [0.9.2]
 
 ### Added

@@ -1,0 +1,122 @@
+import { experimental_useCommandShortcut, experimental_useRpcQuery, experimental_useSidebarThreads, useBbNavigate, type PluginNavPanelProps } from '@get-bb/plugin-sdk/app';
+import { assistantsRpc, type AssistantProfile } from '../rpc.ts';
+import { assistantRoute, inboxPath, profileStatus, todayInputs } from '../ui-logic.ts';
+import { useAttentionSummary } from '../use-assistant-attention.ts';
+import { setTodayView, useTodayView } from '../today-view-store.ts';
+import { useLocale } from './LocaleContext.tsx';
+import { AssistantAvatar } from './AssistantAvatar.tsx';
+import { EmergencyPausePill } from './EmergencyPausePill.tsx';
+import { InboxFilter } from './InboxPanel.tsx';
+import { PanelIcon, PanelLink, StatusGlyph } from './PanelUi.tsx';
+import { GlobalSettings } from './TodayPanel.tsx';
+import { ImportTemplateDialog } from './TemplatesGallery.tsx';
+
+function routeProfile(route: ReturnType<typeof assistantRoute>) {
+  return route.kind === 'profile' ? route.id : route.kind === 'inbox' ? route.id : undefined;
+}
+
+function simpleTitle(route: ReturnType<typeof assistantRoute>, t: ReturnType<typeof useLocale>['t']) {
+  if (route.kind === 'today' || route.kind === 'root') return t('today');
+  if (route.kind === 'decisions') return t('decisionJournal');
+  if (route.kind === 'new' || route.kind === 'template') return t('templates');
+  if (route.kind === 'new-builder') return t('newPal');
+  if (route.kind === 'inbox' && !route.id) return t('inbox');
+  if (route.kind === 'item' || route.kind === 'item-work') return route.kind === 'item' ? t('inboxItem') : t('workThread');
+  return '';
+}
+
+function Crumbs({ current }: { current: string }) {
+  return <nav className="pals-header-crumbs" aria-label="Pals">
+    <PanelLink subPath="today" className="pals-header-crumb">Pals</PanelLink>
+    <span aria-hidden="true">›</span><strong>{current}</strong>
+  </nav>;
+}
+
+export function PalsHeaderTitle({ subPath }: PluginNavPanelProps) {
+  const { locale, t } = useLocale();
+  const navigate = useBbNavigate();
+  const route = assistantRoute(subPath);
+  const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
+  const attention = useAttentionSummary();
+  const profileId = routeProfile(route);
+  const profile = profileId ? list.data?.find(row => row.id === profileId) : undefined;
+  if (!profile) {
+    const title = simpleTitle(route, t);
+    return title ? <Crumbs current={title} /> : <Crumbs current={t('today')} />;
+  }
+
+  const view = route.kind === 'profile' ? route.view : route.kind === 'inbox' ? 'inbox' : 'chat';
+  const counts = attention.data?.byAssistant[profile.id];
+  const sections = [
+    { key: 'chat', label: t('chat'), path: profile.id, current: view === 'chat' || view === 'work' || view === 'adapt' },
+    { key: 'inbox', label: t('inbox') + (counts?.open ? ` (${counts.open})` : ''), path: inboxPath('open', profile.id), current: view === 'inbox' },
+    { key: 'routines', label: t('routines'), path: profile.id + '/routines', current: view === 'routines' },
+    { key: 'memory', label: t('memory'), path: profile.id + '/memory', current: view === 'memory' },
+    { key: 'settings', label: t('settings'), path: profile.id + '/edit', current: view === 'edit' },
+  ];
+  return <div className="pals-header-profile" lang={locale}>
+    <button type="button" className="pals-header-identity" onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id })}>
+      <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={20} /><strong className="truncate">{profile.name}</strong>
+    </button>
+    <nav className="pals-header-sections" aria-label={t('profileSections')}>
+      {sections.map(section => <button type="button" key={section.key} aria-current={section.current ? 'page' : undefined}
+        onClick={() => navigate.toPluginPanel('pals', { subPath: section.path })}>{section.label}</button>)}
+    </nav>
+  </div>;
+}
+
+function TodayActions() {
+  const { t } = useLocale();
+  const navigate = useBbNavigate();
+  const [view] = useTodayView();
+  const viewShortcut = experimental_useCommandShortcut('pals.toggle-view');
+  const newShortcut = experimental_useCommandShortcut('pals.new-pal');
+  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'todayGet', input: todayInputs.snapshot() });
+  const settings = query.data?.ok ? query.data.data.budgetAndQuotas : undefined;
+  return <>
+    <div className="pals-header-view-switch" role="group" aria-label={t('todayView')}
+      title={viewShortcut ? t('todayView') + ' · ' + viewShortcut.label : t('todayView')}>
+      {(['studio', 'pulse'] as const).map(mode => <button type="button" key={mode} aria-pressed={view === mode}
+        onClick={() => setTodayView(mode)}>{mode === 'studio' ? t('studio') : t('pulse')}</button>)}
+    </div>
+    {settings && <GlobalSettings settings={settings} refetch={query.refetch} />}
+    <button type="button" className="assistants-button pals-header-new" onClick={() => navigate.toPluginPanel('pals', { subPath: 'new' })}
+      aria-keyshortcuts={newShortcut?.ariaKeyshortcuts} title={newShortcut ? t('newPal') + ' · ' + newShortcut.label : t('newPal')}>
+      <PanelIcon name="plus" size={14} /><span>{t('newPal')}</span>{newShortcut && <kbd>{newShortcut.label}</kbd>}
+    </button>
+  </>;
+}
+
+function PalActions({ profile }: { profile: AssistantProfile }) {
+  const { locale, t } = useLocale();
+  const navigate = useBbNavigate();
+  const { threads } = experimental_useSidebarThreads();
+  const thread = profile.threadId ? threads.find(row => row.id === profile.threadId) : undefined;
+  const status = profileStatus(profile, thread, locale);
+  return <>
+    <span className="pals-header-status" title={status.accessible}><StatusGlyph status={status} /><span>{status.label}</span></span>
+    <button type="button" className="assistants-button" onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id + '/work' })}>
+      <PanelIcon name="external" size={14} />{t('openWorkThread')}
+    </button>
+  </>;
+}
+
+export function PalsHeaderContent({ subPath }: PluginNavPanelProps) {
+  const { t } = useLocale();
+  const navigate = useBbNavigate();
+  const route = assistantRoute(subPath);
+  const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
+  const profileId = routeProfile(route);
+  const profile = profileId ? list.data?.find(row => row.id === profileId) : undefined;
+  const workspaceTemplates = route.kind === 'new' || route.kind === 'template';
+  return <div className="pals-header-content">
+    {(route.kind === 'today' || route.kind === 'root') && <TodayActions />}
+    {profile && <PalActions profile={profile} />}
+    {route.kind === 'inbox' && !profile && <InboxFilter profiles={list.data ?? []} assistantId={undefined}
+      onFilter={id => navigate.toPluginPanel('pals', { subPath: inboxPath(route.status, id) })} />}
+    {route.kind === 'inbox' && profile && <InboxFilter profiles={list.data ?? []} assistantId={profile.id}
+      onFilter={id => navigate.toPluginPanel('pals', { subPath: inboxPath(route.status, id) })} />}
+    {workspaceTemplates && <div className="pals-header-import" aria-label={t('importTemplate')}><ImportTemplateDialog /></div>}
+    <EmergencyPausePill />
+  </div>;
+}

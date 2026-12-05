@@ -107,7 +107,7 @@ function TemplateSection({ source, onOpen }: { source: AssistantTemplate['source
   </section>;
 }
 
-function ImportTemplateDialog() {
+export function ImportTemplateDialog() {
   const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const [open, setOpen] = useState(false);

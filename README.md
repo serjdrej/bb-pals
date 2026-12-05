@@ -4,12 +4,12 @@ Pals gives you persistent, named AI assistants in BB. Each Pal has its own chat,
 
 ![Studio on a calm day, with Pal cards and upcoming routines](docs/pals-studio-calm.png)
 
-> Current release: **0.9.2** — native BB 0.51 UI-kit surfaces, container-aware panel UX, searchable autonomy thread targeting, human-readable schedules, live timezone and quota visibility.
+> Current release: **1.0.0** — native BB 0.51 shell with a resizable Pal directory, command shortcuts, lazy UI surfaces, Studio and Pulse 2.0, compact 420px thread-tab launching, and migration-verified controlled autonomy.
 
 ## Install in BB
 
 ```sh
-bb plugin install git:https://github.com/serjdrej/bb-pals.git@semver:^0.9.2
+bb plugin install git:https://github.com/serjdrej/bb-pals.git@semver:^1.0.0
 ```
 
 Open **Pals** in BB, select **New Pal**, and start with a template or use the Assistant Constructor.

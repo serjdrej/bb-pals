@@ -1,16 +1,31 @@
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from 'react';
-import { useRpc, type PluginRpcClient } from '@get-bb/plugin-sdk/app';
+import { experimental_usePluginId, useRpc, type PluginRpcClient } from '@get-bb/plugin-sdk/app';
 import {
   isLocalePreference, localePreferences, localeStorageKey, resolveLocale, rpcFailureText, t,
   type Locale, type LocalePreference, type Translate,
 } from '../i18n.ts';
 import type { assistantsRpc } from '../rpc.ts';
 
-function storedPreference() {
+let storageKey = localeStorageKey;
+
+function readPreference(key: string) {
   try {
-    const stored = localStorage.getItem(localeStorageKey);
+    const stored = localStorage.getItem(key);
     return isLocalePreference(stored) ? stored : null;
   } catch { return null; }
+}
+
+function storedPreference() {
+  return readPreference(storageKey) ?? readPreference(localeStorageKey);
+}
+
+export function configureLocaleStorage(pluginId: string) {
+  const nextKey = pluginId + '.locale';
+  if (!pluginId || nextKey === storageKey) return;
+  storageKey = nextKey;
+  const stored = storedPreference();
+  if (stored && stored !== preference) update(stored);
+  if (stored) persist(stored);
 }
 
 let preference: LocalePreference = storedPreference() ?? 'auto';
@@ -28,11 +43,11 @@ function update(next: LocalePreference) {
 }
 
 function persist(next: LocalePreference) {
-  try { localStorage.setItem(localeStorageKey, next); } catch { /* Keep the in-memory choice. */ }
+  try { localStorage.setItem(storageKey, next); } catch { /* Keep the in-memory choice. */ }
 }
 
 function onStorage(event: StorageEvent) {
-  if (event.key === localeStorageKey || event.key === null) update(storedPreference() ?? 'auto');
+  if (event.key === storageKey || event.key === null) update(storedPreference() ?? 'auto');
 }
 
 function subscribe(listener: () => void) {
@@ -89,9 +104,11 @@ const LocaleContext = createContext<{
 } | null>(null);
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
+  const pluginId = experimental_usePluginId();
   const rpc = useRpc<typeof assistantsRpc>();
   const selected = useSyncExternalStore(subscribe, getPreference, serverPreference);
   const locale = resolve(selected);
+  useEffect(() => configureLocaleStorage(pluginId), [pluginId]);
   useEffect(() => connect(rpc), [rpc]);
 
   return <LocaleContext.Provider value={{

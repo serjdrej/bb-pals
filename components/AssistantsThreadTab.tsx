@@ -13,7 +13,6 @@ import { useAttentionSummary, useInboxCounts } from '../use-assistant-attention.
 import { assistantsThreadTabRef, validateHandoffTabTarget } from '../handoff-target.ts';
 import { createHandoffChannel, newHandoffDraft, overlayHandoff, restoreHandoffFocus, takeHandoffDraft } from '../handoff-store.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
-import { FirstChat } from './FirstChat.tsx';
 import { HandoffComposer } from './HandoffComposer.tsx';
 import { PanelIcon, StatusGlyph } from './PanelUi.tsx';
 
@@ -55,6 +54,28 @@ function TabProfileGroup({ title, profiles, threads, attention, onOpen }: {
   </section>;
 }
 
+function DraftLaunchCard({ profile }: { profile: AssistantProfile }) {
+  const { t } = useLocale();
+  const navigate = useBbNavigate();
+  const defaults = [profile.preferences.projectId, profile.preferences.model?.model].filter(Boolean);
+  return <article className="assistants-launch-card">
+    <header>
+      <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={44} />
+      <div><h3>{profile.name}</h3><p>{profile.instructions || t('firstPalDescription')}</p></div>
+    </header>
+    <dl>
+      <dt>{t('workspaceDefaults')}</dt>
+      <dd>{defaults.length ? defaults.join(' · ') : t('noWorkspaceDefaults')}</dd>
+    </dl>
+    <div className="assistants-actions">
+      <button type="button" className="assistants-button assistants-primary"
+        onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id })}>{t('configureStartInPals')}</button>
+      <button type="button" className="assistants-button"
+        onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id + '/adapt' })}>{t('adaptWithArchitect')}</button>
+    </div>
+  </article>;
+}
+
 export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const { locale, t } = useLocale();
   const tabVisible = experimental_useTabVisible();
@@ -65,6 +86,13 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const { threads } = experimental_useSidebarThreads();
   const byThread = useMemo(() => new Map(threads.map(thread => [thread.id, thread])), [threads]);
   const groups = useMemo(() => assistantTabGroups(list.data ?? []), [list.data]);
+  const [filter, setFilter] = useState('');
+  const visibleGroups = useMemo(() => {
+    const needle = filter.trim().toLowerCase();
+    if (!needle) return groups;
+    const match = (profile: AssistantProfile) => profile.name.toLowerCase().includes(needle) || profile.instructions.toLowerCase().includes(needle);
+    return { active: groups.active.filter(match), draft: groups.draft.filter(match) };
+  }, [filter, groups]);
   const [screens, setScreens] = useState<ReadonlyMap<string, AssistantsTabScreen>>(() => new Map());
   const screen = screens.get(threadId) ?? listScreen;
   const profile = screen.kind === 'list' ? undefined : list.data?.find(profile =>
@@ -172,19 +200,28 @@ export function AssistantsThreadTab({ threadId }: ExperimentalThreadTabProps) {
       </div>
     ) : showList ? (
       <div className="assistants-thread-content assistants-main-scroll">
-        <TabProfileGroup title={t('active')} profiles={groups.active} threads={byThread} attention={attention.data}
+        {groups.active.length + groups.draft.length > 6 && <input type="search" className="assistants-control assistants-tab-filter"
+          value={filter} placeholder={t('searchPals')} aria-label={t('searchPals')}
+          onChange={event => setFilter(event.target.value)} onKeyDown={event => {
+            if (event.key === 'Escape' && filter) {
+              event.preventDefault();
+              event.stopPropagation();
+              setFilter('');
+            }
+          }} />}
+        <TabProfileGroup title={t('active')} profiles={visibleGroups.active} threads={byThread} attention={attention.data}
           onOpen={assistantId => open({ kind: 'profile', assistantId })} />
-        <TabProfileGroup title={t('startFirstChat')} profiles={groups.draft} threads={byThread}
+        <TabProfileGroup title={t('startFirstChat')} profiles={visibleGroups.draft} threads={byThread}
           onOpen={assistantId => open({ kind: 'profile', assistantId })} />
         {!list.data && !list.error && <p className="assistants-hint" role="status">{t('loadingPals')}</p>}
-        {list.data && !groups.active.length && !groups.draft.length && <p className="assistants-hint">{t('noAvailablePals')}</p>}
+        {list.data && !visibleGroups.active.length && !visibleGroups.draft.length && <p className="assistants-hint">{filter ? t('noMatchingPals') : t('noAvailablePals')}</p>}
       </div>
     ) : rootId ? (
       <ThreadChat key={rootId} threadId={rootId} variant="compact" layout="contained" permissionPolicy="inherit" className="min-h-0 flex-1" />
     ) : tabVisible && profile && !profile.threadId ? (
-      <FirstChat key={firstChatKey} draftKey={firstChatKey}
-        profile={profile} onAdapt={() => navigate.toPluginPanel('pals', { subPath: profile.id + '/adapt' })}
-        onStarted={() => list.refetch()} />
+      <div className="assistants-thread-content assistants-main-scroll">
+        <DraftLaunchCard key={firstChatKey} profile={profile} />
+      </div>
     ) : null}
   </section>;
 }
