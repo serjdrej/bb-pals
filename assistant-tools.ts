@@ -74,7 +74,7 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     const profile = db.prepare('SELECT name FROM assistant_profiles WHERE id=?').get(assistantId) as { name: string };
     const autonomy = readAutonomy(db, assistantId).state;
     const globalState = readGlobalAutonomy(db);
-    const view = memory.list({ assistantId });
+    const view = memory.list({ assistantId }, getLocale());
     const activeBlocks = view.blocks.filter(block => block.active);
     const stateBlocks = view.blocks.filter(block => block.source === 'assistant_state');
     const routines = (db.prepare(`SELECT r.id,r.kind,r.state,json_extract(r.desired_config_json,'$.enabled') AS enabled,

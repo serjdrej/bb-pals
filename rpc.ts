@@ -938,11 +938,11 @@ export const assistantsRpc = defineRpcContract({
     output: z.record(entityId, z.boolean()),
   },
   threadPalContext: {
-    input: z.strictObject({ keys: z.array(entityId).max(200) }),
-    keyTags: () => ['inbox', 'interviews'],
+    input: z.strictObject({ keys: z.array(entityId) }),
+    keyTags: () => ['inbox', 'interviews', 'assistants'],
     output: z.record(z.string(), z.strictObject({
       kind: z.enum(['work', 'architect']), assistantId: profileId.nullable(), assistantName: z.string(),
-      itemId: entityId.nullable(), workOutcome: workOutcome.nullable(),
+      itemId: entityId.nullable(), workOutcome: workOutcome.nullable(), templateId: z.string().max(80).nullable(),
     }).nullable()),
   },
   handoffPreview: {

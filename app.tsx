@@ -643,7 +643,7 @@ export default definePluginApp(app => {
   });
   app.slots.experimental_threadRowMetadata({
     id: 'pal-badge', order: 20, useData: usePalRowMetadataData,
-    component: props => <LocaleProvider><PalRowMetadata {...props} /></LocaleProvider>,
+    component: PalRowMetadata,
   });
   app.slots.pendingInteraction({ id: approvalRendererId, component: props => <LocaleProvider><ActionApprovalRenderer {...props} /></LocaleProvider> });
   app.slots.navPanel({ id: 'pals', path: 'pals', title: 'Pals', icon: 'Bot', component: props => <LocaleProvider><Assistants {...props} /></LocaleProvider>,

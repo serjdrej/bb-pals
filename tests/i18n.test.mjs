@@ -216,7 +216,7 @@ test('template list, details and seed copy follow the active locale for all six 
     const nameIndex = locale === 'en' ? 1 : 2;
     if (preference) {
       await h.call('localeSet', { preference: locale, resolved: locale });
-      assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments, [['templates', 'today', 'decisions', 'assistants']]);
+      assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments, [['templates', 'today', 'decisions', 'assistants', 'memory', 'session']]);
     }
     const list = (await h.call('templateList', { source: 'builtin' })).data.items;
     assert.deepEqual(list.map(({ templateId, name }) => [templateId, name]), expected.map(row => [row[0], row[nameIndex]]));

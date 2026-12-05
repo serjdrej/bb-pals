@@ -406,7 +406,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
   }
 
   function compactMemoryList(id: string) {
-    const view = deps.memory.list({ assistantId: id });
+    const view = deps.memory.list({ assistantId: id }, deps.getLocale());
     const included = new Set(view.includedIds);
     const stateBlocks = view.blocks.filter(block => block.source === 'assistant_state');
     return {
@@ -451,7 +451,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
     if (!row) throw new WatchFault('NOT_FOUND');
     const [{ threads }, routineViews] = await Promise.all([deps.scan(), deps.routines.list({ assistantId: id })]);
     const thread = threads.get(id);
-    const memoryView = deps.memory.list({ assistantId: id });
+    const memoryView = deps.memory.list({ assistantId: id }, deps.getLocale());
     const includedMemory = new Set(memoryView.includedIds);
     return {
       id: row.id,

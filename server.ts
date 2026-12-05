@@ -815,7 +815,7 @@ export function registerAssistants(bb: BbPluginApi,
     async localeSet(input) {
       await bb.storage.kv.set(localeStorageKey, input);
       locale = input.resolved;
-      invalidate(['templates', 'today', 'decisions', 'assistants']);
+      invalidate(['templates', 'today', 'decisions', 'assistants', 'memory', 'session']);
       return input;
     },
     templateList: input => result(() => templates.list(input)),
@@ -856,30 +856,34 @@ export function registerAssistants(bb: BbPluginApi,
       const rows = new Map<string, {
         kind: 'work' | 'architect'; assistantId: string | null; assistantName: string;
         itemId: string | null; workOutcome: 'done' | 'blocked' | 'needs_decision' | 'needs_input' | 'failed' | 'settled' | null;
+        templateId: string | null;
       } | null>(ids.map(id => [id, null]));
-      if (!ids.length) return Object.fromEntries(rows);
-      const marks = ids.map(() => '?').join(',');
-      const found = db.prepare(`SELECT * FROM (
-        SELECT 'work' AS kind,l.thread_id AS threadId,l.assistant_id AS assistantId,p.name AS assistantName,
-          l.result_item_id AS itemId,i.work_outcome AS workOutcome
-        FROM assistant_work_launches l JOIN assistant_profiles p ON p.id=l.assistant_id
-        LEFT JOIN assistant_inbox_items i ON i.id=l.result_item_id
-        WHERE l.thread_id IN (${marks})
-        UNION ALL
-        SELECT 'architect' AS kind,v.thread_id AS threadId,v.target_assistant_id AS assistantId,
-          coalesce(p.name,nullif(json_extract(b.blueprint_json,'$.profile.name'),''),'Pal') AS assistantName,
-          NULL AS itemId,NULL AS workOutcome
-        FROM assistant_interviews v LEFT JOIN assistant_profiles p ON p.id=v.target_assistant_id
-        LEFT JOIN assistant_blueprints b ON b.interview_id=v.interview_id
-        WHERE v.thread_id IN (${marks})
-      )`).all(...ids, ...ids) as {
-        kind: 'work' | 'architect'; threadId: string; assistantId: string | null; assistantName: string;
-        itemId: string | null; workOutcome: 'done' | 'blocked' | 'needs_decision' | 'needs_input' | 'failed' | 'settled' | null;
-      }[];
-      for (const row of found) rows.set(row.threadId, {
-        kind: row.kind, assistantId: row.assistantId, assistantName: row.assistantName,
-        itemId: row.itemId, workOutcome: row.workOutcome,
-      });
+      for (let offset = 0; offset < ids.length; offset += 200) {
+        const chunk = ids.slice(offset, offset + 200);
+        const marks = chunk.map(() => '?').join(',');
+        const found = db.prepare(`SELECT * FROM (
+          SELECT 'work' AS kind,l.thread_id AS threadId,l.assistant_id AS assistantId,p.name AS assistantName,
+            l.result_item_id AS itemId,i.work_outcome AS workOutcome,NULL AS templateId
+          FROM assistant_work_launches l JOIN assistant_profiles p ON p.id=l.assistant_id
+          LEFT JOIN assistant_inbox_items i ON i.id=l.result_item_id
+          WHERE l.thread_id IN (${marks})
+          UNION ALL
+          SELECT 'architect' AS kind,v.thread_id AS threadId,v.target_assistant_id AS assistantId,
+            coalesce(p.name,nullif(json_extract(b.blueprint_json,'$.profile.name'),''),'Pal') AS assistantName,
+            NULL AS itemId,NULL AS workOutcome,v.source_template_id AS templateId
+          FROM assistant_interviews v LEFT JOIN assistant_profiles p ON p.id=v.target_assistant_id
+          LEFT JOIN assistant_blueprints b ON b.interview_id=v.interview_id
+          WHERE v.thread_id IN (${marks})
+        )`).all(...chunk, ...chunk) as {
+          kind: 'work' | 'architect'; threadId: string; assistantId: string | null; assistantName: string;
+          itemId: string | null; workOutcome: 'done' | 'blocked' | 'needs_decision' | 'needs_input' | 'failed' | 'settled' | null;
+          templateId: string | null;
+        }[];
+        for (const row of found) rows.set(row.threadId, {
+          kind: row.kind, assistantId: row.assistantId, assistantName: row.assistantName,
+          itemId: row.itemId, workOutcome: row.workOutcome, templateId: row.templateId,
+        });
+      }
       return Object.fromEntries(rows);
     },
     handoffPreview: input => result(() => handoff.preview(input)),
@@ -951,7 +955,7 @@ export function registerAssistants(bb: BbPluginApi,
     workPrepare: input => result(() => work.prepare(input)),
     workStart: input => result(() => work.start(input)),
     workGet: input => result(() => work.get(input)),
-    memoryList: input => result(() => memory.list(input)),
+    memoryList: input => result(() => memory.list(input, getLocale())),
     memoryPut: input => result(() => memory.put(input)),
     memoryDelete: input => result(() => memory.remove(input)),
     sopSave: input => result(() => memory.saveSop(input)),

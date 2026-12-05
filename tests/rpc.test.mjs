@@ -901,7 +901,8 @@ test('all builder RPC inputs are strict and use JSON-safe contracts', () => {
 });
 
 test('all fourteen native tool schemas compile with Ajv 2020-12 and their patterns with re2-wasm', t => {
-  const { tools } = harness(t);
+  const localizedHarnesses = new Map([['en', harness(t, { locale: 'en' })], ['ru', harness(t, { locale: 'ru' })]]);
+  const { tools } = localizedHarnesses.get('en');
   assert.deepEqual([...tools.keys()].sort(), [
     'bb_pals_autonomy_launch', 'bb_pals_autonomy_status', 'bb_pals_blueprint_set',
     'bb_pals_catalog_summary', 'bb_pals_diagnostic_claim', 'bb_pals_inbox_list', 'bb_pals_inbox_upsert',
@@ -920,15 +921,21 @@ test('all fourteen native tool schemas compile with Ajv 2020-12 and their patter
     }
   }
 
+  for (const [locale, localized] of localizedHarnesses) {
+    for (const [name, tool] of localized.tools) {
+      const { presentation } = tool;
+      assert.equal(presentation?.icon?.glyph, 'Bot', `${locale}:${name}`);
+      for (const label of [presentation?.label?.pending, presentation?.label?.completed]) {
+        assert.equal(typeof label, 'string', `${locale}:${name}`);
+        assert.ok(label.length >= 1 && label.length <= 80, `${locale}:${name}: ${label}`);
+      }
+    }
+  }
+
   const schemas = new Map();
   const ajv = new Ajv2020({ strict: false });
   for (const [name, tool] of tools) {
-    const { parameters, presentation } = tool;
-    assert.equal(presentation?.icon?.glyph, 'Bot', name);
-    for (const label of [presentation?.label?.pending, presentation?.label?.completed]) {
-      assert.equal(typeof label, 'string', name);
-      assert.ok(label.length >= 1 && label.length <= 80, `${name}: ${label}`);
-    }
+    const { parameters } = tool;
     const schema = z.toJSONSchema(parameters, { io: 'input', target: 'draft-2020-12', unrepresentable: 'any' });
     assert.equal(schema.type, 'object', name);
     checkPatterns(schema, name);
@@ -1101,17 +1108,49 @@ test('threadPalContext keyed RPC resolves work and architect threads and nulls u
   const h = await workFixture(t);
   await h.report({ status: 'done', summary: 'Ready' });
   const launch = h.launch();
-  const interviewThread = 'thr_interview_test';
-  h.db.prepare(`INSERT INTO assistant_interviews(interview_id,request_id,request_hash,project_id,nonce,thread_id,state,created_at,updated_at,target_assistant_id,base_digest)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run('11111111-1111-4111-8111-111111111111', randomUUID(), 'hash', 'proj_test', 'nonce',
-    interviewThread, 'open', 1, 1, assistantId, 'base');
-  const rows = await h.call('threadPalContext', { keys: [h.thread.id, interviewThread, 'thr_unrelated'] });
-  assert.deepEqual(rows[h.thread.id], {
+  const adaptThread = 'thr_interview_adapt';
+  const createThread = 'thr_interview_create';
+  const templateThread = 'thr_interview_template';
+  const templateId = 'builtin:releases';
+  const insertInterview = (threadId, { target = false, template = null } = {}) => {
+    h.db.prepare(`INSERT INTO assistant_interviews(interview_id,request_id,request_hash,project_id,nonce,thread_id,state,created_at,updated_at,
+      target_assistant_id,base_digest,source_template_id,source_template_revision)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(), randomUUID(), 'hash:' + threadId, 'proj_test', 'nonce:' + threadId,
+      threadId, 'open', 1, 1, target ? assistantId : null, target ? 'base' : null, template, template ? 1 : null);
+  };
+  insertInterview(adaptThread, { target: true });
+  insertInterview(createThread);
+  insertInterview(templateThread, { template: templateId });
+
+  assert.deepEqual(await h.call('threadPalContext', { keys: [] }), {});
+  assert.deepEqual(assistantsRpc.threadPalContext.keyTags({ keys: [] }), ['inbox', 'interviews', 'assistants']);
+  const work = {
     kind: 'work', assistantId, assistantName: profileInput.name,
-    itemId: launch.result_item_id, workOutcome: 'done',
+    itemId: launch.result_item_id, workOutcome: 'done', templateId: null,
+  };
+  const rows = await h.call('threadPalContext', { keys: [h.thread.id, adaptThread, createThread, templateThread, 'thr_unrelated'] });
+  assert.deepEqual(rows[h.thread.id], work);
+  assert.deepEqual(rows[adaptThread], {
+    kind: 'architect', assistantId, assistantName: profileInput.name, itemId: null, workOutcome: null, templateId: null,
   });
-  assert.deepEqual(rows[interviewThread], {
-    kind: 'architect', assistantId, assistantName: profileInput.name, itemId: null, workOutcome: null,
+  assert.deepEqual(rows[createThread], {
+    kind: 'architect', assistantId: null, assistantName: 'Pal', itemId: null, workOutcome: null, templateId: null,
+  });
+  assert.deepEqual(rows[templateThread], {
+    kind: 'architect', assistantId: null, assistantName: 'Pal', itemId: null, workOutcome: null, templateId,
   });
   assert.equal(rows.thr_unrelated, null);
+
+  const duplicateRows = await h.call('threadPalContext', { keys: [h.thread.id, h.thread.id, adaptThread, adaptThread, 'thr_unrelated'] });
+  assert.deepEqual(Object.keys(duplicateRows).sort(), [h.thread.id, adaptThread, 'thr_unrelated'].sort());
+  assert.deepEqual(duplicateRows[h.thread.id], work);
+
+  const bulkKeys = Array.from({ length: 250 }, (_, index) => 'thr_bulk_' + index);
+  bulkKeys[0] = h.thread.id;
+  bulkKeys[1] = templateThread;
+  const bulkRows = await h.call('threadPalContext', { keys: bulkKeys });
+  assert.equal(Object.keys(bulkRows).length, 250);
+  assert.deepEqual(bulkRows[h.thread.id], work);
+  assert.deepEqual(bulkRows[templateThread], rows[templateThread]);
+  assert.equal(bulkRows.thr_bulk_249, null);
 });

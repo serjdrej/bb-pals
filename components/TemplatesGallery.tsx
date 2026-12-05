@@ -240,7 +240,7 @@ function TemplateDraft({ template, route, edits, initialModel, onEdit, onBusy, o
         {!data.requiresModelChoice && model && <button type="button" className="assistants-button assistants-quiet"
           onClick={() => setManual(null)}>{t('bbDefaultModel')}</button>}
       </section>
-      <MemoryFields blocks={draft.memory} budget={previewMemory(draft)} onChange={memory => onEdit({ ...draft, memory })} />
+      <MemoryFields blocks={draft.memory} budget={previewMemory(draft, locale)} onChange={memory => onEdit({ ...draft, memory })} />
       <PushFields value={draft.push} onChange={push => onEdit({ ...draft, push })} />
       <RoutineSeedListFields seeds={draft.routineSeeds ?? []} disabled={action.busy}
         onChange={routineSeeds => onEdit({ ...draft, routineSeeds })} />
@@ -260,7 +260,7 @@ function contentOf({ id: _id, revision: _revision, source: _source, ...template 
 }
 
 function TemplateEditor({ template, onSaved }: { template: AssistantTemplate; onSaved(): void }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useRoutineAction(() => {});
   const [form, setForm] = useState(() => contentOf(template));
@@ -307,7 +307,7 @@ function TemplateEditor({ template, onSaved }: { template: AssistantTemplate; on
             ...(projectId || hostId ? { placement: { ...(projectId ? { projectId } : {}), ...(hostId ? { hostId } : {}) } } : {}) });
         }} />
       </section>
-      <MemoryFields blocks={memory} budget={previewMemory({ profile: { name, instructions, avatar, preferences }, memory })}
+      <MemoryFields blocks={memory} budget={previewMemory({ profile: { name, instructions, avatar, preferences }, memory }, locale)}
         onChange={memory => setForm({ ...form, memory })} />
       <PushFields value={push} onChange={push => setForm({ ...form, push })} />
       <RoutineSeedListFields seeds={routines} disabled={action.busy} onChange={routines => setForm({ ...form, routines })} />

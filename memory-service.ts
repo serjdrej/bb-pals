@@ -99,8 +99,8 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
       const { instructions, omittedActiveCount } = snapshot(id, locale);
       return { instructions, omittedActiveCount };
     },
-    list({ assistantId }: RpcInput<'memoryList'>) {
-      const { instructions, ...view } = snapshot(assistantId);
+    list({ assistantId }: RpcInput<'memoryList'>, locale?: Locale) {
+      const { instructions, ...view } = snapshot(assistantId, locale);
       return { ...view, maxBlocks: maxMemoryBlocks };
     },
     upsertState(assistantId: string, input: { key: string; title: string; body: string }) {

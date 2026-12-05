@@ -1,5 +1,6 @@
 import { hashDto, insertRoutineSeed, listRoutineSeeds, type Database, type StoredProfile, type StoredRoutine } from './assistant-storage.ts';
 import { WatchFault } from './automations-adapter.ts';
+import type { Locale } from './i18n.ts';
 import { buildInstructions } from './memory-context.ts';
 import type { memoryService } from './memory-service.ts';
 import type { pushService } from './push-service.ts';
@@ -21,7 +22,7 @@ export function architectTarget(db: Database, deps: {
   saveProfile: (id: string, profile: AssistantUpdate['profile']) => void;
   memory: ReturnType<typeof memoryService>;
   push: ReturnType<typeof pushService>;
-}) {
+}, getLocale: () => Locale) {
   const readRoutines = db.prepare(`SELECT id,kind,project_id,state,revision,desired_config_json
     FROM assistant_routines WHERE assistant_id=? ORDER BY id`);
   const updateSeed = db.prepare(`UPDATE assistant_routine_seeds SET definition_json=?,revision=revision+1,updated_at=?
@@ -69,7 +70,7 @@ export function architectTarget(db: Database, deps: {
     }));
     const context = [...kept, ...edits].sort((a, b) => +b.pinned - +a.pinned ||
       (a.updatedAt === b.updatedAt ? byId(a, b) : b.updatedAt - a.updatedAt));
-    const { includedIds, usedPromptChars, omittedActiveCount } = buildInstructions(proposal.profile, context);
+    const { includedIds, usedPromptChars, omittedActiveCount } = buildInstructions(proposal.profile, context, getLocale());
     return {
       diff: {
         profile: { before: base.profile, after: proposal.profile }, push: { before: base.push, after: proposal.push },

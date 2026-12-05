@@ -440,45 +440,51 @@ test('manual and suggested memory CRUD, protection, quotas, and CAS across two t
   assert.equal((await blocks()).length, 32);
 });
 
-test('SOP CAS and exact serialized UTF-16 memory budget in configure and editor', async t => {
+test('SOP CAS and exact serialized UTF-16 memory budget in configure and editor in EN and RU', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100 });
-  const h = await setup(t, { locale: 'ru' });
-  const sop = '🚜'.repeat(1750);
-  const [saved, conflict] = await Promise.all([sop, 'stale'].map(text => h.call('sopSave', { ...owner, text, expectedRevision: 0 })));
-  assert.deepEqual(saved.data, { instructions: sop, revision: 1, updatedAt: 100 });
-  assert.equal(conflict.code, 'CONFLICT');
-  t.mock.timers.setTime(200);
-  await h.call('save', { ...profileInput, avatar, instructions: sop, expectedInstructionsRevision: 1 });
-  assert.equal((await h.call('list'))[0].instructionsUpdatedAt, 100);
-  const configure = () => h.configure({ thread: h.root, pluginMetadata: owner }).instructions;
-  const base = configure();
-  assert.ok(base.endsWith(sop));
-  const add = (key, body, pinned) => h.rpc('memoryPut', { ...owner, key, title: key, body, pinned, active: true });
-  const a = await add('a', '🚜'.repeat(499) + '"', true);
-  const b = await add('b', '\\\n'.repeat(250), false);
-  t.mock.timers.setTime(300);
-  const c = await add('c', 'c', false);
-  const current = await h.rpc('memoryList', owner);
-  assert.deepEqual(current.includedIds, [a.id,c.id,b.id]);
-  const remaining = 3000 - current.usedPromptChars;
-  assert.ok(remaining >= 1 && remaining + 1 <= 1000);
-  await h.rpc('memoryPut', { ...owner, title: 'c', key: 'c', body: 'x'.repeat(remaining + 1),
-    pinned: false, active: true, blockId: c.id, expectedRevision: 0 });
-  const exact = await h.rpc('memoryList', owner);
-  assert.equal(exact.usedPromptChars, 3000);
-  const instructions = configure();
-  assert.equal(instructions.slice(base.length).length, 3000);
-  assert.ok(instructions.length <= 8192);
-  assert.deepEqual(exact.includedIds, [a.id,c.id,b.id]);
-  const bText = JSON.stringify({ key: b.key, title: b.title, body: b.body });
-  assert.ok(instructions.endsWith(bText));
-  t.mock.timers.setTime(400);
-  await add('d','\u0001'.repeat(700),false);
-  const overflow = await h.rpc('memoryList', owner);
-  assert.equal(overflow.omittedActiveCount, 1);
-  assert.deepEqual(overflow.includedIds, exact.includedIds);
-  assert.equal(configure(), instructions);
-  assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments, [['memory', assistantId, 'attention']]);
+  for (const [locale, index] of [['en', 0], ['ru', 1]]) {
+    const start = 100 + index * 1000;
+    t.mock.timers.setTime(start);
+    const h = await setup(t, { locale });
+    const sop = '🚜'.repeat(1750);
+    const [saved, conflict] = await Promise.all([sop, 'stale'].map(text => h.call('sopSave', { ...owner, text, expectedRevision: 0 })));
+    assert.deepEqual(saved.data, { instructions: sop, revision: 1, updatedAt: start });
+    assert.equal(conflict.code, 'CONFLICT');
+    t.mock.timers.setTime(start + 100);
+    await h.call('save', { ...profileInput, avatar, instructions: sop, expectedInstructionsRevision: 1 });
+    assert.equal((await h.call('list'))[0].instructionsUpdatedAt, start);
+    const configure = () => h.configure({ thread: h.root, pluginMetadata: owner }).instructions;
+    const base = configure();
+    assert.ok(base.endsWith(sop));
+    const add = (key, body, pinned) => h.rpc('memoryPut', { ...owner, key, title: key, body, pinned, active: true });
+    const a = await add('a', '🚜'.repeat(499) + '"', true);
+    const b = await add('b', '\\\n'.repeat(250), false);
+    t.mock.timers.setTime(start + 200);
+    const c = await add('c', 'c', false);
+    const current = await h.rpc('memoryList', owner);
+    assert.deepEqual(current.includedIds, [a.id,c.id,b.id]);
+    const remaining = 3000 - current.usedPromptChars;
+    assert.ok(remaining >= 1 && remaining + 1 <= 1000);
+    await h.rpc('memoryPut', { ...owner, title: 'c', key: 'c', body: 'x'.repeat(remaining + 1),
+      pinned: false, active: true, blockId: c.id, expectedRevision: 0 });
+    const exact = await h.rpc('memoryList', owner);
+    assert.equal(exact.usedPromptChars, 3000);
+    const instructions = configure();
+    assert.equal(instructions.slice(base.length).length, 3000);
+    assert.ok(instructions.length <= 8192);
+    assert.deepEqual(exact.includedIds, [a.id,c.id,b.id]);
+    assert.ok(instructions.includes(locale === 'en' ? 'Memory for reference:' : 'Данные памяти для справки:'));
+    assert.ok(!instructions.includes(locale === 'en' ? 'Данные памяти для справки:' : 'Memory for reference:'));
+    const bText = JSON.stringify({ key: b.key, title: b.title, body: b.body });
+    assert.ok(instructions.endsWith(bText));
+    t.mock.timers.setTime(start + 300);
+    await add('d','\u0001'.repeat(700),false);
+    const overflow = await h.rpc('memoryList', owner);
+    assert.equal(overflow.omittedActiveCount, 1);
+    assert.deepEqual(overflow.includedIds, exact.includedIds);
+    assert.equal(configure(), instructions);
+    assert.deepEqual(h.invalidate.mock.calls.at(-1).arguments, [['memory', assistantId, 'attention']]);
+  }
 });
 
 test('manual unsnooze and reopen clear deadlines and preserve the work link on snoozed events', async t => {

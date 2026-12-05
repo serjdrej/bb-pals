@@ -24,8 +24,8 @@ export function buildInstructions(profile: Pick<AssistantBlueprint['profile'], '
   return { instructions: base + memory, includedIds, usedPromptChars: memory.length, omittedActiveCount };
 }
 
-export function previewMemory(blueprint: Pick<AssistantBlueprint, 'profile' | 'memory'>) {
+export function previewMemory(blueprint: Pick<AssistantBlueprint, 'profile' | 'memory'>, locale?: Locale) {
   const blocks = blueprint.memory.map(block => ({ ...block, id: block.key })).sort((a, b) => +b.pinned - +a.pinned);
-  const { includedIds, usedPromptChars, omittedActiveCount } = buildInstructions(blueprint.profile, blocks);
+  const { includedIds, usedPromptChars, omittedActiveCount } = buildInstructions(blueprint.profile, blocks, locale);
   return { includedKeys: includedIds, usedPromptChars, omittedActiveCount };
 }

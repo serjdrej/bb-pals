@@ -59,7 +59,7 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
   const starting = new Map<string, { hash: string; promise: Promise<RpcData<'interviewStart'>> }>();
   const archiving = new Map<string, Promise<RpcData<'interviewArchive'>>>();
   const applying = new Map<string, { requestId: string; hash: string; promise: Promise<BlueprintApplyResult> }>();
-  const target = architectTarget(db, deps);
+  const target = architectTarget(db, deps, getLocale);
   // Configure lacks archive, deletion and lifecycle-owner fields. Use BB
   // snapshots and events for bound interviews, with live checks on tool calls.
   const eligible = new Map<string, boolean>();
@@ -386,7 +386,7 @@ export function architectService(bb: BbPluginApi, db: Database, tx: Transaction,
     return { interviewId: id, revision: row?.revision ?? 0, blueprint,
       applied: row?.apply_request_id != null,
       applyResult: row?.apply_result_json ? blueprintApplyResult.parse(JSON.parse(row.apply_result_json)) : null,
-      memoryBudget: blueprint?.outcome === 'new_assistant' ? previewMemory(blueprint) : null,
+      memoryBudget: blueprint?.outcome === 'new_assistant' ? previewMemory(blueprint, getLocale()) : null,
       ...(base ? { stale: base.digest !== current.base_digest, baseDigest: current.base_digest!, currentDigest: base.digest,
         ...base.revisions, currentRootId: base.row.root_thread_id,
         ...(blueprint?.outcome === 'update_assistant' ? target.preview(base, blueprint) : {}) } : {}) };

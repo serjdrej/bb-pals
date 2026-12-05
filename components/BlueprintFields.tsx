@@ -205,7 +205,7 @@ export function BlueprintFields({ blueprint, interviewId, profiles, projects, pe
   blueprint: Blueprint; interviewId: string; profiles: AssistantProfile[]; projects: Projects; personalProjectId: string | null;
   savedBudget: MemoryBudget | null; disabled: boolean; template: boolean; onChange(blueprint: Blueprint): void;
 }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const profileBlueprint = blueprint.outcome === 'new_assistant' || blueprint.outcome === 'update_assistant' ? blueprint : null;
   return <fieldset className="assistants-blueprint-fields" disabled={disabled}>
     <label className="assistants-field">{t('rationale')}
@@ -228,7 +228,7 @@ export function BlueprintFields({ blueprint, interviewId, profiles, projects, pe
         } }} />
     </section>}
     {blueprint.outcome === 'new_assistant' && <>
-      <MemoryFields blocks={blueprint.memory} budget={savedBudget ?? previewMemory(blueprint)}
+      <MemoryFields blocks={blueprint.memory} budget={savedBudget ?? previewMemory(blueprint, locale)}
         onChange={memory => onChange({ ...blueprint, memory })} />
       <PushFields value={blueprint.push} onChange={push => onChange({ ...blueprint, push })} />
       {!template && <RoutineFieldsList routines={blueprint.routines} projects={projects} disabled={disabled}
