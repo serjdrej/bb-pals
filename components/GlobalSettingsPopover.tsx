@@ -51,4 +51,3 @@ export function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot[
     </PopoverContent>
   </Popover>;
 }
-

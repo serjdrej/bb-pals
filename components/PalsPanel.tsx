@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
 import { toast } from 'sonner';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   experimental_useRpcQuery,
   experimental_useSidebarThreads, ThreadChat, useBbNavigate, useRpc,
@@ -186,10 +186,6 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const mainHadFocus = useRef(false);
-  const focusMainHeading = useCallback(() => {
-    root.current?.querySelector<HTMLElement>('[data-assistants-focus="heading"]')?.focus({ preventScroll: true });
-  }, []);
   const previous = useRef({ subPath, selectedId: undefined as string | undefined });
   const nextFocus = useRef<string[] | undefined>(undefined);
   const focusFrame = useRef<number | undefined>(undefined);
@@ -280,13 +276,6 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   function openProfile(id: string) {
     directoryOpener.current = { id, focus: 'row:' + id };
     open(id, 'heading');
-  }
-
-  function editProfile(id: string, opener: string) {
-    editorOpener.current = { path: opener === 'header-edit' && view !== 'chat' ? id + '/' + view :
-      opener === 'header-edit' ? id : '', focus: opener };
-    if (opener !== 'header-edit') directoryOpener.current = { id, focus: opener };
-    open(id + '/edit', 'editor-name');
   }
 
   function openNew() {
@@ -440,7 +429,6 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
     </>;
   } else if (selected) {
     const profile = selected;
-    const section = view === 'routines' || view === 'memory' ? view : 'chat';
     body = view === 'adapt' ? <>
       <PanelHeader title={t('adaptPal')} profile={profile} alwaysBack onBack={() => openProfile(profile.id)} />
       <AssistantBuilder key={subPath} mobile={mobile} profiles={profiles} target={profile}
@@ -476,10 +464,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
 
   return (
     <div ref={root} lang={locale} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute} data-container-width={viewport}>
-      <main className="assistants-main" aria-label={t('workspace')} onFocusCapture={() => { mainHadFocus.current = true; }}
-        onBlurCapture={event => {
-          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) mainHadFocus.current = false;
-        }}>{body}</main>
+      <main className="assistants-main" aria-label={t('workspace')}>{body}</main>
 
     </div>
   );
