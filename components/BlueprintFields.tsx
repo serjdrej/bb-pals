@@ -2,7 +2,7 @@ import { useLocale } from './LocaleContext.tsx';
 import { useRef, useState } from 'react';
 import { previewMemory } from '../memory-context.ts';
 import { maxMemoryBlocks, type AssistantBlueprint, type AssistantProfile, type Blueprint, type RoutineSpec, type RpcData } from '../rpc.ts';
-import { experimental_VoiceInputTextarea as VoiceInputTextarea } from '@get-bb/plugin-sdk/app';
+import { VoiceInputTextarea } from './VoiceInputTextarea.tsx';
 import { pushModeKeys, localDateTime, minutesToTime, timeToMinutes, watchSchedule } from '../ui-logic.ts';
 import { FirstChatPreferences, ProfileEditor } from './ProfileEditor.tsx';
 import { WatchTargetEditor } from './WatchTargets.tsx';

@@ -1,7 +1,8 @@
 import { modelRationaleText, pluralKey } from '../i18n.ts';
 import { useLocale } from './LocaleContext.tsx';
+import { VoiceInputGuardProvider, VoiceInputTextarea } from './VoiceInputTextarea.tsx';
 import { useState, type FormEvent } from 'react';
-import { experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import {
   assistantsRpc, templateContent, templateDraft, type AssistantTemplate, type ModelRoute, type RpcData, type TemplateContent,
 } from '../rpc.ts';
@@ -15,6 +16,7 @@ import { useRoutineAction } from './RoutinesPanel.tsx';
 import { RoutineSeedListFields } from './RoutineSeedFields.tsx';
 import { tierLabels } from './TemplateTextPreview.tsx';
 import { ProjectModelPicker } from './ProjectModelPicker.tsx';
+import { browserTimezone } from '../timezone.ts';
 
 type Card = RpcData<'templateList'>['items'][number];
 type Draft = RpcData<'templatePreview'>['draft'];
@@ -187,12 +189,13 @@ function TemplateDraft({ template, route, edits, initialModel, onEdit, onBusy, o
 }) {
   const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const timezone = browserTimezone;
   const input = templatePreviewInput(template.id, template.revision, route, timezone);
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'templatePreview', input });
   const data = query.data?.ok && modelRouteKey(query.data.data.placement.route) === modelRouteKey(route) ? query.data.data : undefined;
   const [manual, setManual] = useState(initialModel);
   const [validation, setValidation] = useState('');
+  const [voiceInputActive, setVoiceInputActive] = useState(false);
   const action = useRoutineAction(() => onBusy(false));
   const error = query.data?.ok === false ? rpcMessage(query.data) : query.error ? t('templatePreviewFailed') : '';
   if (!data) return <TemplateStatus error={error} onRetry={() => void query.refetch()} />;
@@ -207,6 +210,7 @@ function TemplateDraft({ template, route, edits, initialModel, onEdit, onBusy, o
   const requiresModel = data.requiresModelChoice && !model;
 
   function submit(adapt: boolean) {
+    if (voiceInputActive) return;
     const parsed = templateDraft.safeParse(omitUndefined(draft));
     if (!parsed.success || requiresModel) {
       setValidation(t('templateDraftInvalid'));
@@ -221,6 +225,7 @@ function TemplateDraft({ template, route, edits, initialModel, onEdit, onBusy, o
   }
 
   return <form className="assistants-template-form" noValidate onSubmit={event => { event.preventDefault(); submit(false); }}>
+    <VoiceInputGuardProvider onActiveChange={setVoiceInputActive}>
     <fieldset className="assistants-blueprint-fields" disabled={action.busy}>
       {data.warnings.map(warning => <p className="assistants-hint" role="status" key={warning}>{warning}</p>)}
       <section className="assistants-blueprint-card">
@@ -248,10 +253,11 @@ function TemplateDraft({ template, route, edits, initialModel, onEdit, onBusy, o
     {(validation || action.error) && <p role="alert" className="assistants-error">{validation || action.error}</p>}
     <div className="assistants-actions">
       <button type="submit" className="assistants-button assistants-primary"
-        disabled={action.busy || requiresModel}>{t('createFromTemplate')}</button>
-      <button type="button" className="assistants-button" disabled={action.busy || requiresModel}
+        disabled={action.busy || requiresModel || voiceInputActive}>{t('createFromTemplate')}</button>
+      <button type="button" className="assistants-button" disabled={action.busy || requiresModel || voiceInputActive}
         onClick={() => submit(true)}>{t('adaptViaInterview')}</button>
     </div>
+    </VoiceInputGuardProvider>
   </form>;
 }
 
@@ -265,11 +271,13 @@ function TemplateEditor({ template, onSaved, onCancel }: { template: AssistantTe
   const action = useRoutineAction(() => {});
   const [form, setForm] = useState(() => contentOf(template));
   const [error, setError] = useState('');
+  const [voiceInputActive, setVoiceInputActive] = useState(false);
   const { name, instructions, avatar, memory, push, routines, defaultModel, placement } = form;
   const preferences = { projectId: placement?.projectId ?? null, hostId: placement?.hostId ?? null, model: defaultModel ?? null };
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (voiceInputActive) return;
     const parsed = templateContent.safeParse(omitUndefined(form));
     if (!parsed.success) { setError(t('templateFieldsInvalid')); return; }
     setError('');
@@ -281,6 +289,7 @@ function TemplateEditor({ template, onSaved, onCancel }: { template: AssistantTe
   }
 
   return <form className="assistants-template-form" noValidate onSubmit={submit}>
+    <VoiceInputGuardProvider onActiveChange={setVoiceInputActive}>
     <h3 className="assistants-page-title">{template.source === 'builtin' ? t('personalTemplateCopy') : t('editTemplate')}</h3>
     <fieldset className="assistants-blueprint-fields" disabled={action.busy}>
       <section className="assistants-blueprint-card">
@@ -314,8 +323,9 @@ function TemplateEditor({ template, onSaved, onCancel }: { template: AssistantTe
     </fieldset>
     {(error || action.error) && <p role="alert" className="assistants-error">{error || action.error}</p>}
     <div className="assistants-actions">
-      <button className="assistants-button assistants-primary" type="submit" disabled={action.busy}>{t('saveTemplate')}</button>
+      <button className="assistants-button assistants-primary" type="submit" disabled={action.busy || voiceInputActive}>{t('saveTemplate')}</button>
       <button className="assistants-button" type="button" disabled={action.busy} onClick={onCancel}>{t('cancel')}</button>
     </div>
+    </VoiceInputGuardProvider>
   </form>;
 }

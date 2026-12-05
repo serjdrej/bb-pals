@@ -1,12 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocale } from './LocaleContext.tsx';
 import { quietHoursSummary } from '../ui-logic.ts';
+import { browserTimezone, timezoneOptions } from '../timezone.ts';
 
-export const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-
-export function timezoneOptions() {
-  return [...new Set(['UTC', browserTimezone, ...Intl.supportedValuesOf('timeZone')])].sort();
-}
+export { browserTimezone, timezoneOptions };
 
 export function TimezoneSelect({ value, onChange, disabled, required = true, className = 'assistants-control', preview = true }: {
   value: string;

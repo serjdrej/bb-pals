@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { experimental_usePluginId, experimental_useRpcQuery, useBbNavigate, useRpc, type PluginSidebarThread } from '@get-bb/plugin-sdk/app';
+import { experimental_usePluginId, experimental_useRpcQuery, UrlLink, useBbNavigate, useRpc, type PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type InboxItem, type RpcInput } from '../rpc.ts';
 import { fullTime, inboxTabLabels, relativeTime, snoozeOptions, workThreadStatus } from '../ui-logic.ts';
 import { useInboxWakeup, useVisiblePolling } from '../use-visible-polling.ts';
@@ -167,14 +167,14 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
           </button>}
       </div>
       <div className="assistants-actions assistants-item-secondary">
-        {sourceUrl && <a className="assistants-watch-link" href={sourceUrl}
-          target={sourceThread ? undefined : '_blank'} rel={sourceThread ? undefined : 'noreferrer'}
+        {sourceUrl && (sourceThread ? <a className="assistants-watch-link" href={sourceUrl}
           onClick={event => {
-            if (sourceThread && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+            if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
               event.preventDefault();
               navigate.toThread(sourceThread);
             }
-          }}>{t('openSource')}</a>}
+          }}>{t('openSource')}</a> :
+          <UrlLink className="assistants-watch-link" href={sourceUrl} target="_blank" rel="noreferrer">{t('openSource')}</UrlLink>)}
         {item.status === 'open' && <button type="button" className="assistants-button assistants-quiet" ref={snoozeOpener}
           aria-expanded={!!snooze} aria-controls={snooze ? id + '-snooze' : undefined} disabled={busy}
           onClick={() => {

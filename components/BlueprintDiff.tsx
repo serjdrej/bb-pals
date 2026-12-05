@@ -1,7 +1,7 @@
 import { useLocale } from './LocaleContext.tsx';
 import type { ReactNode } from 'react';
 import type { AssistantUpdate, RoutineSeed, RpcData } from '../rpc.ts';
-import type { Translate } from '../i18n.ts';
+import type { Locale, Translate } from '../i18n.ts';
 import { experimental_Diff as NativeDiff } from '@get-bb/plugin-sdk/app';
 import { buildUnifiedDiff, minutesToTime, pushModeKeys, watchSchedule } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
@@ -23,56 +23,48 @@ function Comparison({ label, before, after }: { label: string; before: ReactNode
 }
 
 
-function textValue(value: unknown) {
-  return typeof value === 'string' ? value : '';
-}
-
 function TextDiff({ label, before, after, path }: { label: string; before: string; after: string; path: string }) {
   const { t } = useLocale();
   if (before === after) return <Comparison label={label} before={before || t('empty')} after={after || t('empty')} />;
+  const patch = buildUnifiedDiff(before, after, path);
+  if (!patch) return <div className="assistants-diff-row">
+    <h5>{label}</h5>
+    <p className="assistants-hint">{t('noTextChanges')}</p>
+  </div>;
   return <div className="assistants-diff-row">
     <h5>{label}</h5>
-    <NativeDiff path={path} patch={buildUnifiedDiff(before, after, path)} overflow="scroll" />
+    <NativeDiff path={path} patch={patch} overflow="scroll" />
   </div>;
 }
 
-function memoryText(value: Memory | null) {
-  return value ? [value.title, value.body, value.active ? 'active' : 'inactive', value.pinned ? 'pinned' : ''].filter(Boolean).join('\n') : '';
+function memoryText(value: Memory | null, t: Translate) {
+  return value ? [value.title, value.body, value.active ? t('blockActive') : t('inactive'), value.pinned ? t('pinned') : '']
+    .filter(Boolean).join('\n') : '';
 }
 
-function seedText(value: RoutineSeed | null, t: Translate) {
+function seedText(value: RoutineSeed | null, t: Translate, locale: Locale) {
   if (!value) return '';
-  const watch = value.kind === 'watcher' && value.watchConfig
-    ? [...value.watchConfig.releases.map(repo => 'release ' + repo), ...value.watchConfig.pulls.map(({ repo, number }) => 'pull ' + repo + '#' + number)].join('\n')
-    : '';
-  return [value.name, value.kind === 'ritual' ? value.prompt : watch].filter(Boolean).join('\n') || t('empty');
+  const lines = [value.name, value.trigger ? watchSchedule(value.trigger, locale) : t('scheduleOnActivation')];
+  if (value.kind === 'ritual') lines.push(value.prompt);
+  else if (value.watchConfig) {
+    const config = value.watchConfig;
+    lines.push(
+      ...config.releases.map(repo => t('releases') + ': ' + repo),
+      ...config.pulls.map(({ repo, number }) => t('pullRequest') + ': ' + repo + '#' + number),
+    );
+    if (config.version === 2) {
+      lines.push(
+        ...config.tags.map(repo => t('tags') + ': ' + repo),
+        ...config.branches.map(({ repo, branch }) => t('branchCommits') + ': ' + repo + '@' + branch),
+        ...config.repoPulls.map(repo => t('repositoryPullRequests') + ': ' + repo),
+      );
+    }
+  }
+  return lines.filter(Boolean).join('\n') || t('empty');
 }
 
 function modelText(model: Model, t: Translate) {
   return model ? [model.providerId, model.model, model.reasoningLevel, model.serviceTier].filter(Boolean).join(' · ') : t('bbDefault');
-}
-
-function MemoryValue({ value }: { value: Memory | null }) {
-  const { t } = useLocale();
-  return value ? <>
-    <strong>{value.title}</strong>
-    <p>{value.body}</p>
-    <small>{value.active ? t('blockActive') : t('inactive')}{value.pinned ? ' ' + t('pinnedSuffix') : ''}</small>
-  </> : t('newMemoryBlock');
-}
-
-function SeedValue({ value }: { value: RoutineSeed | null }) {
-  const { locale, t } = useLocale();
-  if (!value) return t('newRoutineSeed');
-  const { trigger } = value;
-  return <>
-    <strong>{value.name}</strong>
-    <p>{trigger ? watchSchedule(trigger, locale) : t('scheduleOnActivation')}</p>
-    {value.kind === 'ritual' ? <p>{value.prompt}</p> : value.watchConfig && <ul>
-      {value.watchConfig.releases.map(repo => <li key={'release:' + repo}>{t('releasesForRepo', { repo })}</li>)}
-      {value.watchConfig.pulls.map(({ repo, number }) => <li key={repo + ':' + number}>{repo} #{number}</li>)}
-    </ul>}
-  </>;
 }
 
 function pushText(push: Diff['push']['before'], t: Translate) {
@@ -83,7 +75,7 @@ function pushText(push: Diff['push']['before'], t: Translate) {
 }
 
 export function BlueprintDiff({ diff, budget, assistantId }: { diff: Diff; budget: Snapshot['memoryBudget']; assistantId: string }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const { before, after } = diff.profile;
   return <section className="assistants-blueprint-card assistants-diff" aria-label={t('profileChangePreview')}>
     <h4>{t('changePreview')}</h4>
@@ -96,9 +88,9 @@ export function BlueprintDiff({ diff, budget, assistantId }: { diff: Diff; budge
       after={[after.preferences.projectId, after.preferences.hostId].filter(Boolean).join(' · ') || t('bbDefault')} />
     <Comparison label={t('pushNotifications')} before={pushText(diff.push.before, t)} after={pushText(diff.push.after, t)} />
     {diff.memory.map(({ before, after }) => <TextDiff label={t('blueprintMemoryLabel', { key: after.key })} key={after.key}
-      before={memoryText(before)} after={memoryText(after)} path={assistantId + '/memory/' + after.key + '.md'} />)}
+      before={memoryText(before, t)} after={memoryText(after, t)} path={assistantId + '/memory/' + after.key + '.md'} />)}
     {diff.seeds.map(({ before, after }, at) => <TextDiff label={t('blueprintSeedLabel', { name: after.name })} key={at}
-      before={seedText(before, t)} after={seedText(after, t)} path={assistantId + '/routine-seeds/' + at + '.md'} />)}
+      before={seedText(before, t, locale)} after={seedText(after, t, locale)} path={assistantId + '/routine-seeds/' + at + '.md'} />)}
     {budget && <p className="assistants-hint">{t('blueprintDiffBudget', { used: budget.usedPromptChars,
       omitted: budget.omittedActiveCount, keys: budget.includedKeys.join(', ') || t('none') })}</p>}
     <p>{t('preservedMemory', { names: diff.preservedMemory.join(', ') || t('none') })}</p>

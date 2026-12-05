@@ -268,6 +268,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   const inboxCursors = useRef(new Map<string, readonly (string | undefined)[]>());
   const newReturn = useRef<string | undefined>(undefined);
   const retrying = useRef(false);
+  const [editorCancelSignal, setEditorCancelSignal] = useState(0);
 
   const byThread = useMemo(() => new Map(live.threads.map(thread => [thread.id, thread])), [live.threads]);
   const profiles = useMemo(() => (list.data ?? []).map(profile => {
@@ -447,6 +448,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   let body;
   if (editing) {
     const editor = <ProfileEditor key={selectedId ?? 'new'} profile={selected} now={now}
+        cancelSignal={editorCancelSignal}
         onCancel={cancelEdit}
         onSaved={async id => {
           await list.refetch();
@@ -479,7 +481,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         }} />;
     body = <>
       <PanelHeader title={route.kind === 'new-builder' ? t('newPal') : t('profileSettings')}
-        onBack={route.kind === 'new-builder' ? () => open('new', 'heading') : cancelEdit}>
+        onBack={route.kind === 'new-builder' ? () => open('new', 'heading') : () => setEditorCancelSignal(signal => signal + 1)}>
         <LocaleSwitcher />
       </PanelHeader>
       {route.kind === 'new-builder'

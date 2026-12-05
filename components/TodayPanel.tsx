@@ -214,11 +214,11 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
         {error && <p role="alert">{t('staleSnapshot')} <button type="button" onClick={() => void query.refetch()}>{t('retry')}</button></p>}
         {inboxStale && <p role="alert">{t('inboxCountRefreshFailed')} <button type="button" onClick={retryInbox}>{t('retry')}</button></p>}
         {notice && <p role="status" className="assistants-console-notice">{t(notice.key, { title: notice.title })}</p>}
-        {pulse && <div className="today-numbers">{[
+        {!firstRun && pulse && <div className="today-numbers">{[
           [t('l3Approvals'), approvals.length], [t('working'), jobs.length], [t('results24hShort'), recentResults.length],
           [t('healthyRoutines'), routinesHealth.healthyCount],
         ].map(([label, n]) => <div key={label}><b>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
-        {priorityCount > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
+        {!firstRun && (priorityCount > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
           {approvals.length > 0 && <ul className="assistants-console-list">
             {approvals.map(row => <TodayApproval key={row.approvalId} row={row} blocked={pause.paused || !!error}
               refetch={query.refetch} onDecision={setNotice} />)}
@@ -257,20 +257,22 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
         </div> : !error && !pause.paused && (jobs.length > 0 || attention) && <div className="today-clear">
           <strong>{jobs.length ? t('workingCount', { count: jobs.length }) : t('allClear')}</strong>
           <span>{jobs.length ? t('noUrgentOrApprovals') : t('nothingActive')}</span>
-        </div>}
+        </div>)}
         <section className="today-team">
           {!firstRun && <header className="today-section-head"><h2>{pulse ? t('pals') : t('myPals')}</h2>{!pulse && newPal}</header>}
           {listLoading && <p role="status">{t('loadingPals')}</p>}
           {listError && <p role="alert">{t('listRefreshFailed')} <button type="button" onClick={retryList}>{t('retry')}</button></p>}
-          {!listLoading && !listError && !profiles.some(p => !p.archived) && <section className="today-onboarding" data-first-run={firstRun} aria-label={t('createFirstPal')}>
+          {firstRun && <section className="today-onboarding" data-first-run="true" aria-label={t('createFirstPal')}>
             <h3>{t('createFirstPal')}</h3>
             <p>{t('firstPalDescription')}</p>
+            <LocaleSwitcher />
             <div className="assistants-actions">
               <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen('new/manual')}>{t('blankManual')}</button>
               <button type="button" className="assistants-button" onClick={() => onOpen('new/interview')}>{t('buildThroughInterview')}</button>
               <button type="button" className="assistants-button" onClick={onNew}>{t('firstPalQuickTemplates')}</button>
             </div>
           </section>}
+          {!firstRun && !listLoading && !listError && !profiles.some(p => !p.archived) && <p>{t('noActivePals')}</p>}
           {!firstRun && <TodayTeam profiles={profiles} statusOf={statusOf} attention={attention} onOpen={onOpen}
             onAssistantInbox={onAssistantInbox} data={data} pulse={pulse} />}
         </section>

@@ -1,5 +1,5 @@
 import { useLocale } from './LocaleContext.tsx';
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { experimental_copyToClipboard, experimental_showErrorToast, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData } from '../rpc.ts';
 import type { Translate } from '../i18n.ts';
@@ -35,8 +35,9 @@ function asDraft(settings: Settings) {
 
 type Draft = ReturnType<typeof asDraft>;
 
-function DeliverySettings({ assistantId, settings, now, refetch, headingId }: {
+function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDirtyChange, resetSignal }: {
   assistantId: string; settings: Settings; now: number; refetch(): Promise<void>; headingId: string;
+  onDirtyChange?(dirty: boolean): void; resetSignal?: number;
 }) {
   const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
@@ -50,6 +51,17 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId }: {
   const pending = useRef(false);
   const latest = saved && saved.revision > settings.revision ? saved : asDraft(settings);
   const draft = edits ?? latest;
+  const lastReset = useRef(resetSignal);
+  useEffect(() => {
+    if (lastReset.current === resetSignal) return;
+    lastReset.current = resetSignal;
+    setEdits(undefined);
+    setError('');
+    setNotice('');
+  }, [resetSignal]);
+  useEffect(() => {
+    onDirtyChange?.(edits !== undefined);
+  }, [edits !== undefined, onDirtyChange]);
   const start = timeToMinutes(draft.start);
   const end = timeToMinutes(draft.end);
   const quietHours = draft.quiet && start !== null && end !== null ? { start, end } : null;
@@ -191,7 +203,9 @@ function PushChannels({ status }: { status: RpcData<'pushStatus'> }) {
   </>;
 }
 
-export function PushSettings({ assistantId, now }: { assistantId: string; now: number }) {
+export function PushSettings({ assistantId, now, onDirtyChange, resetSignal }: {
+  assistantId: string; now: number; onDirtyChange?(dirty: boolean): void; resetSignal?: number;
+}) {
   const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const headingId = useId();
@@ -230,7 +244,8 @@ export function PushSettings({ assistantId, now }: { assistantId: string; now: n
 
   return <section className="assistants-push-settings" aria-labelledby={headingId}>
     <h2 id={headingId} className="assistants-page-title">{t('phoneNotifications')}</h2>
-    {data && <DeliverySettings assistantId={assistantId} settings={data} now={now} refetch={settings.refetch} headingId={headingId} />}
+    {data && <DeliverySettings assistantId={assistantId} settings={data} now={now} refetch={settings.refetch} headingId={headingId}
+      onDirtyChange={onDirtyChange} resetSignal={resetSignal} />}
     {settingsError && <div className="assistants-query-error">
       <p role="alert" className="assistants-error">{settingsError}</p>
       <button className="assistants-button" type="button" disabled={settings.isFetching} onClick={() => void settings.refetch()}>{t('retry')}</button>

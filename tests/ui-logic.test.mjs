@@ -976,6 +976,30 @@ test('unified text diffs carry exact paths, hunks and headerless approval excerp
   assert.equal(approvalDiffPatch('@@ -1 +1 @@\n-old\n+new', 'src/file.ts'), '@@ -1 +1 @@\n-old\n+new\n');
 });
 
+test('approval diff excerpts normalize CRLF, avoid double headers and hide whitespace-only text', () => {
+  assert.equal(approvalDiffPatch('-old\r\n+new\r\n', 'src/file.ts'),
+    '--- a/src/file.ts\n+++ b/src/file.ts\n@@ -1 +1 @@\n-old\n+new\n');
+  assert.equal(approvalDiffPatch(' \n\t\r\n', 'src/file.ts'), '');
+  const headered = '--- a/original.ts\n+++ b/original.ts\n-old\n+new';
+  assert.equal(approvalDiffPatch(headered, 'src/file.ts'),
+    '--- a/src/file.ts\n+++ b/src/file.ts\n@@ -1 +1 @@\n-old\n+new\n');
+  const complete = 'diff --git a/original.ts b/original.ts\n--- a/original.ts\n+++ b/original.ts\n@@ -1 +1 @@\n-old\n+new';
+  assert.equal(approvalDiffPatch(complete, 'src/file.ts'), complete + '\n');
+});
+
+test('unified diffs trim common prefixes and use a bounded fallback for very large inputs', () => {
+  const before = [...Array.from({ length: 1000 }, (_, index) => 'same' + index), 'old', 'tail'].join('\n');
+  const after = [...Array.from({ length: 1000 }, (_, index) => 'same' + index), 'new', 'tail'].join('\n');
+  const patch = buildUnifiedDiff(before, after, 'large.md');
+  assert.match(patch, /@@ -998,5 \+998,5 @@/);
+  assert.ok(patch.length < 500, String(patch.length));
+  const hugeBefore = Array.from({ length: 1001 }, (_, index) => 'before' + index).join('\n');
+  const hugeAfter = Array.from({ length: 1001 }, (_, index) => 'after' + index).join('\n');
+  const huge = buildUnifiedDiff(hugeBefore, hugeAfter, 'huge.md');
+  assert.ok(huge.indexOf('-before1000') < huge.indexOf('+after0'));
+  assert.ok(!huge.includes(' before500\n-before501'));
+});
+
 test('run durations cover unfinished runs and elapsed units', () => {
   for (const [finishedAt, label] of [
     [null, '—'], [1, '—'], [100, '0 мс'], [231, '131 мс'], [1500, '1 с'],

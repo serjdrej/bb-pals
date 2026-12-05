@@ -1,6 +1,7 @@
 import { useLocale } from './LocaleContext.tsx';
+import { VoiceInputGuardProvider, VoiceInputTextarea } from './VoiceInputTextarea.tsx';
 import { useCallback, useId, useRef, useState, type FormEvent } from 'react';
-import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import {
   assistantsRpc, routineSeed, routineSpec, routineTrigger, type AssistantProfile, type Result, type RoutineSpec,
   type RoutineSeedView, type RoutineView, type RpcData, type WatchConfig, type WatchTrigger,
@@ -86,10 +87,12 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
   const selectedProject = row?.projectId ?? (kind === 'ritual' && profile.rootProjectId ? profile.rootProjectId
     : project || suggestedProject || '');
   const [validation, setValidation] = useState('');
+  const [voiceInputActive, setVoiceInputActive] = useState(false);
   const targetEditor = useRef<WatchTargetEditorHandle>(null);
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (voiceInputActive) return;
     setValidation('');
     const unchangedOnce = original?.triggerType === 'once' && date === localDateTime(original.runAt);
     const trigger = routineTrigger.safeParse(once
@@ -163,7 +166,7 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
         <p className="assistants-hint">{t('ritualScheduleAfterFirstChat')}</p>}
       {kind === 'ritual' && <label className="assistants-field">{t('ritualPrompt')}
         <VoiceInputTextarea className="assistants-control" required rows={5} maxLength={3500} value={prompt}
-          onValueChange={setPrompt} />
+          onValueChange={setPrompt} onVoiceInputActiveChange={setVoiceInputActive} />
       </label>}
       <label className="assistants-field">{t('schedule')}
         <select className="assistants-control" value={once ? 'once' : preset} onChange={event => {
@@ -198,7 +201,7 @@ function RoutineForm({ profile, projects, personalProjectId, row, activation, on
     </fieldset>
     {(validation || action.error) && <p role="alert" className="assistants-error">{validation || action.error}</p>}
     <div className="assistants-actions">
-      <button className="assistants-button assistants-primary" disabled={action.busy} type="submit">
+      <button className="assistants-button assistants-primary" disabled={action.busy || voiceInputActive} type="submit">
         {activation ? title : row ? t('save') : t('createRoutine')}
       </button>
       <button className="assistants-button" type="button" disabled={action.busy} onClick={onClose}>{t('cancel')}</button>
@@ -247,7 +250,7 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
   const reportId = useId();
   const name = row.automation?.name ?? row.spec?.name ?? t(kinds[row.kind]);
   const trigger: WatchTrigger | undefined = row.automation?.trigger ?? row.spec?.trigger;
-  const timezone = trigger?.triggerType === 'schedule' ? trigger.timezone : 'UTC';
+  const timezone = trigger?.triggerType === 'schedule' ? trigger.timezone : browserTimezone;
   const target = row.projectId && row.automationId ? { projectId: row.projectId, automationId: row.automationId } : null;
   const enabled = row.automation?.enabled ?? row.spec?.enabled;
   const has = (item: RoutineView['actions'][number]) => row.actions.includes(item);
@@ -383,8 +386,10 @@ function EditSeed({ row, onClose, onChange }: {
   const action = useRoutineAction(onChange);
   const [seed, setSeed] = useState(row.seed);
   const [error, setError] = useState('');
+  const [voiceInputActive, setVoiceInputActive] = useState(false);
   function save(event: FormEvent) {
     event.preventDefault();
+    if (voiceInputActive) return;
     const parsed = routineSeed.safeParse(seed);
     if (!parsed.success) { setError(t('routineSeedInvalid')); return; }
     setError('');
@@ -392,12 +397,14 @@ function EditSeed({ row, onClose, onChange }: {
     void action.run(input, () => rpc.call('routineSeedEdit', input), onClose);
   }
   return <form className="assistants-routine-form" aria-label={t('editRoutineSeed')} onSubmit={save}>
+    <VoiceInputGuardProvider onActiveChange={setVoiceInputActive}>
     <fieldset disabled={action.busy}><RoutineSeedFields seed={seed} disabled={action.busy} onChange={setSeed} /></fieldset>
     {(error || action.error) && <p role="alert" className="assistants-error">{error || action.error}</p>}
     <div className="assistants-actions">
-      <button type="submit" className="assistants-button assistants-primary" disabled={action.busy}>{t('saveRoutineSeed')}</button>
+      <button type="submit" className="assistants-button assistants-primary" disabled={action.busy || voiceInputActive}>{t('saveRoutineSeed')}</button>
       <button type="button" className="assistants-button" disabled={action.busy} onClick={onClose}>{t('cancel')}</button>
     </div>
+    </VoiceInputGuardProvider>
   </form>;
 }
 

@@ -44,12 +44,14 @@ function asDraft(settings: Saved) {
 }
 type Draft = ReturnType<typeof asDraft>;
 
-function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }: {
+function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, hosts, onDirtyChange, resetSignal }: {
   assistantId: string; settings: Settings; refetch(): Promise<void>; headingId: string; projectName: string | null;
+  hosts: { id: string; name: string }[]; onDirtyChange?(dirty: boolean): void; resetSignal?: number;
 }) {
   const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const levelName = useId();
+  const pickerId = useId();
   const pending = useRef(false);
   const retry = useRef<{ key: string; requestId: string } | null>(null);
   const [saved, setSaved] = useState<Saved>();
@@ -59,22 +61,44 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [threadInput, setThreadInput] = useState('');
+  const [activeThreadOption, setActiveThreadOption] = useState(0);
   const navigate = useBbNavigate();
   const sidebar = experimental_useSidebarThreads();
   const quotas = experimental_useRpcQuery({ contract: assistantsRpc, method: 'quotaList', input: { refresh: false } });
   const threadsById = useMemo(() => new Map(sidebar.threads.map(thread => [thread.id, thread])), [sidebar.threads]);
   const projectsById = useMemo(() => new Map(sidebar.projects.map(project => [project.id, project.name])), [sidebar.projects]);
+  const hostsById = useMemo(() => new Map(hosts.map(host => [host.id, host.name])), [hosts]);
+  const latest = saved && saved.autonomyRevision > settings.autonomyRevision ? saved : settings;
+  const draft = edits ?? asDraft(latest);
+  const pickerThreads = sidebar.threads.filter(thread => !thread.isHidden && !draft.allowedTellThreads.includes(thread.id));
   const threadOptions = experimental_searchPickerOptions({
-    options: sidebar.threads,
+    options: pickerThreads,
     query: threadInput,
     getLabel: thread => thread.displayTitle,
     getAliases: thread => [thread.id, projectsById.get(thread.projectId) ?? thread.projectId],
   }).slice(0, 6);
+  const activeOption = Math.min(activeThreadOption, Math.max(threadOptions.length - 1, 0));
+  const pickerOpen = threadInput.trim().length > 0;
   const quotaRows = quotas.data?.ok ? quotas.data.data.items : [];
   const visibleQuotas = useMemo(() => [...quotaRows]
-    .sort((a, b) => (a.remainingPct ?? 101) - (b.remainingPct ?? 101)).slice(0, 4), [quotaRows]);
-  const latest = saved && saved.autonomyRevision > settings.autonomyRevision ? saved : settings;
-  const draft = edits ?? asDraft(latest);
+    .sort((a, b) => {
+      const host = settings.availability.hostId;
+      const hostOrder = (a.hostId === host ? 0 : 1) - (b.hostId === host ? 0 : 1);
+      return hostOrder || (a.remainingPct ?? 101) - (b.remainingPct ?? 101);
+    }).slice(0, 4), [quotaRows, settings.availability.hostId]);
+  const dirty = edits !== undefined || threadInput.trim() !== '';
+  const lastReset = useRef(resetSignal);
+  useEffect(() => {
+    if (lastReset.current === resetSignal) return;
+    lastReset.current = resetSignal;
+    setEdits(undefined);
+    setThreadInput('');
+    setError('');
+    setNotice('');
+  }, [resetSignal]);
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
   const elevated = autonomyRanks[draft.level] >= autonomyRanks.L2;
   const promotion = elevated && autonomyRanks[draft.level] > autonomyRanks[latest.level];
   const warningKey = environmentWarnings[settings.availability.status];
@@ -149,6 +173,13 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }
     edit({ allowedTellThreads: draft.allowedTellThreads.filter(item => item !== id) });
   }
 
+  function addPickerThread(index: number) {
+    const query = threadInput.trim();
+    const option = threadOptions[index] ?? threadOptions[0];
+    if (option && !tellThreadIdPattern.test(query)) return addAllowedThread(option.id);
+    return addAllowedThread();
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (promotion && (!draft.confirm || warning)) return;
@@ -213,20 +244,36 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }
       <div className="assistants-autonomy-thread-add">
         <label className="assistants-field">{t('allowedTargetThreadInput')}
           <input className="assistants-control" value={threadInput} placeholder={t('threadPickerPlaceholder')} maxLength={128}
-            onChange={event => setThreadInput(event.target.value)}
+            role="combobox" aria-autocomplete="list" aria-expanded={pickerOpen} aria-controls={pickerId}
+            aria-activedescendant={pickerOpen && threadOptions.length ? pickerId + '-option-' + activeOption : undefined}
+            onChange={event => {
+              setThreadInput(event.target.value);
+              setActiveThreadOption(0);
+            }}
             onKeyDown={event => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setThreadInput('');
+                return;
+              }
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                if (!threadOptions.length) return;
+                event.preventDefault();
+                setActiveThreadOption(current => (current + (event.key === 'ArrowDown' ? 1 : threadOptions.length - 1)) % threadOptions.length);
+                return;
+              }
               if (event.key !== 'Enter') return;
               event.preventDefault();
-              if (threadOptions[0] && !tellThreadIdPattern.test(threadInput.trim())) addAllowedThread(threadOptions[0].id);
-              else addAllowedThread();
+              addPickerThread(activeOption);
             }} />
         </label>
-        <button type="button" className="assistants-button" disabled={!threadInput.trim()} onClick={() => addAllowedThread()}>
+        <button type="button" className="assistants-button" disabled={!threadInput.trim()} onClick={() => addPickerThread(0)}>
           {t('addAllowedThread')}
         </button>
       </div>
-      {threadInput.trim() && <div className="assistants-thread-picker" role="listbox" aria-label={t('allowedTargetThreads')}>
-        {threadOptions.map(thread => <button type="button" role="option" aria-selected="false" key={thread.id}
+      {pickerOpen && <div className="assistants-thread-picker" role="listbox" id={pickerId} aria-label={t('allowedTargetThreads')}>
+        {threadOptions.map((thread, index) => <button type="button" role="option" aria-selected={index === activeOption}
+          id={pickerId + '-option-' + index} key={thread.id} onMouseEnter={() => setActiveThreadOption(index)}
           onClick={() => addAllowedThread(thread.id)}>
           <span>{thread.displayTitle}</span>
           <small>{projectsById.get(thread.projectId) ?? thread.projectId} · <code>{thread.id}</code></small>
@@ -261,7 +308,8 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }
             <strong>{t('quotaSnapshot')}</strong>
             {visibleQuotas.length === 0 && <small>{t('quotaUnavailable', { provider: '—' })}</small>}
             {visibleQuotas.map(row => {
-              const provider = row.providerId + (row.hostId ? ' · ' + row.hostId : '');
+              const hostName = row.hostId ? hostsById.get(row.hostId) ?? row.hostId : '';
+              const provider = row.providerId + (hostName ? ' · ' + hostName : '');
               const low = row.remainingPct !== null && row.remainingPct <= Number(draft.quotaFloorPct || 0);
               return <small key={row.resourceId} data-low={low || undefined}>
                 {row.remainingPct === null ? t('quotaUnavailable', { provider }) :
@@ -299,7 +347,9 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName }
   </form>;
 }
 
-export function AutonomySettings({ assistantId, now }: { assistantId: string; now: number }) {
+export function AutonomySettings({ assistantId, now, onDirtyChange, resetSignal }: {
+  assistantId: string; now: number; onDirtyChange?(dirty: boolean): void; resetSignal?: number;
+}) {
   const { t, rpcMessage } = useLocale();
   const headingId = useId();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'autonomyGet', input: { assistantId } });
@@ -320,7 +370,8 @@ export function AutonomySettings({ assistantId, now }: { assistantId: string; no
   return <section className="assistants-autonomy-settings" aria-labelledby={headingId}>
     <h2 id={headingId} className="assistants-page-title">{t('autonomy')}</h2>
     {settings && <AutonomyForm assistantId={assistantId} settings={settings} refetch={refetch} headingId={headingId}
-      projectName={catalog.data?.projects.find(project => project.id === settings.availability.projectId)?.name ?? null} />}
+      projectName={catalog.data?.projects.find(project => project.id === settings.availability.projectId)?.name ?? null}
+      hosts={catalog.data?.hosts ?? []} onDirtyChange={onDirtyChange} resetSignal={resetSignal} />}
     {error && <div className="assistants-query-error">
       <p role="alert" className="assistants-error">{error}</p>
       <button type="button" className="assistants-button" disabled={query.isFetching} onClick={() => void refetch()}>{t('retry')}</button>

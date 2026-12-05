@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
 import { t, type Locale } from '../i18n.ts';
-import { experimental_VoiceInputTextarea as VoiceInputTextarea } from '@get-bb/plugin-sdk/app';
+import { VoiceInputTextarea } from './VoiceInputTextarea.tsx';
 import { watchTargetCount, type RoutineSeed, type WatchConfig } from '../rpc.ts';
 import { localDateTime, watchSchedule } from '../ui-logic.ts';
 import { WatchTargetEditor } from './WatchTargets.tsx';

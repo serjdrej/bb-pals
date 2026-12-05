@@ -815,7 +815,7 @@ export function registerAssistants(bb: BbPluginApi,
     async localeSet(input) {
       await bb.storage.kv.set(localeStorageKey, input);
       locale = input.resolved;
-      invalidate(['templates', 'today', 'decisions', 'assistants', 'memory', 'session']);
+      invalidate(['templates', 'today', 'decisions', 'assistants', 'memory', 'session', 'blueprint']);
       return input;
     },
     templateList: input => result(() => templates.list(input)),

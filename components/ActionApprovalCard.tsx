@@ -20,17 +20,18 @@ export function ActionApprovalTarget({ payload }: { payload: ApprovalParameters 
 }
 
 
-function DiffExcerpt({ payload }: { payload: ApprovalParameters }) {
-  if (!payload.diffExcerpt) return null;
+function diffExcerptPatch(payload: ApprovalParameters) {
+  if (!payload.diffExcerpt) return { path: payload.files?.[0] ?? 'approval.diff', patch: '' };
   const path = payload.files?.[0] ?? 'approval.diff';
-  return <Diff path={path} patch={approvalDiffPatch(payload.diffExcerpt, path)} overflow="scroll" />;
+  return { path, patch: approvalDiffPatch(payload.diffExcerpt, path) };
 }
 
 export function ActionApprovalCard({ payload, expiresAt, showTarget = true, children }: {
   payload: ApprovalParameters; expiresAt: number; showTarget?: boolean; children?: ReactNode;
 }) {
   const { locale, t } = useLocale();
-  const { title, plan, risk, files, diffExcerpt, rollback } = payload;
+  const { title, plan, risk, files, rollback } = payload;
+  const diff = diffExcerptPatch(payload);
   const expires = new Date(expiresAt);
   return <section lang={locale} className="assistants-approval" aria-label={t('approvalRequest')}>
     <header><strong>{title}</strong></header>
@@ -39,8 +40,8 @@ export function ActionApprovalCard({ payload, expiresAt, showTarget = true, chil
     {!!files?.length && <details><summary>{t('affectedFiles', { count: files.length })}</summary>
       <ul>{files.map((file, index) => <li key={index}><code>{file}</code></li>)}</ul>
     </details>}
-    {diffExcerpt && <details><summary>{t('diffExcerpt')}</summary>
-      <DiffExcerpt payload={payload} />
+    {diff.patch && <details><summary>{t('diffExcerpt')}</summary>
+      <Diff path={diff.path} patch={diff.patch} overflow="scroll" />
     </details>}
     <div><strong>{t('risk')}</strong><p>{risk}</p></div>
     {rollback && <div><strong>{t('rollback')}</strong><p>{rollback}</p></div>}

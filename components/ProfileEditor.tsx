@@ -1,7 +1,8 @@
 import { useLocale } from './LocaleContext.tsx';
-import { useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type Ref, type SetStateAction } from 'react';
+import { VoiceInputTextarea } from './VoiceInputTextarea.tsx';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type KeyboardEvent, type ReactNode, type Ref, type SetStateAction } from 'react';
 import {
-  experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, useRpc, type PluginRpcResult,
+  experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc, type PluginRpcResult,
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantAvatar, type AssistantBlueprint, type AssistantPreferences, type AssistantProfile } from '../rpc.ts';
 import { fullTime, omitUndefined } from '../ui-logic.ts';
@@ -16,11 +17,12 @@ const instructionLimit = 3500;
 
 class ProfileActionError extends Error {}
 
-export function FirstChatPreferences({ value, onChange, disabled, modelRationale }: {
+export function FirstChatPreferences({ value, onChange, disabled, modelRationale, onVoiceInputActiveChange }: {
   value: AssistantPreferences;
   onChange: Dispatch<SetStateAction<AssistantPreferences>>;
   disabled: boolean;
   modelRationale?: { value: string; onChange(value: string): void };
+  onVoiceInputActiveChange?(active: boolean): void;
 }) {
   const { t } = useLocale();
   const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {} });
@@ -81,7 +83,7 @@ export function FirstChatPreferences({ value, onChange, disabled, modelRationale
           </div>
           {modelRationale && <label className="assistants-field">{t('modelRationale')}
             <VoiceInputTextarea className="assistants-control" rows={2} maxLength={240} value={modelRationale.value}
-              onValueChange={modelRationale.onChange} />
+              onValueChange={modelRationale.onChange} onVoiceInputActiveChange={onVoiceInputActiveChange} />
           </label>}
         </div>
         {catalog.error && (
@@ -98,7 +100,7 @@ export function FirstChatPreferences({ value, onChange, disabled, modelRationale
 
 type ProfileFieldsValue = AssistantBlueprint['profile'];
 
-function ProfileFields({ id, value, onChange, disabled, nameField, nameError, preferences, children }: {
+function ProfileFields({ id, value, onChange, disabled, nameField, nameError, preferences, children, onVoiceInputActiveChange }: {
   id: string;
   value: ProfileFieldsValue;
   onChange(patch: Partial<ProfileFieldsValue>): void;
@@ -107,6 +109,7 @@ function ProfileFields({ id, value, onChange, disabled, nameField, nameError, pr
   nameError?: boolean;
   preferences?: boolean;
   children?: ReactNode;
+  onVoiceInputActiveChange?(active: boolean): void;
 }) {
   const { t } = useLocale();
   const inputId = useId();
@@ -129,10 +132,11 @@ function ProfileFields({ id, value, onChange, disabled, nameField, nameError, pr
       <VoiceInputTextarea className="assistants-control" id={inputId} value={value.instructions}
         rows={3} maxLength={instructionLimit} disabled={disabled}
         placeholder={t('instructionsPlaceholder')}
-        onValueChange={instructions => onChange({ instructions })} />
+        onValueChange={instructions => onChange({ instructions })} onVoiceInputActiveChange={onVoiceInputActiveChange} />
       {children}
     </div>
     {preferences && <FirstChatPreferences value={value.preferences} disabled={disabled}
+      onVoiceInputActiveChange={onVoiceInputActiveChange}
       onChange={update => onChange({ preferences: typeof update === 'function' ? update(value.preferences) : update })} />}
   </>;
 }
@@ -154,6 +158,7 @@ type ProfileEditorProps = {
   onArchived(id: string, notice?: string): Promise<void>;
   onRoutines(): void;
   onAdapt?(): void;
+  cancelSignal?: number;
 };
 
 export function ProfileEditor(props: ProfileEditorProps | { imported: Parameters<typeof ProfileFields>[0] }) {
@@ -162,7 +167,7 @@ export function ProfileEditor(props: ProfileEditorProps | { imported: Parameters
 }
 
 function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded, onRefresh, onCloned, onArchived, onRoutines,
-  onAdapt }: ProfileEditorProps) {
+  onAdapt, cancelSignal }: ProfileEditorProps) {
   const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const [savingTemplate, setSavingTemplate] = useState(false);
@@ -199,36 +204,99 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   const dirty = !!profile && (name !== profile.name || instructions !== profile.instructions ||
     JSON.stringify(avatar) !== JSON.stringify(profile.avatar) || JSON.stringify(preferences) !== JSON.stringify(profile.preferences));
   const [nameError, setNameError] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'profile' | 'autonomy' | 'notifications'>('profile');
-  const [pendingTab, setPendingTab] = useState<'autonomy' | 'notifications' | 'profile'>();
+  type SettingsTab = 'profile' | 'autonomy' | 'notifications';
+  const settingsTabId = useId();
+  const settingsTabButtons = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('profile');
+  const [pendingTab, setPendingTab] = useState<SettingsTab>();
+  const [pendingAction, setPendingAction] = useState<'save' | 'cancel'>();
   const [confirmTabDiscard, setConfirmTabDiscard] = useState(false);
+  const [autonomyDirty, setAutonomyDirty] = useState(false);
+  const [notificationsDirty, setNotificationsDirty] = useState(false);
+  const [resetSignals, setResetSignals] = useState({ autonomy: 0, notifications: 0 });
+  const [voiceInputActive, setVoiceInputActive] = useState(false);
+  const handledCancelSignal = useRef(cancelSignal);
+  const dirtyTabs: Record<SettingsTab, boolean> = { profile: dirty, autonomy: autonomyDirty, notifications: notificationsDirty };
+  const hiddenTabsDirty = autonomyDirty || notificationsDirty;
+  const confirmationDirty = pendingTab ? dirtyTabs[settingsTab] : hiddenTabsDirty;
 
-  function chooseSettingsTab(next: 'profile' | 'autonomy' | 'notifications') {
+  function clearTabConfirmation() {
+    setPendingTab(undefined);
+    setPendingAction(undefined);
+    setConfirmTabDiscard(false);
+  }
+
+  function chooseSettingsTab(next: SettingsTab) {
     if (next === settingsTab) return;
-    if (settingsTab === 'profile' && dirty) {
+    if (dirtyTabs[settingsTab]) {
       setPendingTab(next);
+      setPendingAction(undefined);
       setConfirmTabDiscard(true);
       return;
     }
     setSettingsTab(next);
   }
 
+  function onSettingsTabKey(event: KeyboardEvent<HTMLButtonElement>, current: SettingsTab) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const tabs: SettingsTab[] = ['profile', 'autonomy', 'notifications'];
+    const index = tabs.indexOf(current);
+    const next = tabs[(index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+    chooseSettingsTab(next);
+    if (!dirtyTabs[current]) settingsTabButtons.current[next]?.focus();
+  }
+
+  function resetSettingsTab(tab: SettingsTab) {
+    if (tab === 'profile') {
+      if (!profile) return;
+      setName(profile.name);
+      setInstructions(profile.instructions);
+      setPreferences(profile.preferences);
+      setAvatar(profile.avatar);
+      setInstructionsConflict(undefined);
+      return;
+    }
+    setResetSignals(current => ({ ...current, [tab]: current[tab] + 1 }));
+  }
+
   function discardProfileEdits() {
-    if (!profile || !pendingTab) return;
-    setName(profile.name);
-    setInstructions(profile.instructions);
-    setPreferences(profile.preferences);
-    setAvatar(profile.avatar);
-    setInstructionsConflict(undefined);
-    setSettingsTab(pendingTab);
-    setPendingTab(undefined);
-    setConfirmTabDiscard(false);
+    const action = pendingAction;
+    if (pendingTab) resetSettingsTab(settingsTab);
+    else {
+      if (autonomyDirty) resetSettingsTab('autonomy');
+      if (notificationsDirty) resetSettingsTab('notifications');
+    }
+    const nextTab = pendingTab;
+    clearTabConfirmation();
+    if (nextTab) setSettingsTab(nextTab);
+    if (action === 'cancel') onCancel();
+    else if (action === 'save') performSave();
   }
 
   function keepEditingProfile() {
-    setPendingTab(undefined);
-    setConfirmTabDiscard(false);
+    clearTabConfirmation();
   }
+
+  function requestCancel() {
+    if (hiddenTabsDirty) {
+      setPendingTab(undefined);
+      setPendingAction('cancel');
+      setConfirmTabDiscard(true);
+      return;
+    }
+    onCancel();
+  }
+
+  useEffect(() => {
+    if (handledCancelSignal.current === cancelSignal) return;
+    handledCancelSignal.current = cancelSignal;
+    requestCancel();
+  }, [cancelSignal, hiddenTabsDirty]);
+
+  useEffect(() => {
+    if (confirmTabDiscard && !confirmationDirty) clearTabConfirmation();
+  }, [confirmTabDiscard, confirmationDirty]);
 
   useLayoutEffect(() => {
     if (confirming) keepButton.current?.focus();
@@ -262,14 +330,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
     }
   }
 
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (confirming || preview || instructionsConflict) return;
-    if (!name.trim()) {
-      setNameError(true);
-      nameField.current?.focus();
-      return;
-    }
+  function performSave() {
     void apply(async () => {
       try {
         await rpc.call('save', omitUndefined({
@@ -285,8 +346,26 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         setInstructionsConflict(latest);
         return;
       }
+      clearTabConfirmation();
       await onSaved(id);
     }, t('saveProfileFailed'));
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (confirming || preview || instructionsConflict || voiceInputActive) return;
+    if (!name.trim()) {
+      setNameError(true);
+      nameField.current?.focus();
+      return;
+    }
+    if (hiddenTabsDirty) {
+      setPendingTab(undefined);
+      setPendingAction('save');
+      setConfirmTabDiscard(true);
+      return;
+    }
+    performSave();
   }
 
   function resolveProfileConflict(latest: AssistantProfile, useLatest: boolean) {
@@ -413,14 +492,20 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
     <div className="assistants-main-scroll">
       {profile && <div className="assistants-tabs assistants-settings-tabs" role="tablist" aria-label={t('palSettings')}>
         {(['profile', 'autonomy', 'notifications'] as const).map(tab => <button type="button" role="tab" key={tab}
-          aria-selected={settingsTab === tab} onClick={() => chooseSettingsTab(tab)}>{t(tab)}</button>)}
+          id={settingsTabId + '-' + tab} aria-controls={settingsTabId + '-pane-' + tab} aria-selected={settingsTab === tab}
+          tabIndex={settingsTab === tab ? 0 : -1} ref={element => { settingsTabButtons.current[tab] = element; }}
+          onKeyDown={event => onSettingsTabKey(event, tab)} onClick={() => chooseSettingsTab(tab)}>{t(tab)}</button>)}
       </div>}
       {confirmTabDiscard && <div className="assistants-confirm" role="group" aria-label={t('unsavedTabChanges')}>
-        <span>{t('unsavedTabChanges')}</span>
+        <span>{t(pendingTab ? 'unsavedTabChanges' : 'unsavedSettingsChanges')}</span>
         <button type="button" className="assistants-button" onClick={keepEditingProfile}>{t('keepEditing')}</button>
-        <button type="button" className="assistants-button assistants-danger" onClick={discardProfileEdits}>{t('discardChangesSwitch')}</button>
+        <button type="button" className="assistants-button assistants-danger" onClick={discardProfileEdits}>
+          {t(pendingTab ? 'discardChangesSwitch' : 'discardChangesContinue')}
+        </button>
       </div>}
-      <form hidden={!!profile && settingsTab !== 'profile'} className="assistants-form"  onSubmit={save} aria-busy={busy || undefined} onKeyDown={event => {
+      <form hidden={!!profile && settingsTab !== 'profile'} className="assistants-form" onSubmit={save}
+        id={settingsTabId + '-pane-profile'} role={profile ? 'tabpanel' : undefined}
+        aria-labelledby={profile ? settingsTabId + '-profile' : undefined} aria-busy={busy || undefined} onKeyDown={event => {
         if (event.key === 'Escape' && (confirming || preview) && !pending.current) {
           event.preventDefault();
           event.stopPropagation();
@@ -430,7 +515,8 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
       }}>
         <h2 className="assistants-page-title">{profile ? t('palSettings') : t('newPal')}</h2>
         <ProfileFields id={id} value={{ name, instructions, avatar, preferences }} disabled={busy}
-          nameField={nameField} nameError={nameError} preferences={isDraft} onChange={patch => {
+          nameField={nameField} nameError={nameError} preferences={isDraft} onVoiceInputActiveChange={setVoiceInputActive}
+          onChange={patch => {
             if (patch.name !== undefined) { setName(patch.name); setNameError(false); }
             if (patch.instructions !== undefined) setInstructions(patch.instructions);
             if (patch.avatar !== undefined) setAvatar(patch.avatar);
@@ -460,8 +546,8 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           {error && <p role="alert" className="assistants-error">{error}</p>}
           <div className="assistants-actions">
             <button type="submit" className="assistants-button assistants-primary"
-              disabled={busy || confirming || !!preview || !!instructionsConflict}>{t('saveProfile')}</button>
-            <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={onCancel}>{t('cancel')}</button>
+              disabled={busy || confirming || !!preview || !!instructionsConflict || voiceInputActive}>{t('saveProfile')}</button>
+            <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={requestCancel}>{t('cancel')}</button>
             {canDiscard && !confirming && (
               <button ref={discardButton} type="button" className="assistants-button assistants-quiet assistants-danger assistants-discard"
                 disabled={busy} onClick={() => setConfirmDiscard(true)}>{t('deleteDraft')}</button>
@@ -532,8 +618,16 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         </div>}
       </form>
       {profile && savingTemplate && <SaveAsTemplateDialog profile={profile} onClose={() => setSavingTemplate(false)} />}
-      {profile && <div hidden={settingsTab !== 'autonomy'}><AutonomySettings key={profile.id} assistantId={profile.id} now={now} /></div>}
-      {profile && <div hidden={settingsTab !== 'notifications'}><PushSettings assistantId={profile.id} now={now} /></div>}
+      {profile && <div hidden={settingsTab !== 'autonomy'} id={settingsTabId + '-pane-autonomy'} role="tabpanel"
+        aria-labelledby={settingsTabId + '-autonomy'}>
+        <AutonomySettings key={profile.id} assistantId={profile.id} now={now}
+          onDirtyChange={setAutonomyDirty} resetSignal={resetSignals.autonomy} />
+      </div>}
+      {profile && <div hidden={settingsTab !== 'notifications'} id={settingsTabId + '-pane-notifications'} role="tabpanel"
+        aria-labelledby={settingsTabId + '-notifications'}>
+        <PushSettings assistantId={profile.id} now={now}
+          onDirtyChange={setNotificationsDirty} resetSignal={resetSignals.notifications} />
+      </div>}
     </div>
   );
 }

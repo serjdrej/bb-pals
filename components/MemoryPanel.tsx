@@ -1,6 +1,7 @@
 import { useLocale } from './LocaleContext.tsx';
+import { VoiceInputGuardProvider, VoiceInputTextarea } from './VoiceInputTextarea.tsx';
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type MemoryBlock, type RpcInput } from '../rpc.ts';
 import { pluralKey, type Translate } from '../i18n.ts';
 import { fullTime } from '../ui-logic.ts';
@@ -34,11 +35,12 @@ function BlockForm({ editor, busy, onFields, onSubmit, onCancel, onRebase }: {
   const first = useRef<HTMLInputElement>(null);
   const { fields, block, latest } = editor;
   const id = useId();
+  const [voiceInputActive, setVoiceInputActive] = useState(false);
   useLayoutEffect(() => { first.current?.focus(); }, []);
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (fields.title.trim() && fields.body.trim()) onSubmit();
+    if (!voiceInputActive && fields.title.trim() && fields.body.trim()) onSubmit();
   }
 
   return (
@@ -46,6 +48,7 @@ function BlockForm({ editor, busy, onFields, onSubmit, onCancel, onRebase }: {
       onKeyDown={event => {
         if (event.key === 'Escape' && !busy) { event.stopPropagation(); onCancel(); }
       }}>
+      <VoiceInputGuardProvider onActiveChange={setVoiceInputActive}>
       <h3 id={id}>{block ? t('editNoteHeading') : t('newNote')}</h3>
       <label className="assistants-field">{t('fieldTitle')}
         <input ref={first} className="assistants-control" required maxLength={80} value={fields.title} disabled={busy}
@@ -76,9 +79,10 @@ function BlockForm({ editor, busy, onFields, onSubmit, onCancel, onRebase }: {
       </div>}
       <div className="assistants-actions">
         <button type="submit" className="assistants-button assistants-primary"
-          disabled={busy || latest !== undefined || !fields.title.trim() || !fields.body.trim()}>{t('saveNote')}</button>
+          disabled={busy || voiceInputActive || latest !== undefined || !fields.title.trim() || !fields.body.trim()}>{t('saveNote')}</button>
         <button type="button" className="assistants-button" disabled={busy} onClick={onCancel}>{t('cancel')}</button>
       </div>
+      </VoiceInputGuardProvider>
     </form>
   );
 }

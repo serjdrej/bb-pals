@@ -791,25 +791,44 @@ function diffLines(value: string) {
   return lines;
 }
 
+const maxDiffTableCells = 1_000_000;
+
 function diffOperations(before: string, after: string): DiffLine[] {
   const a = diffLines(before), b = diffLines(after);
-  const width = b.length + 1;
-  const dp = Array.from({ length: a.length + 1 }, () => new Uint32Array(width));
-  for (let i = a.length - 1; i >= 0; i--) {
-    for (let j = b.length - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < a.length - prefix && suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  const beforeMiddle = a.slice(prefix, a.length - suffix);
+  const afterMiddle = b.slice(prefix, b.length - suffix);
+  const contextBefore = a.slice(0, prefix).map(text => ({ type: 'context', text }) as const);
+  const contextAfter = a.slice(a.length - suffix).map(text => ({ type: 'context', text }) as const);
+  if ((beforeMiddle.length + 1) * (afterMiddle.length + 1) > maxDiffTableCells) {
+    return [
+      ...contextBefore,
+      ...beforeMiddle.map(text => ({ type: 'remove', text }) as const),
+      ...afterMiddle.map(text => ({ type: 'add', text }) as const),
+      ...contextAfter,
+    ];
+  }
+  const width = afterMiddle.length + 1;
+  const dp = Array.from({ length: beforeMiddle.length + 1 }, () => new Uint32Array(width));
+  for (let i = beforeMiddle.length - 1; i >= 0; i--) {
+    for (let j = afterMiddle.length - 1; j >= 0; j--) {
+      dp[i][j] = beforeMiddle[i] === afterMiddle[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
     }
   }
-  const operations: DiffLine[] = [];
+  const middle: DiffLine[] = [];
   let i = 0, j = 0;
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) { operations.push({ type: 'context', text: a[i] }); i++; j++; }
-    else if (dp[i + 1][j] >= dp[i][j + 1]) { operations.push({ type: 'remove', text: a[i] }); i++; }
-    else { operations.push({ type: 'add', text: b[j] }); j++; }
+  while (i < beforeMiddle.length && j < afterMiddle.length) {
+    if (beforeMiddle[i] === afterMiddle[j]) { middle.push({ type: 'context', text: beforeMiddle[i] }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { middle.push({ type: 'remove', text: beforeMiddle[i] }); i++; }
+    else { middle.push({ type: 'add', text: afterMiddle[j] }); j++; }
   }
-  while (i < a.length) operations.push({ type: 'remove', text: a[i++] });
-  while (j < b.length) operations.push({ type: 'add', text: b[j++] });
-  return operations;
+  while (i < beforeMiddle.length) middle.push({ type: 'remove', text: beforeMiddle[i++] });
+  while (j < afterMiddle.length) middle.push({ type: 'add', text: afterMiddle[j++] });
+  return [...contextBefore, ...middle, ...contextAfter];
 }
 
 function diffRange(start: number, count: number) {
@@ -852,10 +871,13 @@ export function buildUnifiedDiff(before: string, after: string, path: string, co
 
 /** Normalize the short, possibly headerless approval excerpt into a displayable one-file patch. */
 export function approvalDiffPatch(excerpt: string, path: string) {
-  const text = excerpt.trimEnd();
-  if (!text) return '';
+  const text = excerpt.replace(/\r\n?/g, '\n').trimEnd();
+  if (!text.trim()) return '';
   if (/^diff --git /m.test(text) || /^@@ /m.test(text)) return text + '\n';
-  const rows = text.split('\n').map(line => /^[ +\-]/.test(line) ? line : ' ' + line);
+  const sourceRows = text.split('\n');
+  const headerless = sourceRows[0]?.startsWith('--- ') && sourceRows[1]?.startsWith('+++ ') ? sourceRows.slice(2) : sourceRows;
+  const rows = headerless.map(line => /^[ +\-]/.test(line) ? line : ' ' + line);
+  if (!rows.some(line => line.slice(1).trim())) return '';
   const oldCount = rows.filter(line => line[0] !== '+').length;
   const newCount = rows.filter(line => line[0] !== '-').length;
   return `--- a/${path}\n+++ b/${path}\n@@ -${diffRange(oldCount ? 1 : 0, oldCount)} +${diffRange(newCount ? 1 : 0, newCount)} @@\n${rows.join('\n')}\n`;
