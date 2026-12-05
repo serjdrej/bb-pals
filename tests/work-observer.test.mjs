@@ -199,6 +199,36 @@ test('dispose cancels armed deadlines and ignores callbacks retained by the host
   assert.equal(h.threads.output.mock.callCount(), 0);
 });
 
+test('thread failure diagnostics redact leaked secrets before clipping and on every read path', async t => {
+  const h = await fixture(t);
+  h.thread.status = 'error';
+  const token = 'ghp_abcdefghij0123456789abcd';
+  // Push the token past the 500-char clip boundary edge: redaction must run before clipping.
+  await h.signal('thread.failed', { error: 'x'.repeat(480) + ' ' + token + ' sk-abcdef123456' });
+  await h.tick(15000);
+  const detail = await h.detail();
+  assert.equal(detail.item.workOutcome, 'failed');
+  assert.equal(detail.item.evidence.includes(token), false);
+  assert.equal(detail.item.evidence.includes('sk-abcdef123456'), false);
+  assert.match(detail.item.evidence, /\[redacted\]/);
+  assert.equal(h.launch().failure_text.includes('ghp_'), false);
+  assert.equal(h.launch().failure_text.includes('sk-'), false);
+  assert.match(detail.launch.failureText, /\[redacted\]/);
+});
+
+test('pending interaction prompts redact leaked secrets before clipping into the needs_input card', async t => {
+  const h = await fixture(t);
+  Object.assign(h.thread, { status: 'idle', hasPendingInteraction: true });
+  h.threads.interactions.list.mock.mockImplementation(async () => [
+    { status: 'pending', payload: { title: 'Подтвердите токен ghp_abcdefghij0123456789abcd' } }]);
+  await h.signal('thread.idle');
+  await h.tick(45000);
+  const detail = await h.detail();
+  assert.equal(detail.item.workOutcome, 'needs_input');
+  assert.equal(detail.item.evidence.includes('ghp_'), false);
+  assert.match(detail.item.evidence, /\[redacted\]/);
+});
+
 test('periodic observer skips settled work until active and coalesces overlapping reconciliations', async t => {
   const h = await fixture(t);
   const history = await h.start();

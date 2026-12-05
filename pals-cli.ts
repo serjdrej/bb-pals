@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from '@get-bb/plugin-sdk';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
 import { z } from 'zod';
@@ -173,25 +175,33 @@ function parseWatchTargets(releases: string[] | undefined, pulls: string[] | und
   return parsed.data;
 }
 
-function readBody(textValue: string | undefined, file: string | undefined, message: string) {
+export const maxCliFileBytes = 32 * 1024;
+export function readBody(textValue: string | undefined, file: string | undefined, message: string, cwd?: string) {
   if ((textValue === undefined) === (file === undefined)) throw new WatchFault('INVALID_CONFIG', message);
   if (textValue !== undefined) return textValue;
+  let name = file!;
+  if (!path.isAbsolute(name)) {
+    // A remote CLI caller may share no filesystem with the plugin host. Never fall back to process.cwd().
+    if (!cwd || !path.isAbsolute(cwd) || !statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
+      throw new WatchFault('INVALID_CONFIG', message);
+    name = path.resolve(cwd, name);
+  }
+  let fd: number | undefined;
   try {
-    const stats = statSync(file!);
-    if (!stats.isFile() || stats.size > 32 * 1024) throw new Error();
-    return readFileSync(file!, 'utf8');
+    fd = openSync(name, 'r');
+    const stats = fstatSync(fd);
+    if (!stats.isFile() || stats.size > maxCliFileBytes) throw new Error();
+    const buffer = Buffer.alloc(maxCliFileBytes + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const count = readSync(fd, buffer, length, buffer.length - length, null);
+      if (!count) break;
+      length += count;
+    }
+    if (length > maxCliFileBytes) throw new Error();
+    return buffer.subarray(0, length).toString('utf8');
   } catch { throw new WatchFault('INVALID_CONFIG', message); }
-}
-
-async function sleep(ms: number, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    }, { once: true });
-  });
+  finally { if (fd !== undefined) closeSync(fd); }
 }
 
 function localizeDescriptions<T>(value: T, text: ReturnType<typeof serverTranslator>): T {
@@ -605,7 +615,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           json: jsonOption,
         },
         constraints: [{ kind: 'at-most-one', options: ['instructions', 'instructions-file'] }],
-        async run({ positionals, options }) {
+        async run({ positionals, options }, { cwd }) {
           return guard(async () => {
             const row = existingProfile(positionals.palId);
             const hasInstructions = options.instructions !== undefined || options['instructions-file'] !== undefined;
@@ -616,7 +626,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
               throw new WatchFault('INVALID_CONFIG', text('Укажите --provider, --model и --reasoning вместе.'));
             const previousPrefs = preferencesOf(row);
             const instructions = hasInstructions
-              ? readBody(options.instructions, options['instructions-file'], text('Некорректные параметры помощника.')).trim()
+              ? readBody(options.instructions, options['instructions-file'], text('Некорректные параметры помощника.'), cwd).trim()
               : row.instructions;
             const name = (options.name ?? row.name).trim();
             if (!name || name.length > 80 || instructions.length > 3500)
@@ -708,7 +718,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           name: { type: 'string', required: true, description: 'Имя рутины.' },
           releases: { type: 'string', repeatable: true, split: ',', description: 'Репозитории owner/repo через запятую.' },
           prs: { type: 'string', repeatable: true, split: ',', description: 'PR owner/repo#number через запятую.' },
-          'repo-prs': { type: 'string', repeatable: true, split: ',', description: 'Репозитории owner/repo для всех PR через запятую.' },
+          'repo-prs': { type: 'string', repeatable: true, split: ',', description: 'Репозитории owner/repo для 15 последних обновлённых PR через запятую.' },
           branches: { type: 'string', repeatable: true, split: ',', description: 'Ветки owner/repo@branch через запятую.' },
           tags: { type: 'string', repeatable: true, split: ',', description: 'Репозитории owner/repo для тегов через запятую.' },
           schedule: { type: 'string', description: 'Пятиполевое cron-расписание.' },
@@ -878,14 +888,20 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
             const key = routineKey(positionals.palId, positionals.routineId);
             const current = await deps.routines.get(key);
             const started = await deps.routines.dryStart({ ...key, expectedRevision: current.revision, requestId: randomUUID() });
-            const deadline = Date.now() + 60_000;
+            const deadline = Date.now() + 105_000;
             let state;
-            do {
-              if (Date.now() > deadline) throw new WatchFault('TIMEOUT');
-              await sleep(50, signal);
-              state = deps.routines.dryGet({ ...key, jobId: started.jobId });
-            } while (state.state === 'running');
-            return output(state, options.json, dryHuman(state));
+            let finished = false;
+            try {
+              do {
+                if (Date.now() > deadline) throw new WatchFault('TIMEOUT');
+                await delay(250, undefined, { signal });
+                state = deps.routines.dryGet({ ...key, jobId: started.jobId });
+              } while (state.state === 'running');
+              finished = true;
+              return output(state, options.json, dryHuman(state));
+            } finally {
+              if (!finished) deps.routines.dryCancel({ ...key, jobId: started.jobId });
+            }
           });
         },
       }),
@@ -922,10 +938,10 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           { kind: 'at-most-one', options: ['active', 'inactive'] },
           { kind: 'at-most-one', options: ['pinned', 'unpinned'] },
         ],
-        async run({ positionals, options }) {
+        async run({ positionals, options }, { cwd }) {
           return guard(async () => {
             const row = existingProfile(positionals.palId);
-            const body = readBody(options.body, options['body-file'], text('Некорректные параметры памяти.'));
+            const body = readBody(options.body, options['body-file'], text('Некорректные параметры памяти.'), cwd);
             const input = parseSchema(memoryInput, { key: options.key, title: options.title, body }, text('Некорректные параметры памяти.'));
             const existing = deps.memory.list({ assistantId: row.id }).blocks.find(block => block.key === input.key);
             if (existing?.source === 'assistant_state') throw new WatchFault('CONFLICT', text('Ключ занят служебным состоянием помощника.'));

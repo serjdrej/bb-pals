@@ -72,7 +72,7 @@ export function todayService(db: Database, {
       CASE WHEN r.kind='legacy' THEN ? ELSE ? END) AS name,
     r.project_id AS projectId,r.automation_id AS automationId,r.state,r.revision,
     json_extract(r.desired_config_json,'$.enabled') AS enabled,
-    EXISTS(SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state='uncertain') AS uncertain
+    EXISTS(SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state IN ('pending','uncertain') AND o.state='uncertain') AS uncertain
     FROM assistant_routines r JOIN assistant_profiles p ON p.id=r.assistant_id
     WHERE r.state NOT IN ('detached','deleted')
     ORDER BY assistantName,name,routineId`);

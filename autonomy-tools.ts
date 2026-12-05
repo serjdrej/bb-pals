@@ -19,7 +19,7 @@ const claimProtocol = (locale: Locale = 'ru') => serverText(locale,
 export const diagnosticProtocol = (locale: Locale = 'ru') => claimProtocol(locale) + serverText(locale,
   ' Автономная диагностика в режиме только чтения. Разрешено читать и анализировать проект. Не меняй файлы, Git и pull requests.');
 export const approvalProtocol = (locale: Locale = 'ru') => claimProtocol(locale) + serverText(locale,
-  ' Для любого изменения или внешнего действия сначала вызови bb_pals_request_approval с точным планом и дождись решения. Выполняй только одобренный объём (scope). Для git_commit укажи текущий SHA до коммита в target.headSha, для pr_create укажи репозиторий и ветку в target.repo и target.ref. pr_ready и pr_merge выполняет сам плагин. После статуса uncertain запроси проверку результата у пользователя.');
+  ' Для любого изменения или внешнего действия сначала вызови bb_pals_request_approval с точным планом и дождись решения. Выполняй только одобренный объём (scope). Для git_commit укажи текущий SHA до коммита в target.headSha, для pr_create укажи репозиторий и ветку в target.repo и target.ref. pr_merge выполняет сам плагин. pr_ready носит информационный характер: не запускай gh pr ready, а попроси пользователя нажать Ready for review на GitHub. После статуса uncertain запроси проверку результата у пользователя.');
 
 const launchParameters = z.strictObject({
   key: eventFields.key.normalize('NFC').refine(value => !unsafeChars.test(value)),

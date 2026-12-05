@@ -176,7 +176,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   const active = new Set<string>();
   const dry = new Map<string, DryJob>();
   const readOp = db.prepare('SELECT * FROM assistant_routine_ops WHERE request_id=?');
-  const pending = db.prepare("SELECT * FROM assistant_routine_ops WHERE routine_id=? AND state<>'done'");
+  const pending = db.prepare("SELECT * FROM assistant_routine_ops WHERE routine_id=? AND state IN ('pending','uncertain')");
   const snapshots = db.prepare('SELECT * FROM assistant_watcher_state WHERE routine_id=?');
   const readProfile = db.prepare('SELECT root_thread_id FROM assistant_profiles WHERE id=?');
   const ownerOfPair = db.prepare('SELECT id, assistant_id FROM assistant_routines WHERE project_id=? AND automation_id=?');
@@ -504,6 +504,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   }
 
   async function create(op: Operation, row: StoredRoutine, intent: Extract<Intent, { action: 'create' }>) {
+    if (row.state === 'waiting_root' && row.automation_id)
+      throw new WatchFault('ROUTINE_UNCERTAIN', 'Сначала завершите очистку прежней автоматизации ритуала.');
     let spec = intent.spec;
     const marker = '[bb-pals ' + op.request_id + ']';
     const name = spec.name === marker ? marker + ' (paused)' : marker;
@@ -691,7 +693,13 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   }
 
   async function retry(input: RpcInput<'routineRetry'>) {
-    const row = owned(input);
+    let row = owned(input);
+    if (row.state === 'waiting_root' && row.automation_id) {
+      await reconcileRootLoss(input.assistantId);
+      row = owned(input);
+      if (row.automation_id)
+        throw new WatchFault('ROUTINE_UNCERTAIN', 'Сначала завершите очистку прежней автоматизации ритуала.');
+    }
     const op = operation(input.requestId);
     if (op) {
       if (op.routine_id !== row.id || op.action === 'tick') throw new WatchFault('CONFLICT');
@@ -733,6 +741,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         const config = parseConfig(spec.watchConfig);
         const previous = parseSnapshot(snap.snapshot_json);
         const sample = await collect(config, github, { signal: job.controller.signal, now: () => new Date(now()) });
+        parseSnapshot(JSON.stringify(sample));
         current({ ...job.key, expectedRevision: job.revision });
         if (watcherState(row.id).snapshot_revision !== job.snapshotRevision) throw new WatchFault('CONFLICT');
         const alerts = compare(previous, sample, getLocale()).map(entry => entry.alert);
@@ -747,6 +756,14 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       }
     })();
     return { jobId: job.jobId };
+  }
+
+  function dryCancel(input: RpcInput<'routineDryGet'>) {
+    const job = dry.get(input.jobId);
+    if (job && job.key.assistantId === input.assistantId && job.key.routineId === input.routineId) {
+      job.controller.abort();
+      dry.delete(input.jobId);
+    }
   }
 
   function dryGet(input: RpcInput<'routineDryGet'>) {
@@ -837,6 +854,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   }
 
   async function resumeWaiting(assistantId: string) {
+    await reconcileRootLoss(assistantId);
     const waiting = db.prepare("SELECT id FROM assistant_routines WHERE assistant_id=? AND state='waiting_root'")
       .all(assistantId) as { id: string }[];
     for (const { id } of waiting) {
@@ -881,10 +899,113 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     return failures;
   }
 
+  function clearRootLossBinding(row: StoredRoutine, target: WatchTarget) {
+    let changed = 0;
+    tx(() => {
+      changed = db.prepare(`UPDATE assistant_routines SET automation_id=NULL,external_fingerprint=NULL,
+        revision=revision+1,updated_at=? WHERE id=? AND state='waiting_root' AND automation_id=?`)
+        .run(now(), row.id, target.automationId).changes;
+    });
+    if (changed) notify(row.assistant_id);
+    return changed;
+  }
+
+  async function targetsDeletedThread(a: AutomationDetail) {
+    if (a.execution.mode !== 'agent' || !a.execution.targetThreadId) return false;
+    try {
+      const thread = await bb.sdk.threads.get({ threadId: a.execution.targetThreadId, signal: AbortSignal.timeout(5000) });
+      return thread.deletedAt != null;
+    } catch (error) {
+      if ((error as { status?: number } | null)?.status === 404) return true;
+      throw new WatchFault('UNAVAILABLE', 'Не удалось проверить получателя старой автоматизации.');
+    }
+  }
+
+  function markRootLossUncertain(row: StoredRoutine, target: WatchTarget) {
+    let changed = 0;
+    tx(() => {
+      changed = db.prepare(`UPDATE assistant_routines SET state='uncertain',revision=revision+1,updated_at=?
+        WHERE id=? AND state='waiting_root' AND automation_id=?`).run(now(), row.id, target.automationId).changes;
+    });
+    if (changed) notify(row.assistant_id);
+    return changed;
+  }
+
+  async function reconcileRootLoss(assistantId?: string) {
+    const rows = (assistantId
+      ? db.prepare(`SELECT * FROM assistant_routines WHERE assistant_id=? AND kind='ritual'
+        AND state='waiting_root' AND automation_id IS NOT NULL ORDER BY created_at,id`).all(assistantId)
+      : db.prepare(`SELECT * FROM assistant_routines WHERE kind='ritual'
+        AND state='waiting_root' AND automation_id IS NOT NULL ORDER BY created_at,id`).all()) as StoredRoutine[];
+    const result = { scanned: rows.length, cleared: 0, uncertain: 0, failed: 0 };
+    for (const row of rows) {
+      if (active.has(row.id) || unfinished(row.id)) continue;
+      const target = pair(row);
+      if (!target) continue;
+      try {
+        const a = await findAutomation(target);
+        if (!a) {
+          result.cleared += clearRootLossBinding(row, target);
+          continue;
+        }
+        const fingerprintMatches = !!row.external_fingerprint && row.external_fingerprint === fingerprint(a);
+        const owned = fingerprintMatches || await targetsDeletedThread(a);
+        if (!owned) {
+          result.uncertain += markRootLossUncertain(row, target);
+          continue;
+        }
+        await executeSteps(target, cleanupSteps(a));
+        result.cleared += clearRootLossBinding(row, target);
+      } catch (error) {
+        result.failed += 1;
+        bb.log.warn(`Не удалось очистить прежнюю автоматизацию ритуала ${row.id}: ${String(error)}`);
+      }
+    }
+    return result;
+  }
+
+  async function deleteOwnedForProfile(assistantId: string) {
+    await reconcileRootLoss(assistantId);
+    const rows = db.prepare(`SELECT * FROM assistant_routines WHERE assistant_id=?
+      AND automation_id IS NOT NULL AND state NOT IN ('detached','deleted') ORDER BY created_at,id`)
+      .all(assistantId) as StoredRoutine[];
+    for (const row of rows) {
+      if (row.kind === 'legacy')
+        throw new WatchFault('CONFLICT', 'Сначала отвяжите внешнюю рутину помощника.');
+      const target = pair(row);
+      if (!target) continue;
+      const a = await findAutomation(target);
+      if (!a) continue;
+      const externallyModified = () => new WatchFault('CONFLICT',
+        'Внешняя автоматизация была изменена вручную. Сначала отвяжите или проверьте рутину.');
+      if (row.external_fingerprint && row.external_fingerprint !== fingerprint(a)) throw externallyModified();
+      try {
+        await checkRecipient(row, a, false);
+      } catch (error) {
+        if (error instanceof WatchFault && ['TARGET_CHANGED', 'NO_THREAD'].includes(error.code)) throw externallyModified();
+        throw error;
+      }
+      await executeSteps(target, cleanupSteps(a));
+    }
+  }
+
+  // Disable first so a failed delete still leaves the stale Automation
+  // inert while its automation_id stays tracked for the next reconcile.
+  function cleanupSteps(a: AutomationDetail): Step[] {
+    const steps: Step[] = [];
+    if (a.enabled) {
+      const disabled = { ...a, enabled: false };
+      steps.push({ before: fingerprint(a), after: fingerprint(disabled), mutation: { type: 'enable', enabled: false } });
+      a = disabled;
+    }
+    steps.push({ before: fingerprint(a), after: null, mutation: { type: 'delete' } });
+    return steps;
+  }
+
   function removeForProfileDeletion(assistantId: string) {
     if (db.prepare(`SELECT 1 FROM assistant_routines r
       WHERE r.assistant_id=? AND (r.automation_id IS NOT NULL OR r.state IN ('pending','uncertain') OR EXISTS (
-        SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state<>'done'
+        SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state IN ('pending','uncertain')
       )) LIMIT 1`).get(assistantId)
     ) throw new WatchFault('CONFLICT', 'Сначала разберите привязки рутин помощника.');
     db.prepare('DELETE FROM assistant_routines WHERE assistant_id=?').run(assistantId);
@@ -1044,13 +1165,14 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if (row.external_fingerprint && row.external_fingerprint !== fingerprint(a)) throw new WatchFault('CONFLICT');
       return adapter.runs(target, row.kind === 'watcher', input.cursor);
     },
-    dryStart, dryGet,
+    dryStart, dryGet, dryCancel,
     detach: (input: RpcInput<'routineDetach'>) => mutate(input, { action: 'detach' }),
     delete: (input: RpcInput<'routineDelete'>) => mutate(input, { action: 'delete' }),
     retry, resumeWaiting, executeWatcherTick, archivePreview, pauseForArchive, cloneDrafts, removeForProfileDeletion,
+    reconcileRootLoss, deleteOwnedForProfile,
     hasPending: (id: string) => !!unfinished(id),
     hasPendingForAssistant: (assistantId: string) => !!db.prepare(`SELECT 1 FROM assistant_routine_ops o
-      JOIN assistant_routines r ON r.id=o.routine_id WHERE r.assistant_id=? AND o.state<>'done' LIMIT 1`).get(assistantId),
+      JOIN assistant_routines r ON r.id=o.routine_id WHERE r.assistant_id=? AND o.state IN ('pending','uncertain') LIMIT 1`).get(assistantId),
     dispose() {
       for (const job of dry.values()) job.controller.abort();
       dry.clear();

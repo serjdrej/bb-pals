@@ -6,7 +6,7 @@ import { hashDto, readAutonomyReceipt, writeAutonomyReceipt, type Database, type
 import { readAutonomy, readGlobalAutonomy } from './autonomy-service.ts';
 import { WatchFault } from './automations-adapter.ts';
 import { recordDecision } from './decision-log.ts';
-import { executePullAction, isPullAction, pullAction } from './pr-executor.ts';
+import { executePullAction, isPullAction, validatePullTarget } from './pr-executor.ts';
 import { approvalExecution, approvalFormAnswer, approvalFormPayload, approvalParameters, approvalPushState, approvalRendererId, approvalTags,
   type ApprovalExecution, type ApprovalFormPayload, type ApprovalParameters, type RpcData, type RpcInput } from './rpc.ts';
 import type { Grant } from './work-roles.ts';
@@ -156,7 +156,7 @@ export function approvalService(bb: BbPluginApi, db: Database, transaction: Tran
     return true;
   }
   async function executeClaimed(row: Row) {
-    const action = pullAction(payload(row));
+    const action = validatePullTarget(payload(row));
     const result = await executePullAction(action, async () => {
       const actual = await getThread(row.threadId);
       const current = requireRow(row.approvalId);
@@ -169,9 +169,18 @@ export function approvalService(bb: BbPluginApi, db: Database, transaction: Tran
   }
 
   function toolResult(row: Row) {
-    const approved = row.status === 'approved' && !isPullAction(row.kind) && !!eligible(row);
+    const scope = payload(row);
+    const target = scope.target;
+    const manualReady = row.kind === 'pr_ready' && row.status === 'approved' && !!target?.repo && !!target.prNumber;
+    const approved = row.status === 'approved' && !isPullAction(row.kind) && row.kind !== 'pr_ready' && !!eligible(row);
     return { approved, approvalId: row.approvalId, kind: row.kind, status: row.status, note: row.note,
-      ...(approved && { scope: payload(row) }), ...(row.executionJson !== null && { execution: localizedExecution(row) }) };
+      ...(approved && { scope }),
+      ...(manualReady && {
+        manualActionRequired: true,
+        manualUrl: `https://github.com/${target?.repo}/pull/${target?.prNumber}`,
+        manualNote: translate('Автоматический перевод PR в Ready отключён. Попросите пользователя нажать Ready for review на GitHub.'),
+      }),
+      ...(row.executionJson !== null && { execution: localizedExecution(row) }) };
   }
   async function notifyThread(row: Row) {
     if (lifetime.signal.aborted) return;
@@ -269,7 +278,7 @@ export function approvalService(bb: BbPluginApi, db: Database, transaction: Tran
     const signal = AbortSignal.any([ctx.signal, lifetime.signal]);
     signal.throwIfAborted();
     const scope = approvalParameters.parse(input);
-    if (isPullAction(scope.kind)) pullAction(scope);
+    if (scope.kind === 'pr_ready' || scope.kind === 'pr_merge') validatePullTarget(scope);
     const payloadJson = JSON.stringify(scope), hash = hashDto(scope);
     const thread = await getThread(ctx.threadId, signal);
     signal.throwIfAborted();

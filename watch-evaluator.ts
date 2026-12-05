@@ -176,7 +176,7 @@ function compareSnapshots(previous: WatchSample | null, current: WatchSample): W
       releases: sample.releases ?? {}, pulls: sample.pulls,
       tags: sample.tags ?? {}, branches: sample.branches ?? {}, repoPulls: sample.repoPulls ?? {},
     });
-    alerts.push(...compareV2Maps(maps(current), maps(previous), 'checkedAt').map(({ transitionId: _transitionId, ...event }) => event));
+    alerts.push(...compareV2Maps(maps(current), maps(previous), (previous as { checkedAt?: string }).checkedAt));
   }
   const deduped: WatchEvent[] = [], seen = new Set<string>();
   for (const alert of alerts) {

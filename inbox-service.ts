@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { WatchFault } from './automations-adapter.ts';
+import { redactSecrets, WatchFault } from './automations-adapter.ts';
 import type { Database, Invalidate, Transaction } from './assistant-storage.ts';
 import { sourceRef, workOutcome, type InboxItem, type RpcInput } from './rpc.ts';
 
@@ -67,7 +67,9 @@ const columns = `id, assistant_id AS assistantId, source, kind, dedupe_key AS de
 function decode(row: unknown): InboxItem {
   if (!row) throw new WatchFault('NOT_FOUND');
   const { sourceJson, ...fields } = row as Omit<InboxItem, 'sourceRef'> & { sourceJson: string };
-  return { ...fields, sourceRef: sourceRef.parse(JSON.parse(sourceJson)) };
+  const item = { ...fields, sourceRef: sourceRef.parse(JSON.parse(sourceJson)) };
+  // Failure evidence is machine-generated diagnostics; redact legacy rows on read without touching user-authored outcomes.
+  return item.kind === 'work_result' && item.workOutcome === 'failed' ? { ...item, evidence: redactSecrets(item.evidence) } : item;
 }
 export function readInboxItem(db: Database, id: string) {
   return decode(db.prepare(`SELECT ${columns} FROM assistant_inbox_items WHERE id=?`).get(id));

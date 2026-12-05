@@ -4,8 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeInboxItem } from '../inbox-service.ts';
+import { maxCliFileBytes, readBody } from '../pals-cli.ts';
 import { assistantId, profileInput } from './fixtures.mjs';
-import { harness, makeThread } from './server-fixture.mjs';
+import { flush, harness, makeThread } from './server-fixture.mjs';
 
 const host = { id: 'host_test', name: 'Test host', status: 'connected', lifecycle: { phase: 'active' } };
 const project = { id: 'proj_test', name: 'Test project', kind: 'standard',
@@ -375,6 +376,72 @@ test('bb pals archive and unarchive use the freshly scanned root binding and ses
   assert.equal(cleared.status, 'applying');
 });
 
+test('bb pals file options resolve relative paths against the caller cwd or reject them', async t => {
+  const h = fixture(t);
+  const dir = mkdtempSync(join(tmpdir(), 'pals-cli-cwd-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'note.txt'), 'Remember from the caller cwd.');
+  // A relative --body-file resolves against ctx.cwd, never the host process.cwd().
+  const memory = parse(await h.runCli(['memory', 'set', assistantId, '--key', 'fact', '--title', 'Fact',
+    '--body-file', 'note.txt', '--json'], { cwd: dir }));
+  assert.equal(memory.body, 'Remember from the caller cwd.');
+  parse(await h.runCli(['update', assistantId, '--instructions-file', 'note.txt', '--json'], { cwd: dir }));
+  assert.equal(h.db.prepare('SELECT instructions FROM assistant_profiles WHERE id=?').get(assistantId).instructions,
+    'Remember from the caller cwd.');
+  // Without a usable ctx.cwd a relative path is rejected rather than resolved on the plugin host.
+  for (const ctx of [{}, { cwd: 'relative-cwd' }, { cwd: join(dir, 'missing') }]) {
+    const result = await h.runCli(['memory', 'set', assistantId, '--key', 'fact', '--title', 'Fact',
+      '--body-file', 'note.txt'], ctx);
+    assert.notEqual(result.exitCode, 0, JSON.stringify(ctx));
+  }
+});
+
+test('readBody reads through one descriptor and enforces the exact 32 KiB cap', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pals-read-body-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'exact.txt');
+  writeFileSync(file, 'x'.repeat(maxCliFileBytes));
+  assert.equal(readBody(undefined, file, 'bad').length, maxCliFileBytes);
+  writeFileSync(file, 'x'.repeat(maxCliFileBytes + 1));
+  assert.throws(() => readBody(undefined, file, 'bad'), { code: 'INVALID_CONFIG' });
+  writeFileSync(join(dir, 'rel.txt'), 'inside cwd');
+  assert.equal(readBody(undefined, 'rel.txt', 'bad', dir), 'inside cwd');
+  // A relative path requires a real absolute cwd directory; anything else is rejected.
+  for (const cwd of [undefined, '', 'relative-cwd', join(dir, 'missing')])
+    assert.throws(() => readBody(undefined, 'rel.txt', 'bad', cwd), { code: 'INVALID_CONFIG' });
+  assert.throws(() => readBody(undefined, dir, 'bad', dir), { code: 'INVALID_CONFIG' });
+  assert.throws(() => readBody('inline', 'rel.txt', 'bad', dir), { code: 'INVALID_CONFIG' });
+});
+
+test('bb pals routine dry-run polls a slow job and aborting frees the concurrency slot at once', async t => {
+  const pull = { state: 'OPEN', url: 'https://github.com/owner/repo/pull/42', headRefOid: 'a'.repeat(40), reviewDecision: '',
+    reviews: [], statusCheckRollup: [], mergedAt: null, closedAt: null, updatedAt: '2026-08-01T10:00:00Z' };
+  const ghReply = args => args[0] === 'pr' ? JSON.stringify(pull)
+    : JSON.stringify({ tag: 'v1', url: 'https://github.com/owner/repo/releases/tag/v1' });
+  const gate = Promise.withResolvers();
+  let calls = 0;
+  const h = fixture(t, { rpcReplies: automationReplies(), observerOptions: { routineGithub: async args => {
+    calls += 1;
+    if (calls === 1) await gate.promise;
+    return ghReply(args);
+  } } });
+  parse(await h.runCli(['start', assistantId, '--json'], {}));
+  const view = parse(await h.runCli(['routine', 'add-watcher', assistantId, '--name', 'Slow watch',
+    '--releases', 'owner/repo', '--prs', 'owner/repo#42', '--schedule', '0 9 * * *', '--timezone', 'UTC', '--json'], {}));
+  const controller = new AbortController();
+  const running = h.runCli(['routine', 'dry-run', assistantId, view.routineId, '--json'], { signal: controller.signal });
+  for (let i = 0; calls === 0 && i < 100; i += 1) await flush();
+  assert.ok(calls > 0);
+  controller.abort();
+  const aborted = await running;
+  assert.notEqual(aborted.exitCode, 0, aborted.stdout);
+  // The cancelled job frees its slot before the suspended collect ever finishes.
+  const retry = parse(await h.runCli(['routine', 'dry-run', assistantId, view.routineId, '--json'], {}));
+  assert.equal(retry.state, 'done');
+  gate.resolve();
+  await flush();
+});
+
 test('bb pals memory set and update reject oversized body and instruction files before reading them', async t => {
   const h = fixture(t);
   const dir = mkdtempSync(join(tmpdir(), 'pals-cli-'));
@@ -469,6 +536,29 @@ test('bb pals inbox list filters kind in SQL with a valid cursor and show/resolv
   assert.equal(shown.status, 'open');
   const resolved = parse(await h.runCli(['inbox', 'resolve', events[0].id, '--json'], {}));
   assert.equal(resolved.status, 'resolved');
+});
+
+test('bb pals inbox masks secrets in stored failed work diagnostics but leaves user text alone', async t => {
+  const h = fixture(t);
+  const token = 'ghp_abcdefghij0123456789abcd';
+  // A legacy row may have stored raw failure diagnostics before write-time redaction.
+  const leaked = writeInboxItem(h.db, { assistantId, source: 'work', kind: 'work_result',
+    workThreadId: 'thr_leak', workOutcome: 'failed', key: 'work-leak', title: 'Failed work',
+    evidence: `run failed with ${token} and sk-abcdef123456` }, 300).item;
+  assert.ok(h.db.prepare('SELECT evidence FROM assistant_inbox_items WHERE id=?').get(leaked.id).evidence.includes(token));
+  const shown = parse(await h.runCli(['inbox', 'show', leaked.id, '--json'], {}));
+  assert.equal(shown.evidence.includes(token), false);
+  assert.equal(shown.evidence.includes('sk-abcdef123456'), false);
+  assert.match(shown.evidence, /\[redacted\].*\[redacted\]/);
+  const listed = parse(await h.runCli(['inbox', 'list', assistantId, '--kind', 'work_result', '--json'], {}));
+  assert.equal(listed.items.length, 1);
+  assert.doesNotMatch(JSON.stringify(listed.items[0].evidence), /ghp_|sk-abcdef/);
+  // Other outcomes and kinds are user-authored and stay untouched.
+  const done = writeInboxItem(h.db, { assistantId, source: 'work', kind: 'work_result',
+    workThreadId: 'thr_done', workOutcome: 'done', key: 'work-done', title: 'Done work',
+    evidence: `user mentioned ${token}` }, 301).item;
+  const shownDone = parse(await h.runCli(['inbox', 'show', done.id, '--json'], {}));
+  assert.equal(shownDone.evidence, `user mentioned ${token}`);
 });
 
 test('bb pals memory set is idempotent and rejects assistant_state keys', async t => {

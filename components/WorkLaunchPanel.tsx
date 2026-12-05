@@ -41,6 +41,8 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [launchNotice, setLaunchNotice] = useState('');
+  const [recovering, setRecovering] = useState(false);
+  const [confirmRecovery, setConfirmRecovery] = useState(false);
   const submission = useRef<Promise<void> | null>(null);
   const mounted = useRef(false);
   const recoveryAction = useRef<HTMLButtonElement>(null);
@@ -65,6 +67,32 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
   useLayoutEffect(() => {
     if ((conflict || uncertain || threadId) && document.activeElement === document.body) recoveryAction.current?.focus();
   }, [conflict, uncertain, threadId]);
+
+  useEffect(() => {
+    if (!uncertain) setConfirmRecovery(false);
+  }, [uncertain]);
+
+  async function recoverLaunch(confirm: boolean) {
+    if (recovering) return;
+    setRecovering(true);
+    setError('');
+    try {
+      const key = owner.itemId ? { itemId: owner.itemId } : { requestId: requestId ?? prepared.requestId };
+      const result = await rpc.call('workRecover', { ...key, confirm });
+      if (result.ok) {
+        setConfirmRecovery(false);
+        await statusQuery.refetch();
+        return;
+      }
+      if (result.code === 'LAUNCH_UNCERTAIN' && !confirm) setConfirmRecovery(true);
+      else setError(rpcMessage(result));
+    } catch {
+      if (!confirm) setConfirmRecovery(true);
+      else setError(t('launchVerifyFailed'));
+    } finally {
+      setRecovering(false);
+    }
+  }
 
   async function refreshPreparation() {
     setRefreshing(true);
@@ -145,6 +173,13 @@ function WorkComposer({ owner, initial, seededDraftKey }: { owner: Owner; initia
           {statusError && <p className="assistants-error" role="alert">{t('launchVerifyFailed')}</p>}
           <button type="button" className="assistants-button" ref={conflict ? undefined : recoveryAction} disabled={statusQuery.isFetching}
             onClick={() => void statusQuery.refetch()}>{t('retryVerification')}</button>
+          {uncertain && !confirmRecovery && <button type="button" className="assistants-button" disabled={recovering}
+            onClick={() => void recoverLaunch(false)}>{recovering ? t('checkingThreadCreated') : t('recoverLaunch')}</button>}
+          {uncertain && confirmRecovery && <div className="assistants-item-inset">
+            <p role="alert">{t('confirmRecoverLaunch')}</p>
+            <button type="button" className="assistants-button assistants-primary" disabled={recovering}
+              onClick={() => void recoverLaunch(true)}>{t('confirmEndLaunch')}</button>
+          </div>}
           {requestId && status?.state === 'ready' && !statusError && !statusQuery.isFetching &&
             <button type="button" className="assistants-button" onClick={() => {
               setPrepared(current => ({ ...current, requestId }));

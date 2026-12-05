@@ -159,7 +159,9 @@ test('PR enrichment calls refresh fail-open before pullRequests', async t => {
     ['refresh', { environmentId: 'env' }],
     ['pullRequests', { keys: ['env'] }],
   ]);
-  assert.deepEqual(JSON.parse(h.launch().pr_json), { outcome: 'absent' });
+  const absent = JSON.parse(h.launch().pr_json);
+  assert.equal(absent.outcome, 'absent');
+  assert.equal(typeof absent.checkedAt, 'number');
 });
 
 test('PR enrichment uses a five-second absent TTL and a sixty-second available TTL', async t => {
@@ -232,6 +234,10 @@ test('PR reads are single-flight, cached and nonfatal across invalid URL, absent
   const cached = h.launch().pr_json, refresh = prEnrichment(h.bb, h.db);
   await refresh(h.launch().request_id);
   assert.equal(n, 1);
+  const lastKnown = { number: 9, title: 'Branch', state: 'open', url: 'https://github.com/a/b/pull/9',
+    headRefName: 'fix', checks: 'passing', review: 'approved', attention: 'none' };
+  const lastCheckedAt = JSON.parse(cached).checkedAt;
+  assert.equal(typeof lastCheckedAt, 'number');
   for (const reply of [() => ({ env: { outcome: 'available', pullRequest: { ...available, url: 'http://invalid' } } }),
     () => ({ env: { outcome: 'unavailable', message: 'offline' } }), ...[404,503].map(status => () => { throw { status }; }),
     () => { throw new DOMException('timeout','TimeoutError'); }]) {
@@ -239,14 +245,83 @@ test('PR reads are single-flight, cached and nonfatal across invalid URL, absent
     replies[method] = reply;
     await detail();
     await flush();
-    assert.equal(h.launch().pr_json, cached);
+    // Failed refreshes keep the last good snapshot instead of discarding it.
+    const stored = JSON.parse(h.launch().pr_json);
+    assert.equal(stored.outcome, 'unavailable');
+    assert.deepEqual(stored.lastKnown, lastKnown);
+    assert.equal(stored.lastCheckedAt, lastCheckedAt);
     assert.ok(h.launch().pr_checked_at > 0);
   }
+  const stale = await detail();
+  assert.deepEqual(stale.pr, { outcome: 'unavailable', lastKnown, lastCheckedAt });
+  assert.equal(stale.prCheckedAt, lastCheckedAt);
   replies[method] = () => ({ env: { outcome: 'absent', extra: true } });
   h.db.exec('UPDATE assistant_work_launches SET pr_checked_at=0');
   await detail();
   await flush();
   assert.deepEqual((await detail()).pr, { outcome: 'absent' });
+});
+
+test('PR staleness survives unavailable refreshes with last known data and recovers', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const replies = {}, h = await workFixture(t, { rpcReplies: replies });
+  h.thread.environmentId = 'env';
+  const available = { number: 9, title: 'Branch', state: 'open', url: 'https://github.com/a/b/pull/9', baseRefName: 'main',
+    headRefName: 'fix', updatedAt: '2026-03-08T00:00:00Z', checks: { state: 'passing', failedCount: 0, pendingCount: 0 },
+    review: { state: 'approved' }, attention: 'none' };
+  const lastKnown = { number: 9, title: 'Branch', state: 'open', url: 'https://github.com/a/b/pull/9',
+    headRefName: 'fix', checks: 'passing', review: 'approved', attention: 'none' };
+  const method = 'bb--github-pr-status/pullRequests';
+  replies['bb--github-pr-status/refresh'] = () => ({ ok: true });
+  replies[method] = () => ({ env: { outcome: 'available', pullRequest: available } });
+  const { itemId } = await h.report(done);
+  const detail = () => h.rpc('workResultGet', { itemId });
+  const recentPr = async () => (await h.rpc('todayGet')).recentResults.find(row => row.itemId === itemId)?.pr;
+
+  // available → stored with a successful check time and shown in Today.
+  await detail();
+  await flush();
+  let view = await detail();
+  assert.equal(view.pr.outcome, 'available');
+  assert.equal(view.pr.pullRequest.number, 9);
+  const checkedAt = view.prCheckedAt;
+  assert.equal(checkedAt, 1_000_000);
+  assert.equal(JSON.parse(h.launch().pr_json).checkedAt, checkedAt);
+  assert.equal((await recentPr())?.outcome, 'available');
+
+  // available → unavailable: the last good snapshot and its check time are preserved.
+  replies[method] = () => { throw Object.assign(Error('down'), { status: 503 }); };
+  h.db.exec('UPDATE assistant_work_launches SET pr_checked_at=0');
+  await detail();
+  await flush();
+  view = await detail();
+  assert.deepEqual(view.pr, { outcome: 'unavailable', lastKnown, lastCheckedAt: checkedAt });
+  assert.equal(view.prCheckedAt, checkedAt);
+  // Today never surfaces the stale PR as a fresh live badge.
+  const recent = await recentPr();
+  assert.equal(recent?.outcome, 'unavailable');
+  assert.equal('pullRequest' in recent, false);
+
+  // Repeated failures keep the original successful check time, not the failed attempt.
+  t.mock.timers.setTime(1_200_000);
+  h.db.exec('UPDATE assistant_work_launches SET pr_checked_at=0');
+  await detail();
+  await flush();
+  view = await detail();
+  assert.deepEqual(view.pr, { outcome: 'unavailable', lastKnown, lastCheckedAt: checkedAt });
+  assert.equal(view.prCheckedAt, checkedAt);
+
+  // unavailable → available: the fresh check replaces the stale snapshot.
+  replies[method] = () => ({ env: { outcome: 'available',
+    pullRequest: { ...available, number: 10, url: 'https://github.com/a/b/pull/10' } } });
+  h.db.exec('UPDATE assistant_work_launches SET pr_checked_at=0');
+  await detail();
+  await flush();
+  view = await detail();
+  assert.equal(view.pr.outcome, 'available');
+  assert.equal(view.pr.pullRequest.number, 10);
+  assert.equal(view.prCheckedAt, 1_200_000);
+  assert.equal((await recentPr())?.outcome, 'available');
 });
 
 

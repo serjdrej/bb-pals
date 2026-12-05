@@ -2,7 +2,7 @@ import type { Locale } from './i18n.ts';
 import { guardText, serverText } from './server-i18n.ts';
 import type { Database } from './assistant-storage.ts';
 import type { AutonomyLevel } from './autonomy-policy.ts';
-import { WatchFault } from './automations-adapter.ts';
+import { redactSecrets, WatchFault } from './automations-adapter.ts';
 import { readInboxItem, writeInboxItem } from './inbox-service.ts';
 import { prView, type GuardState, type InboxItem, type RpcInput } from './rpc.ts';
 
@@ -31,8 +31,14 @@ export function resultLaunch(db: Database, itemId: string) {
 
 export function cachedWorkPr(json: string | null) {
   const stored = json && JSON.parse(json);
-  return !stored ? null : stored.outcome === 'absent' ? { outcome: 'absent' as const }
-    : { outcome: 'available' as const, pullRequest: prView.strip().parse(stored) };
+  if (!stored) return null;
+  if (stored.outcome === 'absent') return { outcome: 'absent' as const };
+  if (stored.outcome === 'unavailable') {
+    const parsed = stored.lastKnown ? prView.strip().safeParse(stored.lastKnown) : null;
+    return { outcome: 'unavailable' as const, ...(parsed?.success ? { lastKnown: parsed.data } : {}),
+      lastCheckedAt: typeof stored.lastCheckedAt === 'number' ? stored.lastCheckedAt as number : null };
+  }
+  return { outcome: 'available' as const, pullRequest: prView.strip().parse(stored) };
 }
 
 const labels: Record<Outcome, string> = { done: 'Готово', blocked: 'Блокер', needs_decision: 'Нужно решение',
@@ -69,10 +75,12 @@ export function workResultGet(db: Database, { itemId }: RpcInput<'workResultGet'
     }) } : null;
   const pr = cachedWorkPr(row.pr_json);
   if (row.pr_checked_at === null || Date.now() - row.pr_checked_at > 300000) void refresh(row.request_id);
+  const successfulCheckAt = pr?.outcome === 'unavailable' ? pr.lastCheckedAt ?? null
+    : row.pr_json ? (JSON.parse(row.pr_json) as { checkedAt?: number }).checkedAt ?? row.pr_checked_at : row.pr_checked_at;
   return { item, launch: { requestId: row.request_id, threadId: row.thread_id, observeState: row.observe_state,
     lastSignal: row.last_signal, signalAt: row.signal_at, settledAt: row.settled_at, reportCount: row.report_count,
-    failureText: row.failure_text }, report, lastOutput: item.workOutcome === 'settled' ? item.evidence : null,
+    failureText: row.failure_text ? redactSecrets(row.failure_text) : null }, report, lastOutput: item.workOutcome === 'settled' ? item.evidence : null,
     guardState: row.guard_state ?? (row.autonomy_level ? 'unknown' as const : null),
     guardSummary: row.guard_json ? guardText(locale, (JSON.parse(row.guard_json) as { summary: string }).summary) : null,
-    pr, prCheckedAt: row.pr_checked_at };
+    pr, prCheckedAt: successfulCheckAt };
 }

@@ -137,8 +137,7 @@ export function registerAssistants(bb: BbPluginApi,
   bb.experimental_hooks.on('message.dispatch', dispatchHook(bb, db, transaction, options.now, getLocale));
   bb.experimental_hooks.on('thread.delete_finalize', async ({ threadId }) => {
     // Never block BB thread deletion: local SQLite state is updated transactionally,
-    // Automation pauses are best-effort with a short timeout, and the answer is always proceed.
-    const pauseTargets: WatchTarget[] = [];
+    // routine bindings stay tracked for background reconcileRootLoss, and the answer is always proceed.
     let ownerId: string | undefined;
     let workLaunchGone = false;
     try {
@@ -146,19 +145,7 @@ export function registerAssistants(bb: BbPluginApi,
       workLaunchGone = transaction(() => {
         const owner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?').get(threadId) as { id: string } | undefined;
         ownerId = owner?.id;
-        if (owner) {
-          db.prepare(`UPDATE assistant_profiles SET root_thread_id=NULL,root_start_nonce=NULL,archived_at=NULL
-            WHERE id=? AND root_thread_id=?`).run(owner.id, threadId);
-          db.prepare('DELETE FROM assistant_root_sessions WHERE assistant_id=?').run(owner.id);
-          const rows = db.prepare(`SELECT project_id,automation_id FROM assistant_routines
-            WHERE assistant_id=? AND automation_id IS NOT NULL AND state NOT IN ('detached','deleted')`)
-            .all(owner.id) as { project_id: string; automation_id: string }[];
-          for (const row of rows) pauseTargets.push({ projectId: row.project_id, automationId: row.automation_id });
-          resetRoutinesForRootLoss(owner.id, at);
-          recordDecision(db, { epoch: readGlobalAutonomy(db).epoch, assistantId: owner.id, threadId,
-            action: 'config_apply', policy: 'root_thread_deleted', outcome: 'allowed',
-            reason: 'Корневой чат удалён.' }, at);
-        }
+        if (owner) detachRootInTransaction(owner.id, threadId, 'root_thread_deleted', 'Корневой чат удалён.', at);
         const launchGone = db.prepare(`UPDATE assistant_work_launches
           SET observe_state='gone',observe_revision=observe_revision+1,idle_due_at=NULL,updated_at=?
           WHERE thread_id=? AND state='linked' AND observe_state<>'gone'`).run(at, threadId).changes > 0;
@@ -169,7 +156,8 @@ export function registerAssistants(bb: BbPluginApi,
     } catch (error) {
       bb.log.warn(`Не удалось обработать удаление треда ${threadId}: ${String(error)}`);
     }
-    await pauseAutomationTargets(pauseTargets);
+    if (ownerId) void routines.reconcileRootLoss(ownerId)
+      .catch(() => bb.log.warn('Не удалось очистить прежние автоматизации ритуалов.'));
     if (workLaunchGone) {
       gate.wake();
       invalidate(['today', 'inbox']);
@@ -358,28 +346,18 @@ export function registerAssistants(bb: BbPluginApi,
   const adapter = automationsAdapter(bb.sdk, getLocale);
   function resetRoutinesForRootLoss(assistantId: string, at: number) {
     db.prepare(`UPDATE assistant_routines
-      SET state='waiting_root',automation_id=NULL,external_fingerprint=NULL,revision=revision+1,updated_at=?
+      SET state='waiting_root',revision=revision+1,updated_at=?
       WHERE assistant_id=? AND kind='ritual' AND state IN ('pending','ready','uncertain','failed')`).run(at, assistantId);
   }
-  async function pauseAutomationTargets(targets: WatchTarget[]) {
-    const unique = [...new Map(targets.map(target => [target.projectId + '/' + target.automationId, target])).values()];
-    if (!unique.length) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('timeout')), 2000);
-      timer.unref();
-    });
-    try {
-      const results = await Promise.allSettled(unique.map(async target => {
-        await Promise.race([adapter.setEnabled(target, false), timeout]);
-        adapter.invalidate(target.projectId);
-      }));
-      for (const [index, result] of results.entries())
-        if (result.status === 'rejected')
-          bb.log.warn(`Не удалось приостановить автоматизацию ${unique[index].automationId} удалённого чата.`);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+  function detachRootInTransaction(assistantId: string, expectedRootId: string,
+    policy: 'root_thread_deleted' | 'root_thread_detached', reason: string, at: number) {
+    const detached = db.prepare(`UPDATE assistant_profiles SET root_thread_id=NULL,root_start_nonce=NULL,archived_at=NULL
+      WHERE id=? AND root_thread_id=?`).run(assistantId, expectedRootId);
+    if (!detached.changes) throw new WatchFault('TARGET_CHANGED', 'Корневой чат изменился.');
+    db.prepare('DELETE FROM assistant_root_sessions WHERE assistant_id=?').run(assistantId);
+    resetRoutinesForRootLoss(assistantId, at);
+    recordDecision(db, { epoch: readGlobalAutonomy(db).epoch, assistantId, threadId: expectedRootId,
+      action: 'config_apply', policy, outcome: 'allowed', reason }, at);
   }
   const profile = (id: string) => {
     const row = readProfile.get(id) as ProfileRow | undefined;
@@ -436,6 +414,7 @@ export function registerAssistants(bb: BbPluginApi,
   const startupScan = scan();
   void startupScan.then(observer.reconcile).catch(error => bb.log.warn(`Сверка при старте отложена: ${String(error)}`));
   void startupScan.then(async ({ threads }) => {
+    await routines.reconcileRootLoss();
     const owners = db.prepare("SELECT DISTINCT assistant_id FROM assistant_routines WHERE state='waiting_root'")
       .all() as { assistant_id: string }[];
     for (const { assistant_id } of owners) {
@@ -467,7 +446,7 @@ export function registerAssistants(bb: BbPluginApi,
   function observeAutonomousLink(id: string) {
     void observer.reconcileThread(id);
   }
-  const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observeAutonomousLink, getLocale);
+  const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observeAutonomousLink, options.now ?? Date.now, getLocale);
   const roles = workRoles(db, bb.pluginId, message => bb.log.warn(message));
   const models = modelAdvisor(bb.sdk, getLocale);
   const gate = autonomyGate(bb, db, transaction, models, work, roles, observeAutonomousLink, options.now, getLocale);
@@ -770,34 +749,22 @@ export function registerAssistants(bb: BbPluginApi,
           }
         }
         if (active) throw new WatchFault('CONFLICT', 'Сначала архивируйте помощника.');
-        if (db.prepare("SELECT 1 FROM assistant_work_launches WHERE assistant_id=? AND state IN ('reserved','submitting') LIMIT 1").get(id))
-          throw new WatchFault('LAUNCH_UNCERTAIN');
-        const targets = new Map<string, WatchTarget>();
-        for (const routine of db.prepare(`SELECT project_id,automation_id FROM assistant_routines
-          WHERE assistant_id=? AND automation_id IS NOT NULL AND state NOT IN ('detached','deleted')`).all(id) as
-          { project_id: string; automation_id: string }[])
-          targets.set(routine.project_id + '/' + routine.automation_id,
-            { projectId: routine.project_id, automationId: routine.automation_id });
-        // Best-effort: deleting or at least pausing external Automations must never block profile deletion.
-        for (const target of targets.values()) {
-          try {
-            await Promise.race([
-              adapter.delete(target),
-              new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000).unref()),
-            ]);
-          } catch {
-            try { await adapter.setEnabled(target, false); } catch { /* The automation may already be gone. */ }
-          }
-          adapter.invalidate(target.projectId);
-        }
+        const assertNoBlockingWork = () => {
+          if (db.prepare("SELECT 1 FROM assistant_work_launches WHERE assistant_id=? AND state IN ('reserved','submitting') LIMIT 1").get(id))
+            throw new WatchFault('LAUNCH_UNCERTAIN');
+          if (db.prepare(`SELECT 1 FROM assistant_work_launches WHERE assistant_id=? AND state='linked'
+            AND settled_at IS NULL AND observe_state NOT IN ('settled_idle','failed','gone') LIMIT 1`).get(id))
+            throw new WatchFault('BUSY', 'Сначала дождитесь завершения или остановите активные рабочие треды помощника.');
+        };
+        assertNoBlockingWork();
+        await routines.deleteOwnedForProfile(id);
         transaction(() => {
           const current = profile(id);
           if (expectedProfileRevision !== undefined && expectedProfileRevision !== current.profile_revision)
             throw new WatchFault('CONFLICT');
           if ((current.root_thread_id ?? null) !== (row.root_thread_id ?? null)) throw new WatchFault('TARGET_CHANGED');
           if (current.root_start_nonce || routines.hasPendingForAssistant(id)) throw new WatchFault('BUSY');
-          if (db.prepare("SELECT 1 FROM assistant_work_launches WHERE assistant_id=? AND state IN ('reserved','submitting') LIMIT 1").get(id))
-            throw new WatchFault('LAUNCH_UNCERTAIN');
+          assertNoBlockingWork();
           db.prepare('DELETE FROM assistant_routines WHERE assistant_id=?').run(id);
           if (!deleteProfile.run(id).changes) throw new WatchFault('NOT_FOUND');
         });
@@ -955,6 +922,7 @@ export function registerAssistants(bb: BbPluginApi,
     workPrepare: input => result(() => work.prepare(input)),
     workStart: input => result(() => work.start(input)),
     workGet: input => result(() => work.get(input)),
+    workRecover: input => result(() => work.recover(input)),
     memoryList: input => result(() => memory.list(input, getLocale())),
     memoryPut: input => result(() => memory.put(input)),
     memoryDelete: input => result(() => memory.remove(input)),
@@ -1041,7 +1009,7 @@ export function registerAssistants(bb: BbPluginApi,
         const owners = new Set(ids);
         const rows = (db.prepare(`SELECT id AS routineId,assistant_id AS assistantId,state,project_id AS projectId,
           automation_id AS automationId,json_extract(desired_config_json,'$.enabled') AS enabled,
-          EXISTS(SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state='uncertain') AS uncertain
+          EXISTS(SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state IN ('pending','uncertain') AND o.state='uncertain') AS uncertain
           FROM assistant_routines r WHERE state NOT IN ('detached','deleted') ORDER BY assistant_id,id`).all() as {
           routineId: string; assistantId: string; state: string; projectId: string;
           automationId: string | null; enabled: number | null; uncertain: number }[])
@@ -1132,24 +1100,13 @@ export function registerAssistants(bb: BbPluginApi,
           else throw error;
         }
         if (!gone) throw new WatchFault('CONFLICT', 'Корневой чат ещё существует. Сначала удалите или архивируйте его.');
-        const at = Date.now();
-        const pauseTargets: WatchTarget[] = [];
+        const at = (options.now ?? Date.now)();
         transaction(() => {
           const current = profile(id);
           if (current.root_thread_id !== rootId) throw new WatchFault('TARGET_CHANGED', 'Корневой чат изменился.');
-          const rows = db.prepare(`SELECT project_id,automation_id FROM assistant_routines
-            WHERE assistant_id=? AND automation_id IS NOT NULL AND state NOT IN ('detached','deleted')`)
-            .all(id) as { project_id: string; automation_id: string }[];
-          for (const routine of rows) pauseTargets.push({ projectId: routine.project_id, automationId: routine.automation_id });
-          db.prepare(`UPDATE assistant_profiles SET root_thread_id=NULL,root_start_nonce=NULL,archived_at=NULL
-            WHERE id=? AND root_thread_id=?`).run(id, rootId);
-          db.prepare('DELETE FROM assistant_root_sessions WHERE assistant_id=?').run(id);
-          resetRoutinesForRootLoss(id, at);
-          recordDecision(db, { epoch: readGlobalAutonomy(db).epoch, assistantId: id, threadId: rootId,
-            action: 'config_apply', policy: 'root_thread_detached', outcome: 'allowed',
-            reason: 'Удалённый корневой чат отвязан от помощника.' }, at);
+          detachRootInTransaction(id, rootId, 'root_thread_detached', 'Удалённый корневой чат отвязан от помощника.', at);
         });
-        await pauseAutomationTargets(pauseTargets);
+        await routines.reconcileRootLoss(id);
         invalidate(['assistants', 'today', 'attention', 'routines', sessionTag(id), id]);
         return { id, detached: true as const };
       } finally {

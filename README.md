@@ -9,7 +9,7 @@ Pals gives you persistent, named AI assistants in BB. Each Pal has its own chat,
 ## Install in BB
 
 ```sh
-bb plugin install git:https://github.com/serjdrej/bb-pals.git@semver:^0.8.0
+bb plugin install git:https://github.com/serjdrej/bb-pals.git@semver:^0.9.2
 ```
 
 Open **Pals** in BB, select **New Pal**, and start with a template or use the Assistant Constructor.
@@ -48,7 +48,7 @@ The CLI also supports `show`, `start`, scheduled rituals, memory blocks, and the
 - **Assistant Constructor.** Open `/new` to build a Pal or adapt a profile from one of six built-in templates or your own. The model advisor helps you choose an available provider and model.
 - **SOP and curated memory.** Curate up to 32 memory blocks. The injected memory budget is 3,000 UTF-16 code units, with 8,192 for the SOP and memory combined. Applying changes to an existing root chat can require a confirmed BB `clearContext` reset. Pals reports whether session freshness is confirmed.
 - **SQLite routines and watchers.** Schedule rituals or GitHub watchers, edit release and PR targets, preview changes with a dry run, and read hourly/daily/weekday/weekly schedules in localized human form. BB Automations invokes watcher runs through `bb pals watch run`.
-- **Controlled autonomy.** L0 observes, L1 proposes, and L2 runs bounded diagnostics through a two-stage claim in an isolated `git-worktree`. On L1, a Pal may use `bb thread tell` only with target thread IDs explicitly approved under **Allowed target threads** in its autonomy settings, even in a non-Git project. The `worktree-guard` tripwire detects changes outside the permitted scope. L3 uses `action-approval` for scoped Git and PR actions, including commits. Emergency Pause blocks every autonomous message while leaving manual chats available, and the Decision Journal records autonomy decisions.
+- **Controlled autonomy.** L0 observes, L1 proposes, and L2 runs bounded diagnostics through a two-stage claim in an isolated `git-worktree`. On L1, a Pal may use `bb thread tell` only with target thread IDs explicitly approved under **Allowed target threads** in its autonomy settings or with direct child threads spawned by the Pal, even in a non-Git project. The `worktree-guard` tripwire detects changes outside the permitted scope. L3 uses `action-approval` for scoped Git and PR actions, including commits. Emergency Pause blocks every autonomous message while leaving manual chats available, and the Decision Journal records autonomy decisions.
 
 ![Studio showing an L3 approval with a PR and head SHA, an active L2 diagnostic, and a completed result with a PR](docs/pals-studio-active.png)
 
@@ -70,4 +70,4 @@ Before upgrading, make a consistent copy of the plugin database using the [SQLit
 
 ## Pals 0.9 CLI and watcher v2
 
-`bb pals` now manages the full Pal lifecycle: `update`, `archive`, `unarchive`, `session --clear`, `memory list|set|remove`, routine inspection/control commands, and `inbox list|show|resolve`. Watchers can track releases, tags, individual PRs, all repository PRs, and branch commits with `--releases`, `--tags`, `--prs`, `--repo-prs`, and `--branches`. The CLI never raises autonomy above L1 and never edits `allowedTellThreads`.
+`bb pals` now manages the full Pal lifecycle: `update`, `archive`, `unarchive`, `session --clear`, `memory list|set|remove`, routine inspection/control commands, and `inbox list|show|resolve`. Watchers can track releases, tags, individual PRs, the 15 most recently updated repository PRs, and branch commits with `--releases`, `--tags`, `--prs`, `--repo-prs`, and `--branches`. The CLI never raises autonomy above L1 and never edits `allowedTellThreads`.

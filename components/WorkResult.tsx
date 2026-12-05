@@ -2,7 +2,7 @@ import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { UrlLink, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData, type RpcInput } from '../rpc.ts';
-import { hostOf, prChip, workOutcomeLabel, workOutcomeTone } from '../ui-logic.ts';
+import { fullTime, hostOf, prChip, workOutcomeLabel, workOutcomeTone } from '../ui-logic.ts';
 import { PanelIcon, PanelLink } from './PanelUi.tsx';
 
 type ResultView = RpcData<'workResultGet'>;
@@ -18,6 +18,13 @@ export function WorkOutcome({ outcome }: { outcome: NonNullable<ResultView['item
 
 export function WorkPrChip({ pr }: { pr: ResultView['pr'] }) {
   const { locale, t } = useLocale();
+  if (pr?.outcome === 'unavailable') {
+    const known = pr.lastKnown;
+    const time = pr.lastCheckedAt ? fullTime(pr.lastCheckedAt, locale) : t('neverChecked');
+    return <span className="assistants-pr-chip" data-tone="amber" title={t('prUnavailableNote')}>
+      {known ? `PR #${known.number} · ${t('stale')}` : t('prUnavailable')} · {time}
+    </span>;
+  }
   const chip = prChip(pr, locale);
   if (!chip) return null;
   const description = [t('environmentBranchPr'), chip.attention].filter(Boolean).join(' · ');

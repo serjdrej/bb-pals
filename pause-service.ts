@@ -41,7 +41,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
     FROM assistant_pause_routines WHERE epoch=? AND routine_id=?`);
   const projectRoutines = () => bindings.all() as Binding[];
   const binding = (id: string) => projectRoutines().find(row => row.routineId === id);
-  const busyRoutine = db.prepare("SELECT 1 FROM assistant_routine_ops WHERE routine_id=? AND state<>'done'");
+  const busyRoutine = db.prepare("SELECT 1 FROM assistant_routine_ops WHERE routine_id=? AND state IN ('pending','uncertain')");
   const upsertFingerprint = db.prepare(`UPDATE assistant_routines SET external_fingerprint=?,
     revision=revision+1,updated_at=? WHERE id=? AND revision=?`);
   const updateReceipt = db.prepare('UPDATE assistant_autonomy_receipts SET result_json=? WHERE request_id=?');

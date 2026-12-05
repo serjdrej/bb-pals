@@ -1,5 +1,4 @@
 // Shared GitHub Watcher v2 collection and comparison. Keep this module free of plugin runtime dependencies.
-export type RepoTarget = { repo: string };
 export type BranchTarget = { repo: string; branch: string };
 export type PullTarget = { repo: string; number: number };
 export type WatchConfigV2 = {
@@ -9,7 +8,7 @@ export type WatchConfigV2 = {
 export type Pull = {
   state: 'OPEN' | 'MERGED' | 'CLOSED'; url: string; head: string; reviewDecision: string;
   changesRequested: string[]; failures: string[];
-  mergedAt?: string | null; closedAt?: string | null; updatedAt?: string;
+  mergedAt?: string | null; closedAt?: string | null; updatedAt?: string; createdAt?: string;
 };
 export type TagState = { tag: string; url: string };
 export type BranchState = { headOid: string; url: string; commits: { oid: string; subject: string }[] };
@@ -24,13 +23,13 @@ type RepoObject = { repo: string; url: string };
 type PullObject = RepoObject & { number: number };
 type BranchObject = RepoObject & { branch: string };
 export type V2Event =
-  | { kind: 'tag'; transitionId: string; evidence: { tag: string }; object: RepoObject }
-  | { kind: 'branch_commits'; transitionId: string; evidence: { from: string; to: string; count: number; subjects: string[] }; object: BranchObject }
-  | { kind: 'pr_opened'; transitionId: string; evidence: { head: string }; object: PullObject }
-  | { kind: 'merged'; transitionId: string; evidence: { from: Pull['state']; to: 'MERGED' }; object: PullObject }
-  | { kind: 'closed'; transitionId: string; evidence: { from: Pull['state']; to: 'CLOSED' }; object: PullObject }
-  | { kind: 'changes_requested'; transitionId: string; evidence: { reviewIds: string[] }; object: PullObject }
-  | { kind: 'ci_failed'; transitionId: string; evidence: { head: string; failures: string[] }; object: PullObject };
+  | { kind: 'tag'; evidence: { tag: string }; object: RepoObject }
+  | { kind: 'branch_commits'; evidence: { from: string; to: string; count: number; subjects: string[] }; object: BranchObject }
+  | { kind: 'pr_opened'; evidence: { head: string }; object: PullObject }
+  | { kind: 'merged'; evidence: { from: Pull['state']; to: 'MERGED' }; object: PullObject }
+  | { kind: 'closed'; evidence: { from: Pull['state']; to: 'CLOSED' }; object: PullObject }
+  | { kind: 'changes_requested'; evidence: { reviewIds: string[] }; object: PullObject }
+  | { kind: 'ci_failed'; evidence: { head: string; failures: string[] }; object: PullObject };
 
 export class WatchV2Error extends Error {
   readonly code: 'GITHUB' | 'TIMEOUT';
@@ -90,7 +89,7 @@ export function groupV2Targets(config: WatchConfigV2) {
   return [...groups.values()];
 }
 
-const pullFields = `number state url headRefOid reviewDecision mergedAt closedAt updatedAt
+const pullFields = `number state url headRefOid reviewDecision createdAt mergedAt closedAt updatedAt
       reviews(last: 100, states: [CHANGES_REQUESTED]) { nodes { id state } }
       statusCheckRollup { contexts(first: 100) { nodes {
         __typename ... on CheckRun { name conclusion status } ... on StatusContext { context state }
@@ -144,6 +143,7 @@ function decodePull(node: any, repo: string, target: string): Pull {
     changesRequested: [...new Set(reviewIds)].sort(),
     ...status(node),
     mergedAt: node.mergedAt, closedAt: node.closedAt, updatedAt: node.updatedAt,
+    ...(typeof node.createdAt === 'string' ? { createdAt: node.createdAt } : {}),
   };
 }
 function explicitPullErrorTarget(group: Group, errors: unknown[]) {
@@ -248,7 +248,7 @@ function branchLookupKey(key: string) {
   const at = key.lastIndexOf('@');
   return at < 0 ? key.toLowerCase() : key.slice(0, at).toLowerCase() + key.slice(at);
 }
-export function compareRepoPulls(current: V2SnapshotMaps, previous: V2SnapshotMaps, transitionId: string): V2Event[] {
+export function compareRepoPulls(current: V2SnapshotMaps, previous: V2SnapshotMaps, previousCheckedAt?: string): V2Event[] {
   const events: V2Event[] = [];
   const previousRepos = byLowercaseKey(Object.entries(previous.repoPulls));
   for (const [repo, pulls] of Object.entries(current.repoPulls)) {
@@ -258,28 +258,28 @@ export function compareRepoPulls(current: V2SnapshotMaps, previous: V2SnapshotMa
       const before = oldPulls[key];
       const object = { repo, number: Number(key), url: after.url };
       if (!before) {
-        if (after.state === 'OPEN') events.push({ kind: 'pr_opened', transitionId,
-          evidence: { head: after.head }, object });
+        if (after.state === 'OPEN' && after.createdAt && previousCheckedAt && Date.parse(after.createdAt) > Date.parse(previousCheckedAt))
+          events.push({ kind: 'pr_opened', evidence: { head: after.head }, object });
         continue;
       }
       if (before.state !== after.state && after.state === 'MERGED')
-        events.push({ kind: 'merged', transitionId, evidence: transitionEvidence(before, 'MERGED'), object });
+        events.push({ kind: 'merged', evidence: transitionEvidence(before, 'MERGED'), object });
       if (before.state !== after.state && after.state === 'CLOSED')
-        events.push({ kind: 'closed', transitionId, evidence: transitionEvidence(before, 'CLOSED'), object });
+        events.push({ kind: 'closed', evidence: transitionEvidence(before, 'CLOSED'), object });
       if (after.state !== 'OPEN') continue;
       const beforeReviews = sortedUnique(before.changesRequested);
       const reviewIds = sortedUnique(after.changesRequested).filter(id => !beforeReviews.includes(id));
       if (reviewIds.length || (before.reviewDecision !== 'CHANGES_REQUESTED' && after.reviewDecision === 'CHANGES_REQUESTED'))
-        events.push({ kind: 'changes_requested', transitionId, evidence: { reviewIds }, object });
+        events.push({ kind: 'changes_requested', evidence: { reviewIds }, object });
       const beforeFailures = sortedUnique(before.failures);
       const failures = sortedUnique(after.failures);
       if (failures.length && (before.head !== after.head || failures.some(name => !beforeFailures.includes(name))))
-        events.push({ kind: 'ci_failed', transitionId, evidence: { head: after.head, failures }, object });
+        events.push({ kind: 'ci_failed', evidence: { head: after.head, failures }, object });
     }
   }
   return events;
 }
-export function compareV2Maps(current: V2SnapshotMaps, previous: V2SnapshotMaps, transitionId: string): V2Event[] {
+export function compareV2Maps(current: V2SnapshotMaps, previous: V2SnapshotMaps, previousCheckedAt?: string): V2Event[] {
   const events: V2Event[] = [];
   const previousTags = byLowercaseKey(Object.entries(previous.tags));
   for (const [repo, tags] of Object.entries(current.tags)) {
@@ -289,7 +289,7 @@ export function compareV2Maps(current: V2SnapshotMaps, previous: V2SnapshotMaps,
     const alerted = new Set<string>();
     for (const entry of tags) if (!known.has(entry.tag) && !alerted.has(entry.tag)) {
       alerted.add(entry.tag);
-      events.push({ kind: 'tag', transitionId, evidence: { tag: entry.tag }, object: { repo, url: entry.url } });
+      events.push({ kind: 'tag', evidence: { tag: entry.tag }, object: { repo, url: entry.url } });
     }
   }
   const previousBranches = new Map(Object.entries(previous.branches).map(([key, value]) => [branchLookupKey(key), value]));
@@ -300,9 +300,9 @@ export function compareV2Maps(current: V2SnapshotMaps, previous: V2SnapshotMaps,
     const repo = key.slice(0, at), name = key.slice(at + 1);
     const index = branch.commits.findIndex(commit => commit.oid === before.headOid);
     const commits = (index >= 0 ? branch.commits.slice(0, index) : branch.commits).slice(0, 5);
-    events.push({ kind: 'branch_commits', transitionId,
+    events.push({ kind: 'branch_commits',
       evidence: { from: before.headOid, to: branch.headOid, count: commits.length, subjects: commits.map(commit => commit.subject).filter(Boolean).slice(0, 5) },
       object: { repo, branch: name, url: compareUrl(repo, before.headOid, branch.headOid) } });
   }
-  return events.concat(compareRepoPulls(current, previous, transitionId));
+  return events.concat(compareRepoPulls(current, previous, previousCheckedAt));
 }

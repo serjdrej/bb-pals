@@ -138,8 +138,7 @@ export function pruneOperationalTables(db: Database, now: number): number {
   let total = 0;
   total += pruneBatched(db.prepare(`DELETE FROM assistant_routine_ops WHERE request_id IN (
     SELECT request_id FROM assistant_routine_ops
-    WHERE (request_id LIKE 'tick/%' OR state IN ('done','failed')) AND state NOT IN ('pending','uncertain')
-      AND updated_at<? ORDER BY updated_at,request_id LIMIT ?)`), now - 14 * dayMs, batchSize);
+    WHERE state='done' AND updated_at<? ORDER BY updated_at,request_id LIMIT ?)`), now - 14 * dayMs, batchSize);
   for (const table of ['assistant_autonomy_receipts', 'assistant_template_receipts', 'assistant_watch_receipts'] as const)
     total += pruneBatched(db.prepare(`DELETE FROM ${table} WHERE rowid IN (
       SELECT rowid FROM ${table} WHERE created_at<? ORDER BY created_at LIMIT ?)`), now - 30 * dayMs, batchSize);

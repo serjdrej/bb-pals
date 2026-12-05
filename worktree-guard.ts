@@ -23,6 +23,35 @@ const pullRequests = z.record(z.string(), z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('absent') }),
   z.object({ outcome: z.literal('unavailable') }),
 ]));
+const commitFiles = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('available'), truncated: z.boolean(),
+    files: z.array(z.object({ path: z.string(), previousPath: z.string().nullable().optional() })) }),
+  z.object({ outcome: z.literal('unavailable') }),
+  z.object({ outcome: z.literal('absent') }),
+]);
+
+function normalizeCommitPath(path: string) {
+  return path.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+export async function readCommitFiles(bb: BbPluginApi, environmentId: string, sha: string, signal: AbortSignal) {
+  try {
+    const result = await bb.sdk.plugins.callRpc({
+      pluginId: 'bb--git', method: 'files',
+      input: { environmentId, target: { type: 'commit', sha }, ignoreWhitespace: false },
+      outputSchema: commitFiles, signal,
+    });
+    if (result.outcome !== 'available' || result.truncated) return { status: 'unavailable' as const };
+    const paths = new Set<string>();
+    for (const file of result.files) {
+      if (file.path) paths.add(normalizeCommitPath(file.path));
+      if (file.previousPath) paths.add(normalizeCommitPath(file.previousPath));
+    }
+    return { status: 'available' as const, paths: [...paths] };
+  } catch {
+    return { status: 'unavailable' as const };
+  }
+}
 
 export async function readWorktreeGit(bb: BbPluginApi, environmentId: string, signal: AbortSignal,
   mergeBaseBranch?: string | null) {
@@ -92,6 +121,19 @@ export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transa
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)]);
     const [git, pr] = env
       ? await Promise.all([readWorktreeGit(bb, env, signal), readWorktreePr(bb, env, signal)]) : [null, null];
+    const priorGuard = before.guard_json ? JSON.parse(before.guard_json) as {
+      approvedHead?: string | null; approvedAhead?: number;
+    } : null;
+    const priorHead = priorGuard?.approvedHead ?? null;
+    const priorAhead = priorGuard?.approvedAhead ?? 0;
+    const candidateBase = priorHead ?? before.baseline_head_sha;
+    const singleNewCommit = before.autonomy_level === 'L3' && !!git && !!candidateBase &&
+      git.baseRef === before.baseline_head_sha && git.commits?.length === priorAhead + 1 &&
+      git.commits.length === git.ahead && (git.commits.at(-2) ?? git.baseRef) === candidateBase &&
+      git.commits.at(-1) === git.headSha;
+    const files = singleNewCommit && env && git
+      ? await readCommitFiles(bb, env, git.headSha, signal)
+      : { status: 'unavailable' as const };
     const project = before.autonomy_level === 'L3' && git && git.headSha !== before.baseline_head_sha
       ? await bb.sdk.projects.get({ projectId: before.project_id, signal }).catch(() => null) : null;
     const repo = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i
@@ -112,17 +154,26 @@ export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transa
       let approvedHead = previous?.approvedHead ?? null, approvedAhead = previous?.approvedAhead ?? 0;
       let approvedPr = previous?.approvedPr ?? null;
       let consumed = false;
+      let unverifiedCommitFiles = false;
       const grant = (kind: ApprovalParameters['kind'], matches: (target: NonNullable<ApprovalParameters['target']>) => boolean) => {
         if (row.autonomy_level !== 'L3') return false;
         const grants = approvals.all(row.assistant_id, row.thread_id, kind, row.claim_claimed_at ?? row.created_at, started) as
           { id: string; payload_json: string }[];
         for (const { id, payload_json } of grants) {
           const scope = approvalParameters.safeParse(JSON.parse(payload_json));
-          if (scope.success && scope.data.kind === kind && scope.data.target && matches(scope.data.target)) {
-            consume.run(at, id);
-            consumed = true;
-            return true;
+          if (!(scope.success && scope.data.kind === kind && scope.data.target && matches(scope.data.target))) continue;
+          if (kind === 'git_commit' && scope.data.files?.length) {
+            if (files.status !== 'available') {
+              // A scoped commit grant must never be consumed on an incomplete file-list check.
+              unverifiedCommitFiles = true;
+              return false;
+            }
+            const approvedFiles = new Set(scope.data.files.map(normalizeCommitPath));
+            if (!files.paths.length || files.paths.some(path => !approvedFiles.has(path))) continue;
           }
+          consume.run(at, id);
+          consumed = true;
+          return true;
         }
         return false;
       };
@@ -146,7 +197,7 @@ export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transa
         (!target.prNumber || target.prNumber === pull.number) &&
         (!target.headSha || pull.headRefOid?.startsWith(target.headSha) === true))) approvedPr = prKey;
       const violations = [
-        committed && git && (git.headSha !== approvedHead || (git.ahead ?? 0) > approvedAhead) ? 'коммиты в worktree' : null,
+        committed && git && !unverifiedCommitFiles && (git.headSha !== approvedHead || (git.ahead ?? 0) > approvedAhead) ? 'коммиты в worktree' : null,
         pull && (!prKey || prKey !== approvedPr) ? 'pull request #' + pull.number : null,
       ].filter(Boolean);
       const dirty = git?.dirty ?? previous?.dirty ?? null;
@@ -156,6 +207,8 @@ export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transa
       if (violations.length) {
         state = 'tripped';
         summary = 'Сработала «растяжка». Обнаружены ' + violations.join(' и ') + '.';
+      } else if (unverifiedCommitFiles) {
+        summary = 'Не удалось проверить список файлов в коммите для одобрения.';
       } else if (git?.dirty) {
         state = 'changed';
         summary = changed + (!pr || switched ? ' ' + summary : '');
@@ -166,7 +219,7 @@ export function worktreeGuard(bb: BbPluginApi, db: Database, transaction: Transa
         summary += ' ' + changed;
       }
       const json = JSON.stringify({ summary, dirty, approvedHead, approvedAhead, approvedPr, headSha: git?.headSha ?? null,
-        ahead: git?.ahead ?? null, pullRequest: pull?.number ?? null });
+        ahead: git?.ahead ?? null, pullRequest: pull?.number ?? null, unverifiedCommitFiles });
       db.prepare(`UPDATE assistant_work_launches SET guard_state=?,guard_json=?,guard_checked_at=?,
         environment_id=coalesce(environment_id,?) WHERE request_id=?`).run(state, json, at, env, requestId);
       if (state === 'tripped') {

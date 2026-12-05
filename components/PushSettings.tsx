@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { experimental_copyToClipboard, experimental_showErrorToast, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData } from '../rpc.ts';
 import type { Translate } from '../i18n.ts';
-import { fullTime, minutesToTime, pushModeKeys, pushReachText, quietHoursSummary, timeToMinutes } from '../ui-logic.ts';
+import { fullTime, latestSettings, minutesToTime, pushModeKeys, pushReachText, quietHoursSummary, settingsDraftReset, timeToMinutes } from '../ui-logic.ts';
 import { TimezoneSelect, browserTimezone } from './TimezoneSelect.tsx';
 
 type Settings = RpcData<'pushSettingsGet'>;
@@ -49,15 +49,21 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDi
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const latest = saved && saved.revision > settings.revision ? saved : asDraft(settings);
+  const latest = latestSettings(saved, asDraft(settings), saved?.revision, settings.revision);
   const draft = edits ?? latest;
   const lastReset = useRef(resetSignal);
+  function resetDraft() {
+    const reset = settingsDraftReset(false);
+    setEdits(reset.edits);
+    setSaved(reset.saved);
+    setConflict(reset.conflict);
+    setError(reset.error);
+    setNotice(reset.notice);
+  }
   useEffect(() => {
     if (lastReset.current === resetSignal) return;
     lastReset.current = resetSignal;
-    setEdits(undefined);
-    setError('');
-    setNotice('');
+    resetDraft();
   }, [resetSignal]);
   useEffect(() => {
     onDirtyChange?.(edits !== undefined);
@@ -149,11 +155,9 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDi
     <div className="assistants-actions">
       <button type="submit" className="assistants-button assistants-primary" disabled={busy || conflict}>{t('save')}</button>
       {conflict && <button type="button" className="assistants-button" onClick={() => {
-        if (latest.revision <= draft.revision) { void refetch(); return; }
-        setEdits(undefined);
-        setConflict(false);
-        setError('');
-      }}>{latest.revision > draft.revision ? t('loadCurrentSettings') : t('refreshData')}</button>}
+        resetDraft();
+        void refetch();
+      }}>{t('loadCurrentSettings')}</button>}
     </div>
     <p role="status" className="assistants-push-status">{notice}</p>
     {error && <p role="alert" className="assistants-error">{error}</p>}

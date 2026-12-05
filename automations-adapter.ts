@@ -247,7 +247,7 @@ const secretRedactions = [
   /\bBasic[ \t]+[A-Za-z0-9+/]{4,}={0,2}/gi,
 ];
 
-function redactSecrets(value: string) {
+export function redactSecrets(value: string) {
   let result = value;
   for (const pattern of secretRedactions) result = result.replace(pattern, '[redacted]');
   return result;

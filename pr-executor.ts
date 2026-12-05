@@ -8,13 +8,13 @@ type PullAction = ApprovalParameters & {
   target: NonNullable<ApprovalParameters['target']> & { repo: string; prNumber: number; headSha: string };
 };
 
-export function isPullAction(kind: ApprovalParameters['kind']): kind is PullAction['kind'] {
-  return kind === 'pr_ready' || kind === 'pr_merge';
+export function isPullAction(kind: ApprovalParameters['kind']): kind is 'pr_merge' {
+  return kind === 'pr_merge';
 }
 
-export function pullAction(scope: ApprovalParameters): PullAction {
+export function validatePullTarget(scope: ApprovalParameters): PullAction {
   const { kind, target } = scope;
-  if (!isPullAction(kind) || !target?.repo || !target.prNumber || !target.headSha)
+  if ((kind !== 'pr_ready' && kind !== 'pr_merge') || !target?.repo || !target.prNumber || !target.headSha)
     throw new WatchFault('INVALID_CONFIG', 'Для операции с PR укажите репозиторий, номер PR и ожидаемый head SHA.');
   if (kind === 'pr_ready' && target.mergeMethod)
     throw new WatchFault('INVALID_CONFIG', 'Способ слияния применяется только к операции pr_merge.');
@@ -30,7 +30,8 @@ const pull = z.object({
 const failed = (message: string): ApprovalExecution => ({ status: 'failed', message });
 export async function executePullAction(scope: PullAction, beforeWrite: () => Promise<void>,
   lifetime: AbortSignal, runGh = runWatchGh): Promise<ApprovalExecution> {
-  const { kind, target: { repo, prNumber, headSha, ref, mergeMethod = 'squash' } } = scope;
+  if (scope.kind !== 'pr_merge') throw new WatchFault('INVALID_CONFIG', 'Автоматическое выполнение поддерживается только для pr_merge.');
+  const { target: { repo, prNumber, headSha, ref, mergeMethod = 'squash' } } = scope;
   const args = [String(prNumber), '--repo', repo];
   function run(argv: string[]) {
     const timeoutMs = 25_000;
@@ -49,7 +50,7 @@ export async function executePullAction(scope: PullAction, beforeWrite: () => Pr
   if (pr.number !== prNumber || pr.url.toLowerCase() !== `https://github.com/${repo.toLowerCase()}/pull/${prNumber}` ||
     !pr.headRefOid.startsWith(headSha) || (ref && ref !== pr.headRefName && ref !== 'refs/heads/' + pr.headRefName))
     return failed('Репозиторий, номер, ветка или head SHA PR изменились.');
-  if (pr.state !== 'OPEN' || pr.isDraft !== (kind === 'pr_ready') || pr.autoMergeRequest !== null)
+  if (pr.state !== 'OPEN' || pr.isDraft || pr.autoMergeRequest !== null)
     return failed('Текущее состояние PR не соответствует одобренному действию.');
   try {
     await beforeWrite();
@@ -58,16 +59,8 @@ export async function executePullAction(scope: PullAction, beforeWrite: () => Pr
     return failed('Допуск к операции отозван перед изменением PR.');
   }
   try {
-    await run(kind === 'pr_ready' ? ['pr', 'ready', ...args] :
-      ['pr', 'merge', ...args, '--match-head-commit', pr.headRefOid, '--' + mergeMethod]);
-    if (kind === 'pr_ready') {
-      // gh pr ready has no atomic head precondition. Verify the acknowledged effect before issuing a receipt.
-      const after = await read().catch(() => null);
-      if (!after || after.url !== pr.url || after.number !== prNumber || after.headRefOid !== pr.headRefOid ||
-        after.headRefName !== pr.headRefName || after.isDraft || after.state !== 'OPEN')
-        return { status: 'uncertain', message: 'Команда Ready отправлена. Проверьте ревизию и состояние PR в GitHub.' };
-    }
-    return { status: 'executed', message: 'GitHub принял команду ' + kind + '.' };
+    await run(['pr', 'merge', ...args, '--match-head-commit', pr.headRefOid, '--' + mergeMethod]);
+    return { status: 'executed', message: 'GitHub принял команду pr_merge.' };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     if ((error instanceof WatchFault && error.code === 'GITHUB') || code === 'ENOENT' || code === 'EACCES')

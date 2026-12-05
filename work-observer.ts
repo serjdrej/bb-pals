@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Database, Transaction } from './assistant-storage.ts';
 import { inboxTags } from './inbox-service.ts';
 import type { pushService } from './push-service.ts';
+import { redactSecrets } from './automations-adapter.ts';
 import { writeWorkResult, type WorkLaunch, type Outcome, type ObserveState } from './work-results.ts';
 
 export const observerTiming = {
@@ -19,7 +20,7 @@ const decisionOrNull = z.object({ requestId: z.string(), decision: z.discriminat
   z.object({ kind: z.literal('retry'), sendAt: z.number() }), z.object({ kind: z.literal('decline') }),
 ]) }).nullable();
 function clean(value: string, max: number) {
-  return value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim().slice(0, max);
+  return redactSecrets(value).replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim().slice(0, max);
 }
 
 export function workObserver(bb: BbPluginApi, db: Database, transaction: Transaction, refresh: (id: string) => Promise<void>,

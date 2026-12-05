@@ -15,6 +15,9 @@ const trippedMessage = 'Автономность ограничена после
 const proceed = { action: 'proceed' } as const;
 export const parallelMessage = 'Автономный запуск отложен: все слоты заняты';
 export const worktreeProvider = 'git-worktree';
+const ancestorHops = 4;
+const coldPathBudgetMs = 2_500;
+const perLookupBudgetMs = 1_500;
 
 export function isManagedWorktree(environment: NonNullable<MessageDispatchHookContext['environment']>) {
   return environment.managed && environment.isWorktree && environment.isGitRepo &&
@@ -38,11 +41,18 @@ type Binding = {
   rootThreadId: string | null; projectId: string | null; timezone: string | null;
 };
 type ThreadInfo = { id: string; parentThreadId: string | null; projectId: string };
+type LookupResult =
+  | { status: 'found'; thread: ThreadInfo }
+  | { status: 'missing' }
+  | { status: 'unknown' };
+type BindingResult =
+  | { status: 'found'; binding: Binding }
+  | { status: 'external' }
+  | { status: 'unknown' };
 
 const cacheLimit = 500;
 const cacheTtlMs = 60_000;
 const negativeTtlMs = 5_000;
-const ancestorHops = 4;
 
 export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'>, db: Database, transaction: Transaction,
   now = Date.now, getLocale = defaultServerLocale) {
@@ -82,47 +92,72 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
   for (const event of ['thread.active', 'thread.idle', 'thread.archived', 'thread.unarchived', 'thread.deleted'] as const)
     bb.events.on(event, ({ thread }) => warm(thread));
 
-  async function lookupThread(id: string): Promise<ThreadInfo | null> {
+  async function lookupThread(id: string, deadlineMs: number): Promise<LookupResult> {
     const hit = threads.get(id);
-    if (hit && now() - hit.at < (hit.thread ? cacheTtlMs : negativeTtlMs)) return hit.thread;
+    if (hit && now() - hit.at < (hit.thread ? cacheTtlMs : negativeTtlMs))
+      return hit.thread ? { status: 'found', thread: hit.thread } : { status: 'missing' };
+    const remaining = deadlineMs - now();
+    if (remaining <= 0) return { status: 'unknown' };
     try {
-      const thread = await bb.sdk.threads.get({ threadId: id, signal: AbortSignal.timeout(1500) });
+      const thread = await bb.sdk.threads.get({ threadId: id, signal: AbortSignal.timeout(Math.min(perLookupBudgetMs, remaining)) });
       warm(thread);
-      return threads.get(id)?.thread ?? null;
+      if (now() >= deadlineMs) return { status: 'unknown' };
+      const cached = threads.get(id)?.thread;
+      return cached ? { status: 'found', thread: cached } : { status: 'unknown' };
     } catch (error) {
-      if ((error as { status?: number } | null)?.status === 404) remember(id, null);
-      return null;
+      if ((error as { status?: number } | null)?.status === 404) {
+        remember(id, null);
+        return { status: 'missing' };
+      }
+      return { status: 'unknown' };
     }
   }
 
   // An unbound sender (e.g. bash-spawned child thread) inherits the binding of its
   // closest bound ancestor, closing the L0/L1 `bb thread spawn` egress bypass.
-  async function resolveBinding(threadId: string): Promise<Binding | undefined> {
+  async function resolveBinding(threadId: string, deadlineMs: number): Promise<BindingResult> {
     const direct = findBinding(threadId);
-    if (direct) return direct;
+    if (direct) return { status: 'found', binding: direct };
     const seen = new Set([threadId]);
     let current = threadId;
     for (let hop = 0; hop < ancestorHops; hop++) {
-      const info = await lookupThread(current);
-      if (!info?.parentThreadId || seen.has(info.parentThreadId)) return undefined;
-      seen.add(info.parentThreadId);
-      const ancestor = findBinding(info.parentThreadId);
-      if (ancestor) return ancestor;
-      current = info.parentThreadId;
+      const lookup = await lookupThread(current, deadlineMs);
+      if (lookup.status === 'unknown') return { status: 'unknown' };
+      if (lookup.status === 'missing' || !lookup.thread.parentThreadId || seen.has(lookup.thread.parentThreadId))
+        return { status: 'external' };
+      const parent = lookup.thread.parentThreadId;
+      seen.add(parent);
+      const ancestor = findBinding(parent);
+      if (ancestor) return { status: 'found', binding: ancestor };
+      current = parent;
     }
-    return undefined;
+    // A chain that still continues after the hop budget is unresolved, not proven external.
+    return { status: 'unknown' };
   }
 
-  async function projectOf(sender: Binding): Promise<string | null> {
+  async function projectOf(sender: Binding, deadlineMs: number): Promise<string | null> {
     if (sender.projectId) return sender.projectId;
     if (!sender.rootThreadId) return null;
-    return (await lookupThread(sender.rootThreadId))?.projectId ?? null;
+    const root = await lookupThread(sender.rootThreadId, deadlineMs);
+    return root.status === 'found' ? root.thread.projectId : null;
   }
 
   // A human writing into any thread of either Pal resets their bot-to-bot streak.
+  // Manual sends must never wait for a cold SDK genealogy lookup under the dispatch lock.
   const humanResetAt = new Map<string, number>();
-  async function noteHumanActivity(threadId: string) {
-    const owner = await resolveBinding(threadId);
+  function noteHumanActivity(threadId: string) {
+    let owner = findBinding(threadId);
+    const seen = new Set([threadId]);
+    let current = threadId;
+    for (let hop = 0; !owner && hop < ancestorHops; hop++) {
+      const hit = threads.get(current);
+      if (!hit?.thread || now() - hit.at >= cacheTtlMs) break;
+      const parent = hit.thread.parentThreadId;
+      if (!parent || seen.has(parent)) break;
+      seen.add(parent);
+      owner = findBinding(parent);
+      current = parent;
+    }
     if (owner) humanResetAt.set(owner.id, now());
   }
 
@@ -130,11 +165,14 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
     pending: { senderId: string; targetId: string }[] = []): boolean {
     const windowStart = at - botLoopWindowMs;
     const resetAt = Math.max(humanResetAt.get(sender.id) ?? 0, humanResetAt.get(targetOwner.id) ?? 0);
+    const since = Math.max(windowStart, resetAt);
     const rows = db.prepare(`SELECT assistant_id,thread_id,created_at,
         json_extract(metadata_json,'$.targetAssistantId') AS targetAssistantId
       FROM assistant_decisions
       WHERE action='egress' AND outcome='allowed' AND created_at>=? AND assistant_id IN (?,?)
-      ORDER BY created_at DESC,id DESC LIMIT 20`).all(windowStart, sender.id, targetOwner.id) as
+        AND (json_extract(metadata_json,'$.targetAssistantId') IN (?,?)
+          OR json_extract(metadata_json,'$.targetAssistantId') IS NULL)
+      ORDER BY created_at DESC,id DESC LIMIT 200`).all(since, sender.id, targetOwner.id, sender.id, targetOwner.id) as
       { assistant_id: string; thread_id: string | null; created_at: number; targetAssistantId: string | null }[];
     let forward = 0;
     let backward = 0;
@@ -164,7 +202,8 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
     | { kind: 'proceed' }
     | { kind: 'egress'; threadId: string; thread: ThreadInfo & { projectId: string }; senderThreadId: string;
         sender: Binding; projectId: string | null; targetOwner: Binding | undefined }
-    | { kind: 'automation'; threadId: string; senderThreadId: string | null | undefined; originPluginId: string | null | undefined };
+    | { kind: 'automation'; threadId: string; senderThreadId: string | null | undefined; originPluginId: string | null | undefined }
+    | { kind: 'reject'; message: string };
 
   function evaluateEgress(threadId: string, thread: ThreadInfo & { projectId: string }, senderThreadId: string,
     sender: Binding, projectId: string | null, targetOwner: Binding | undefined,
@@ -207,21 +246,24 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
         policy = elevated ? 'egress_scope' : 'thread_tell';
         reason = elevated ? 'Целевой тред не входит в область отправки помощника.'
           : 'Для отправки в другой тред нужен уровень L2/L3 или явное разрешение целевого треда в настройках автономности.';
-      } else if (!elevated) {
-        allowed = true;
       } else {
-        const timezone = sender.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-        const dayStart = localDayStartMs(at, timezone);
-        const usedToday = (db.prepare(`SELECT count(*) AS count FROM assistant_decisions
-          WHERE assistant_id=? AND action='egress' AND outcome='allowed' AND created_at BETWEEN ? AND ?`)
-          .get(sender.id, dayStart, at) as { count: number }).count + (batch.usedToday.get(sender.id) ?? 0);
-        if (usedToday >= sender.dailyEgressLimit) {
-          policy = 'egress_budget';
-          reason = 'Дневной лимит отправок в другие треды исчерпан.';
-        } else if (targetOwner && targetOwner.id !== sender.id && pairLoopReached(sender, targetOwner, at, batch.pairEvents)) {
+        let exhausted = false;
+        if (elevated) {
+          const timezone = sender.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+          const dayStart = localDayStartMs(at, timezone);
+          const usedToday = (db.prepare(`SELECT count(*) AS count FROM assistant_decisions
+            WHERE assistant_id=? AND action='egress' AND outcome='allowed' AND created_at BETWEEN ? AND ?`)
+            .get(sender.id, dayStart, at) as { count: number }).count + (batch.usedToday.get(sender.id) ?? 0);
+          if (usedToday >= sender.dailyEgressLimit) {
+            exhausted = true;
+            policy = 'egress_budget';
+            reason = 'Дневной лимит отправок в другие треды исчерпан.';
+          }
+        }
+        if (!exhausted && targetOwner && targetOwner.id !== sender.id && pairLoopReached(sender, targetOwner, at, batch.pairEvents)) {
           policy = 'egress_loop';
           reason = 'Обмен сообщениями между помощниками приостановлен во избежание цикла.';
-        } else {
+        } else if (!exhausted) {
           allowed = true;
         }
       }
@@ -258,17 +300,24 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
   }
 
   async function prepareMessage(thread: MessageDispatchHookContext['thread'],
-    { initiator, senderThreadId, originPluginId }: Pick<MessageDispatchHookContext, 'initiator' | 'senderThreadId' | 'originPluginId'>): Promise<PreparedMessage> {
+    { initiator, senderThreadId, originPluginId }: Pick<MessageDispatchHookContext, 'initiator' | 'senderThreadId' | 'originPluginId'>,
+    deadlineMs: number): Promise<PreparedMessage> {
     const threadId = thread.id;
     if (initiator === 'system' || (initiator === 'user' && originPluginId !== 'automations')) {
-      if (initiator === 'user') await noteHumanActivity(threadId);
+      if (initiator === 'user') noteHumanActivity(threadId);
       return { kind: 'proceed' };
     }
     if (initiator === 'agent' && senderThreadId && senderThreadId !== threadId) {
-      const sender = await resolveBinding(senderThreadId);
-      if (sender) {
-        const [projectId, targetOwner] = await Promise.all([projectOf(sender), resolveBinding(threadId)]);
-        return { kind: 'egress', threadId, thread, senderThreadId, sender, projectId, targetOwner };
+      const senderResult = await resolveBinding(senderThreadId, deadlineMs);
+      if (senderResult.status === 'unknown')
+        return { kind: 'reject', message: 'Не удалось подтвердить происхождение отправителя автономного сообщения.' };
+      if (senderResult.status === 'found') {
+        const sender = senderResult.binding;
+        const [projectId, targetResult] = await Promise.all([projectOf(sender, deadlineMs), resolveBinding(threadId, deadlineMs)]);
+        if (targetResult.status === 'unknown')
+          return { kind: 'reject', message: 'Не удалось проверить правила автономности.' };
+        return { kind: 'egress', threadId, thread, senderThreadId, sender, projectId,
+          targetOwner: targetResult.status === 'found' ? targetResult.binding : undefined };
       }
     }
     return { kind: 'automation', threadId, senderThreadId, originPluginId };
@@ -276,6 +325,7 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
 
   function evaluateMessage(plan: PreparedMessage, global: { paused: boolean; epoch: number }, batch: BatchState, at: number): EvaluatedMessage {
     if (plan.kind === 'proceed') return { decision: proceed };
+    if (plan.kind === 'reject') return { decision: reject(plan.message) };
     if (plan.kind === 'automation') return evaluateAutomation(plan, global, at);
     return evaluateEgress(plan.threadId, plan.thread, plan.senderThreadId, plan.sender, plan.projectId,
       plan.targetOwner, global, batch, at);
@@ -322,8 +372,11 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
         return proceed;
       });
       const messages = ctx.queuedMessages?.length ? ctx.queuedMessages : [ctx];
+      const deadlineMs = now() + coldPathBudgetMs;
       const plans: PreparedMessage[] = [];
-      for (const message of messages) plans.push(await prepareMessage(ctx.thread, message));
+      for (const message of messages) plans.push(await prepareMessage(ctx.thread, message, deadlineMs));
+      // Manual-only dispatches write no decisions: skip BEGIN IMMEDIATE entirely.
+      if (plans.every(plan => plan.kind === 'proceed')) return proceed;
       return transaction(() => {
         const global = readGlobalAutonomy(db);
         const at = now();
@@ -346,7 +399,15 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
         return rejected ?? proceed;
       });
     } catch {
-      return ours ? reject('Не удалось проверить билет автономного запуска.') : proceed;
+      let autonomous = true;
+      try {
+        const queued = ctx.queuedMessages?.length ? ctx.queuedMessages : [ctx];
+        autonomous = ours || queued.some(message => message.initiator === 'agent' || message.originPluginId === 'automations');
+      } catch {
+        autonomous = true;
+      }
+      if (!autonomous) return proceed;
+      return reject(ours ? 'Не удалось проверить билет автономного запуска.' : 'Не удалось проверить правила автономности.');
     }
   };
 }

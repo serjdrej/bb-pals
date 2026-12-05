@@ -1,6 +1,6 @@
 import type { Locale } from './i18n.ts';
 import { z } from 'zod';
-import { alertForEvent, compareWatchEvents, evaluateAlerts, isGhNotFound, type DryRunDependencies, type WatchEvent } from './watch-evaluator.ts';
+import { alertForEvent, compareWatchEvents, isGhNotFound, type DryRunDependencies, type WatchEvent } from './watch-evaluator.ts';
 import { collectV2, WatchV2Error } from './watcher-v2.ts';
 import { WatchFault } from './automations-adapter.ts';
 import { watchConfig, githubRepo, githubSourceMatches, type WatchConfig } from './rpc.ts';
@@ -9,7 +9,7 @@ const legacyRepo = 'get-bb/bb';
 const snapshotLimit = 4 * 1024 * 1024;
 const releaseFields = '{tag: .tag_name, url: .html_url}';
 const repositoryFields = '{full_name: .full_name}';
-const prFields = 'state,reviewDecision,reviews,statusCheckRollup,url,headRefOid,mergedAt,closedAt,updatedAt';
+const prFields = 'state,reviewDecision,reviews,statusCheckRollup,url,headRefOid,createdAt,mergedAt,closedAt,updatedAt';
 const failedChecks = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE']);
 const stamp = z.iso.datetime();
 const state = z.enum(['OPEN', 'MERGED', 'CLOSED']);
@@ -19,7 +19,7 @@ const release = z.object({ tag: text, url: z.string().max(2048) });
 const pull = z.object({
   state, url: z.string().max(2048), head: text, reviewDecision: z.string(),
   changesRequested: z.array(text), failures: z.array(text),
-  mergedAt: stamp.nullable().optional(), closedAt: stamp.nullable().optional(), updatedAt: stamp.optional(),
+  mergedAt: stamp.nullable().optional(), closedAt: stamp.nullable().optional(), updatedAt: stamp.optional(), createdAt: stamp.optional(),
 });
 const tag = z.object({ tag: text, url: z.string().max(2048) });
 const branchState = z.object({
@@ -44,7 +44,7 @@ const prResponse = z.object({
     conclusion: z.string().nullish(), state: z.string().nullish(), status: z.string().nullish(),
     name: text.nullish(), context: text.nullish(),
   }).refine(check => typeof (check.conclusion ?? check.state ?? check.status) === 'string')),
-  mergedAt: stamp.nullable(), closedAt: stamp.nullable(), updatedAt: stamp,
+  mergedAt: stamp.nullable(), closedAt: stamp.nullable(), updatedAt: stamp, createdAt: stamp.optional(),
 }).refine(pr => (pr.state !== 'MERGED' || pr.mergedAt !== null) &&
   (pr.state !== 'CLOSED' || pr.closedAt !== null));
 
@@ -195,7 +195,7 @@ export async function collect(config: WatchConfig, runGh: DryRunDependencies['ru
         failures: [...new Set(pr.statusCheckRollup
           .filter(check => failedChecks.has(check.conclusion ?? check.state ?? ''))
           .map(check => check.name ?? check.context ?? 'CI'))].sort(),
-        mergedAt: pr.mergedAt, closedAt: pr.closedAt, updatedAt: pr.updatedAt,
+        mergedAt: pr.mergedAt, closedAt: pr.closedAt, updatedAt: pr.updatedAt, ...(pr.createdAt ? { createdAt: pr.createdAt } : {}),
       };
     }),
   ];
@@ -223,51 +223,24 @@ export async function collect(config: WatchConfig, runGh: DryRunDependencies['ru
 
 export function compare(previous: Snapshot | null, current: Snapshot, locale: Locale = 'en') {
   if (!previous) return [];
-  if (current.schemaVersion === 2) {
-    const sample = (value: Snapshot) => ({
-      releases: snapshotReleases(value), pulls: value.pulls,
-      tags: value.tags ?? {}, branches: value.branches ?? {}, repoPulls: value.repoPulls ?? {},
-    });
-    return compareWatchEvents(sample(previous), sample(current)).map(event => {
-      const alert = alertForEvent(event, locale);
-      const importance = event.kind === 'ci_failed' || event.kind === 'changes_requested' ? 'urgent' as const : 'normal' as const;
-      return { event, transitionId: current.checkedAt, alert: { ...alert, importance } };
-    });
-  }
-  // Reuse the pilot's comparison and user-facing text. The current runner
-  // always stores a releases map so a removed target cannot seed a later run.
-  const releases = snapshotReleases(current);
-  const alerts = evaluateAlerts({ releases: snapshotReleases(previous), pulls: previous.pulls },
-    { releases, pulls: current.pulls }, locale);
-  const oldPulls = lowerMap(Object.entries(previous.pulls));
-  return alerts.map(alert => {
-    const { repo, url, number, kind } = alert;
-    let event: WatchEvent;
-    let transitionId = current.checkedAt;
-    if (kind === 'release') {
-      event = { kind, object: { repo, url }, evidence: { tag: releases[repo]!.tag } };
-    } else {
-      const object = { repo, number: number!, url };
-      const ref = `${repo}#${number}`;
-      const pr = current.pulls[ref];
-      const old = oldPulls.get(ref.toLowerCase())!;
-      if (kind === 'merged') {
-        event = { kind, object, evidence: { from: old.state, to: 'MERGED' } };
-        transitionId = pr.mergedAt ?? transitionId;
-      } else if (kind === 'closed') {
-        event = { kind, object, evidence: { from: old.state, to: 'CLOSED' } };
-        transitionId = pr.closedAt ?? transitionId;
-      } else if (kind === 'changes_requested') {
-        const reviewIds = pr.changesRequested.filter(id => !old.changesRequested.includes(id)).sort();
-        event = { kind, object, evidence: { reviewIds } };
-        transitionId = pr.updatedAt ?? transitionId;
-      } else if (kind === 'ci_failed') {
-        event = { kind, object, evidence: { head: pr.head, failures: pr.failures } };
-      } else {
-        throw new WatchFault('INTERNAL');
-      }
-    }
-    const importance = kind === 'ci_failed' || kind === 'changes_requested' ? 'urgent' as const : 'normal' as const;
+  const sample = (value: Snapshot) => ({
+    releases: snapshotReleases(value), pulls: value.pulls,
+    tags: value.tags ?? {}, branches: value.branches ?? {}, repoPulls: value.repoPulls ?? {},
+    checkedAt: value.checkedAt,
+  });
+  const pullFor = (event: WatchEvent) => {
+    if (!('number' in event.object)) return null;
+    const explicit = current.pulls[`${event.object.repo}#${event.object.number}`];
+    return explicit ?? current.repoPulls?.[event.object.repo]?.[String(event.object.number)] ?? null;
+  };
+  return compareWatchEvents(sample(previous), sample(current)).map(event => {
+    const pr = pullFor(event);
+    const transitionId = event.kind === 'merged' ? pr?.mergedAt ?? current.checkedAt
+      : event.kind === 'closed' ? pr?.closedAt ?? current.checkedAt
+      : event.kind === 'changes_requested' && !event.evidence.reviewIds.length ? pr?.updatedAt ?? current.checkedAt
+      : current.checkedAt;
+    const alert = alertForEvent(event, locale);
+    const importance = event.kind === 'ci_failed' || event.kind === 'changes_requested' ? 'urgent' as const : 'normal' as const;
     return { event, transitionId, alert: { ...alert, importance } };
   });
 }

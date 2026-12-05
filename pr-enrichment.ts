@@ -15,8 +15,8 @@ export function prEnrichment(bb: BbPluginApi, db: Database) {
   const running = new Map<string, Promise<void>>();
   async function update(requestId: string) {
     const row = db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=?').get(requestId) as WorkLaunch | undefined;
-    const cached = row?.pr_json ? JSON.parse(row.pr_json) as { outcome?: string } : null;
-    const ttl = cached?.outcome === 'absent' ? 5000 : 60000;
+    const cached = row?.pr_json ? JSON.parse(row.pr_json) as { outcome?: string; checkedAt?: number; lastKnown?: unknown; lastCheckedAt?: number | null } : null;
+    const ttl = cached?.outcome === 'absent' ? 5000 : cached?.outcome === 'unavailable' ? 15000 : 60000;
     if (!row || (row.pr_checked_at !== null && Date.now() - row.pr_checked_at < ttl)) return;
     let json: string | null = null;
     try {
@@ -29,15 +29,31 @@ export function prEnrichment(bb: BbPluginApi, db: Database) {
       const rows = await bb.sdk.plugins.callRpc({ pluginId: 'bb--github-pr-status', method: 'pullRequests', input: { keys: [env] },
         outputSchema: z.record(z.string(), prRow), signal });
       const match = rows[env];
-      if (match?.outcome === 'absent') json = JSON.stringify(match);
+      const at = Date.now();
+      if (match?.outcome === 'absent') json = JSON.stringify({ outcome: 'absent', checkedAt: at });
       else if (match?.outcome === 'available') {
         const p = match.pullRequest;
-        json = JSON.stringify({ number: p.number, title: p.title.slice(0, 300), state: p.state, url: p.url,
+        json = JSON.stringify({ outcome: 'available', number: p.number, title: p.title.slice(0, 300), state: p.state, url: p.url,
           headRefName: p.headRefName.slice(0, 256), checks: p.checks.state, review: p.review.state,
-          attention: p.attention, updatedAt: p.updatedAt });
+          attention: p.attention, updatedAt: p.updatedAt, checkedAt: at });
       } else throw Error('PR unavailable');
-    } catch { bb.log.debug('PR недоступен для запуска ' + requestId); }
-    db.prepare('UPDATE assistant_work_launches SET pr_json=coalesce(?,pr_json), pr_checked_at=? WHERE request_id=?')
+    } catch {
+      bb.log.debug('PR недоступен для запуска ' + requestId);
+      const at = Date.now();
+      let lastKnown: unknown;
+      let lastCheckedAt: number | null = null;
+      if (cached?.outcome === 'unavailable') {
+        lastKnown = cached.lastKnown;
+        lastCheckedAt = cached.lastCheckedAt ?? null;
+      } else if (cached && cached.outcome !== 'absent') {
+        try {
+          lastKnown = prView.strip().parse(cached);
+          lastCheckedAt = cached.checkedAt ?? row.pr_checked_at;
+        } catch { lastKnown = undefined; }
+      }
+      json = JSON.stringify({ outcome: 'unavailable', ...(lastKnown ? { lastKnown } : {}), lastCheckedAt });
+    }
+    db.prepare('UPDATE assistant_work_launches SET pr_json=?, pr_checked_at=? WHERE request_id=?')
       .run(json, Date.now(), requestId);
     if (row.result_item_id) bb.rpc.experimental_invalidate(['work:' + row.result_item_id, 'inbox']);
   }

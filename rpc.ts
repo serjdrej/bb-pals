@@ -826,6 +826,7 @@ const jsonInput = <T extends z.ZodType>(schema: T) => schema.refine(input => z.j
 const guardState = z.enum(['clean', 'changed', 'tripped', 'unknown']);
 const workPr = z.discriminatedUnion('outcome', [
   z.strictObject({ outcome: z.literal('available'), pullRequest: prView }), z.strictObject({ outcome: z.literal('absent') }),
+  z.strictObject({ outcome: z.literal('unavailable'), lastKnown: prView.optional(), lastCheckedAt: ms.nullable().optional() }),
 ]);
 const todayOwner = { ...owner, assistantName: z.string() };
 export const approvalPushState = z.enum(['not_sent', 'sending', 'sent', 'not_delivered', 'uncertain']);
@@ -1034,6 +1035,14 @@ export const assistantsRpc = defineRpcContract({
   workGet: {
     tags: () => ['inbox'],
     input: z.union([z.strictObject({ requestId: uuid }), z.strictObject(itemId)]),
+    output: resultSchema(workState),
+  },
+  workRecover: {
+    tags: () => ['inbox'],
+    input: z.union([
+      z.strictObject({ requestId: uuid, confirm: z.boolean().optional() }),
+      z.strictObject({ ...itemId, confirm: z.boolean().optional() }),
+    ]),
     output: resultSchema(workState),
   },
   workResultGet: {

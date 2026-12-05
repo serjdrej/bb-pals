@@ -545,13 +545,14 @@ const v4Methods = [
   ['workPrepare', owner, { requestId: uuid, initialPrompt: 'Review this', title: 'Review', preferences: profileInput.preferences }],
   ['workStart', { ...owner, requestId: uuid, request: composerRequest }, { threadId: id, reused: false, canSpawnChild: true, visibility: 'visible' }],
   ['workGet', { requestId: uuid }, { state: 'linked', availability: 'archived', threadId: id, canSpawnChild: false }],
+  ['workRecover', { requestId: uuid, confirm: true }, { state: 'failed' }],
   ['memoryList', owner, { blocks: [block], maxBlocks: 32, usedPromptChars: 0, includedIds: [], omittedActiveCount: 0 }],
   ['memoryPut', blockInput, block],
   ['memoryDelete', { ...owner, blockId: block.id, expectedRevision: 0 }, { deleted: true }],
   ['sopSave', { ...owner, text: '', expectedRevision: 0 }, { instructions: '', revision: 0, updatedAt: null }],
 ];
 test('v4 reads expose the same tags invalidated by writers', () => {
-  for (const method of ['inboxList', 'inboxGet', 'workGet']) assert.deepEqual(assistantsRpc[method].tags({}), ['inbox']);
+  for (const method of ['inboxList', 'inboxGet', 'workGet', 'workRecover']) assert.deepEqual(assistantsRpc[method].tags({}), ['inbox']);
   assert.deepEqual(assistantsRpc.inboxCounts.tags({}), ['inbox-counts']);
   assert.deepEqual(assistantsRpc.memoryList.tags(owner), ['memory', assistantId]);
 });
@@ -641,10 +642,15 @@ test('work and push reads expose invalidation tags and validate nested values', 
   const linked = { state: 'linked', threadId: id, availability: 'active' };
   for (const resultItemId of [undefined, null, item.id]) assert.ok(valid('workGet', { ...linked, resultItemId }));
   assert.equal(valid('workGet', { ...linked, resultItemId: 123 }), false);
-  for (const pr of [null, { outcome: 'absent' }]) assert.ok(valid('workResultGet', { ...workResult, pr, report: null }));
+  for (const pr of [null, { outcome: 'absent' }, { outcome: 'unavailable' }, { outcome: 'unavailable', lastCheckedAt: null },
+    { outcome: 'unavailable', lastKnown: workResult.pr.pullRequest, lastCheckedAt: 2 }])
+    assert.ok(valid('workResultGet', { ...workResult, pr, report: null }));
+  for (const pr of [{ outcome: 'unknown' }, { outcome: 'available' }, { outcome: 'unavailable', message: 'offline' },
+    { outcome: 'unavailable', lastKnown: { number: 1 } }, { outcome: 'unavailable', lastCheckedAt: 'stale' }])
+    assert.equal(valid('workResultGet', { ...workResult, pr }), false);
   const report = workResult.report;
   for (const patch of [{ launch: { ...workResult.launch, observeState: 'unknown' } }, { lastOutput: 'x'.repeat(1201) },
-    { pr: { outcome: 'unavailable' } }, { report: { ...report, seq: 0 } }, { report: { ...report, artifacts: Array(11).fill(report.artifacts[0]) } },
+    { report: { ...report, seq: 0 } }, { report: { ...report, artifacts: Array(11).fill(report.artifacts[0]) } },
     { report: { ...report, artifacts: [{ kind: 'url', label: 'x', url: 'http://example.com/' }] } },
     { report: { ...report, memoryCandidates: [{ ...report.memoryCandidates[0], index: 5 }] } }])
     assert.equal(valid('workResultGet', { ...workResult, ...patch }), false);
@@ -701,6 +707,10 @@ test('v4 contracts enforce limits, conditional fields, safe source links and str
   reject('sopSave', { ...owner, text: 'a'.repeat(3501), expectedRevision: 0 });
   reject('workGet', { requestId: uuid, itemId: item.id });
   reject('workGet', {});
+  reject('workRecover', { requestId: uuid, itemId: item.id });
+  reject('workRecover', {});
+  reject('workRecover', { itemId: item.id, confirm: 'yes' });
+  assert.deepEqual(assistantsRpc.workRecover.input.parse({ itemId: item.id }), { itemId: item.id });
   const launch = { ...owner, requestId: uuid, request: composerRequest };
   for (const patch of [{ sessionOptions: { inherited: null } }, { originPluginId: 'x' }, { pluginMetadata: {} }, { parentThreadId: id },
     { environment: { type: 'host' } }, { input: [{ type: 'localImage' }] }])

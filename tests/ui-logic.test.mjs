@@ -9,9 +9,9 @@ import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, s
 import {
   aggregateRoutineBadges, appliedRoutineState, approvalDiffPatch, approvalFormSubmission, approvalTargetDetails, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, blueprintConflict, blueprintResultRoute, buildUnifiedDiff,
   builderInputs, editBlueprintProfile, finishSidebarDrag, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
-  interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
+  interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, latestSettings, modelRouteKey,
   prChip, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
-  rootStartInput, routineInputs, sessionApplyInput, sidebarDragWidth, sidebarKeyWidth, sidebarViewport, snoozeOptions, syncSidebarRail, timeToMinutes, toggleSidebarRail,
+  rootStartInput, routineInputs, sessionApplyInput, settingsDraftReset, sidebarDragWidth, sidebarKeyWidth, sidebarViewport, snoozeOptions, syncSidebarRail, timeToMinutes, toggleSidebarRail,
   watchBadge, watchSchedule, watchTime, workOutcomeLabel, workOutcomeTone, workThreadStatus,
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
   assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, firstHandoffSubmission, handoffFocusedThread, handoffMenuPanel, handoffMessageSource,
@@ -1019,6 +1019,25 @@ test('Automation card routes are same-origin and encode each ID independently', 
 });
 
 
+
+test('settings forms share one draft reset clearing edits, saved snapshot and conflict together', () => {
+  for (const conflict of [false, null]) {
+    assert.deepEqual(settingsDraftReset(conflict),
+      { edits: undefined, saved: undefined, conflict, error: '', notice: '' });
+  }
+});
+
+test('a saved snapshot only masks refetched settings while strictly newer', () => {
+  const settings = { revision: 5 }, saved = { revision: 6 };
+  assert.equal(latestSettings(saved, settings, saved.revision, settings.revision), saved);
+  // After Discard or a conflict reload the snapshot is cleared, and an equal or
+  // older one must never shadow the freshly refetched settings — the reload
+  // button stays usable even when latest.revision === draft.revision.
+  assert.equal(latestSettings({ revision: 5 }, settings, 5, 5), settings);
+  assert.equal(latestSettings({ revision: 4 }, settings, 4, 5), settings);
+  assert.equal(latestSettings(undefined, settings, undefined, 5), settings);
+  assert.equal(latestSettings(saved, settings, undefined, 5), settings);
+});
 
 test('normalizeWatchTargetConfig preserves non-empty v2 and downgrades empty or legacy disallowed v2', () => {
   const v1 = { version: 1, releases: ['owner/repo'], pulls: [{ repo: 'owner/repo', number: 7 }] };

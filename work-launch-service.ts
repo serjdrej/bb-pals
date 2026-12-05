@@ -12,7 +12,7 @@ type Launch = {
   result_item_id: string | null;
   request_id: string; assistant_id: string; inbox_item_id: string | null; kind: 'work-thread' | 'launched-thread';
   project_id: string; request_hash: string; state: 'reserved' | 'submitting' | 'linked' | 'failed'; thread_id: string | null;
-  decision_id: string | null;
+  decision_id: string | null; updated_at: number;
 };
 export function spawnInputRejected(error: unknown) {
   const rejection = error as { status?: number; code?: string } | null;
@@ -25,9 +25,10 @@ export function payloadHash(input: object) {
   return createHash('sha256').update(json).digest('hex');
 }
 
+export const manualLaunchGraceMs = 120_000;
 export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Transaction,
   profile: (id: string) => StoredProfile, checkAvailable: (id: string) => Promise<void>, onAutonomousLinked: (id: string) => void,
-  getLocale = defaultServerLocale) {
+  now = Date.now, getLocale = defaultServerLocale) {
   const text = serverTranslator(getLocale);
   const running = new Set<string>();
   const byRequest = (id: string) => db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=?').get(id) as Launch | undefined;
@@ -88,7 +89,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         meta.decisionId !== launch.decision_id || meta.inboxItemId !== (launch.inbox_item_id ?? undefined)) return;
       signal?.throwIfAborted();
       link(launch, thread.id);
-      return thread.id;
+      return { outcome: 'linked' as const, threadId: thread.id };
     }
     const matches = new Set<string>();
     for (const archived of [false, true]) {
@@ -109,10 +110,11 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         if (page.length < 200) break;
       }
     }
-    if (matches.size !== 1) return;
+    if (matches.size === 0) return { outcome: 'absent' as const };
+    if (matches.size !== 1) return { outcome: 'ambiguous' as const };
     const [id] = matches;
     link(launch, id);
-    return id;
+    return { outcome: 'linked' as const, threadId: id };
   }
   const started = (thread: Thread, reused: boolean) => ({
     threadId: thread.id, reused, canSpawnChild: thread.canSpawnChild, visibility: thread.visibility,
@@ -204,6 +206,37 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         if (!spawned || byRequest(launch.request_id)?.state !== 'linked') bb.rpc.experimental_invalidate(['today']);
       }
     },
+    async recover(input: RpcInput<'workRecover'>, signal?: AbortSignal) {
+      const item = 'itemId' in input ? readInboxItem(db, input.itemId) : undefined;
+      const launch = 'requestId' in input ? byRequest(input.requestId)
+        : item?.kind === 'work_result'
+          ? db.prepare('SELECT * FROM assistant_work_launches WHERE result_item_id=?').get(input.itemId) as Launch | undefined
+          : byItem(input.itemId);
+      if (!launch) throw new WatchFault('NOT_FOUND');
+      if (launch.decision_id) throw new WatchFault('FORBIDDEN', 'Восстановление автономного запуска выполняет autonomy-gate.');
+      const linked = launch.thread_id ?? item?.workThreadId;
+      if (linked) return linkedState(linked, launch.result_item_id ?? null, signal);
+      if (launch.state === 'failed') return { state: 'failed' as const };
+      if (launch.state === 'reserved') return { state: 'ready' as const };
+      if (running.has(launch.request_id)) throw new WatchFault('BUSY');
+      const fail = () => {
+        const at = now();
+        db.prepare("UPDATE assistant_work_launches SET state='failed',updated_at=? WHERE request_id=? AND state='submitting'")
+          .run(at, launch.request_id);
+        bb.rpc.experimental_invalidate(['today', 'inbox']);
+        return { state: 'failed' as const };
+      };
+      let outcome;
+      try { outcome = await reconcile(launch, signal); }
+      catch {
+        if (input.confirm) return fail();
+        throw new WatchFault('LAUNCH_UNCERTAIN', 'Не удалось подтвердить отсутствие рабочего треда. Подтвердите завершение запуска.');
+      }
+      if (outcome?.outcome === 'linked') return linkedState(outcome.threadId, launch.result_item_id ?? null, signal);
+      if (outcome?.outcome === 'absent') return fail();
+      if (input.confirm) return fail();
+      throw new WatchFault('LAUNCH_UNCERTAIN', 'Сверка нашла неоднозначное состояние рабочего треда. Подтвердите завершение запуска.');
+    },
     async get(input: RpcInput<'workGet'>, signal?: AbortSignal) {
       const item = 'itemId' in input ? readInboxItem(db, input.itemId) : undefined;
       const launch = 'requestId' in input ? byRequest(input.requestId)
@@ -222,7 +255,16 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
           return { state: 'uncertain' as const };
         throw new WatchFault('UNAVAILABLE', 'Не удалось сверить журнал с тредами BB.');
       }
-      if (found) return linkedState(found, launch.result_item_id ?? null, signal);
+      if (found?.outcome === 'linked') return linkedState(found.threadId, launch.result_item_id ?? null, signal);
+      if (!launch.decision_id && found?.outcome === 'absent') {
+        if (now() - launch.updated_at >= manualLaunchGraceMs) {
+          const at = now();
+          const changed = db.prepare("UPDATE assistant_work_launches SET state='failed',updated_at=? WHERE request_id=? AND state='submitting'")
+            .run(at, launch.request_id).changes;
+          if (changed) bb.rpc.experimental_invalidate(['today', 'inbox']);
+          return { state: 'failed' as const };
+        }
+      }
       return { state: 'uncertain' as const };
     },
   };

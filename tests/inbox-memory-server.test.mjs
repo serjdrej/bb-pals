@@ -389,6 +389,87 @@ test('lost ACK survives reload, rejects false matches and reconciles an archived
   assert.equal(h.threads.spawn.mock.callCount(), 1);
 });
 
+test('workRecover links a created thread, fails a proven-absent launch and unblocks relaunch', async t => {
+  const h = await setup(t);
+  const { itemId } = await h.tool(1, proposal);
+  const draft = await h.rpc('workPrepare', { ...owner, itemId });
+  const input = { ...owner, itemId, expectedItemRevision: draft.itemRevision, requestId: draft.requestId, request: composerRequest };
+  t.mock.method(h.threads, 'spawn', async () => { throw Error('lost ACK'); });
+  assert.equal((await h.call('workStart', input)).code, 'LAUNCH_UNCERTAIN');
+  h.reload();
+  // Inside the grace window the reconcile still reports uncertain.
+  assert.deepEqual(await h.rpc('workGet', { itemId }), { state: 'uncertain' });
+  // The operator recovery proves absence and fails the launch without waiting 120s.
+  assert.deepEqual(await h.rpc('workRecover', { itemId }), { state: 'failed' });
+  assert.equal(h.db.prepare('SELECT state FROM assistant_work_launches').get().state, 'failed');
+  assert.ok(h.invalidate.mock.calls.some(call => JSON.stringify(call.arguments[0]) === JSON.stringify(['today', 'inbox'])));
+  assert.deepEqual(await h.rpc('workGet', { itemId }), { state: 'failed' });
+  h.threads.spawn.mock.restore();
+  const relaunch = await h.rpc('workStart', { ...input, requestId: randomUUID(),
+    expectedItemRevision: (await h.item(itemId)).revision });
+  assert.equal(relaunch.reused, false);
+  assert.equal((await h.rpc('workGet', { itemId })).state, 'linked');
+
+  // A second lost ACK where BB did create the thread links after reload instead of failing.
+  const created = makeThread('thr_created_after_ack', { visibility: 'visible' });
+  const requestId = randomUUID();
+  t.mock.method(h.threads, 'spawn', async args => {
+    h.rows.push(created);
+    h.metadata.set(created.id, args.pluginMetadata);
+    throw Error('lost ACK');
+  });
+  assert.equal((await h.call('workStart', { ...owner, requestId, request: composerRequest })).code, 'LAUNCH_UNCERTAIN');
+  h.reload();
+  assert.deepEqual(await h.rpc('workRecover', { requestId }),
+    { state: 'linked', threadId: created.id, availability: 'active', canSpawnChild: true, resultItemId: null });
+});
+
+test('an absent manual launch auto-fails past the grace window and unblocks deleteProfile', async t => {
+  const h = await setup(t);
+  const { itemId } = await h.tool(1, proposal);
+  const draft = await h.rpc('workPrepare', { ...owner, itemId });
+  const input = { ...owner, itemId, expectedItemRevision: draft.itemRevision, requestId: draft.requestId, request: composerRequest };
+  t.mock.method(h.threads, 'spawn', async () => { throw Error('lost ACK'); });
+  assert.equal((await h.call('workStart', input)).code, 'LAUNCH_UNCERTAIN');
+  h.reload();
+  assert.deepEqual(await h.rpc('workGet', { itemId }), { state: 'uncertain' });
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run(h.root.id, assistantId);
+  h.root.archivedAt = 10;
+  // While the launch is still submitting, deletion stays blocked.
+  assert.equal((await h.call('deleteProfile', { id: assistantId, confirm: true })).code, 'LAUNCH_UNCERTAIN');
+  // Past the 120s manual grace window a clean absent reconcile auto-fails the launch.
+  h.db.prepare('UPDATE assistant_work_launches SET updated_at=?').run(Date.now() - 200_000);
+  assert.deepEqual(await h.rpc('workGet', { itemId }), { state: 'failed' });
+  assert.equal(h.db.prepare('SELECT state FROM assistant_work_launches').get().state, 'failed');
+  assert.ok(h.invalidate.mock.calls.some(call => JSON.stringify(call.arguments[0]) === JSON.stringify(['today', 'inbox'])));
+  assert.equal((await h.call('deleteProfile', { id: assistantId, confirm: true })).ok, true);
+});
+
+test('workRecover asks for confirmation when reconcile is ambiguous or unavailable', async t => {
+  const h = await setup(t);
+  const { itemId } = await h.tool(1, proposal);
+  const draft = await h.rpc('workPrepare', { ...owner, itemId });
+  const input = { ...owner, itemId, expectedItemRevision: draft.itemRevision, requestId: draft.requestId, request: composerRequest };
+  let meta;
+  t.mock.method(h.threads, 'spawn', async args => { meta = args.pluginMetadata; throw Error('lost ACK'); });
+  assert.equal((await h.call('workStart', input)).code, 'LAUNCH_UNCERTAIN');
+  h.reload();
+  for (const id of ['thr_maybe_a', 'thr_maybe_b']) {
+    h.rows.push(makeThread(id, { visibility: 'visible' }));
+    h.metadata.set(id, meta);
+  }
+  // Two candidate threads make the reconcile ambiguous: explicit confirmation is required.
+  assert.equal((await h.call('workRecover', { requestId: input.requestId })).code, 'LAUNCH_UNCERTAIN');
+  assert.equal((await h.call('workRecover', { requestId: input.requestId, confirm: false })).code, 'LAUNCH_UNCERTAIN');
+  // An SDK outage is unverifiable as well and also requires confirmation.
+  const list = t.mock.method(h.threads, 'list', async () => { throw Error('offline'); });
+  assert.equal((await h.call('workRecover', { itemId })).code, 'LAUNCH_UNCERTAIN');
+  list.mock.restore();
+  assert.deepEqual(await h.rpc('workRecover', { itemId, confirm: true }), { state: 'failed' });
+  assert.equal(h.db.prepare('SELECT state FROM assistant_work_launches').get().state, 'failed');
+  assert.deepEqual(await h.rpc('workGet', { itemId }), { state: 'failed' });
+});
+
 test('a stranded reservation can resume, unexpected spawn capabilities stay linked', async t => {
   const h = await setup(t);
   const { itemId } = await h.tool(0, event);

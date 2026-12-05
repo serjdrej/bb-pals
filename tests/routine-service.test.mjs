@@ -774,6 +774,37 @@ test('dry run returns a revision-specific urgent preview without writes or Autom
   assert.equal((await h.call('routineDryGet', { ...key(changed), ...job })).code, 'CONFLICT');
 });
 
+test('aborting a CLI dry run cancels the job and frees the concurrency slot at once', async t => {
+  const h = await fixture(t);
+  const row = unwrap(await h.create());
+  const other = unwrap(await h.create({ ...spec, name: 'Second watch' }));
+  const third = unwrap(await h.create({ ...spec, name: 'Third watch' }));
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  h.sample(async args => { started.resolve(); await gate.promise; return sample('v1')(args); });
+  // The CLI owns its dry-run job; hold its collect open so the job stays running.
+  const controller = new AbortController();
+  const cli = h.runCli(['routine', 'dry-run', assistantId, row.routineId, '--json'], { signal: controller.signal });
+  await started.promise;
+  const second = unwrap(await h.call('routineDryStart', cas(other)));
+  assert.equal((await h.call('routineDryStart', cas(third))).code, 'BUSY');
+  controller.abort();
+  const aborted = await cli;
+  assert.notEqual(aborted.exitCode, 0, aborted.stdout);
+  // dryCancel frees the slot immediately, while the suspended collect is still open.
+  const restarted = unwrap(await h.call('routineDryStart', cas(third)));
+  assert.ok(restarted.jobId);
+  assert.equal(unwrap(await h.call('routineDryGet', { ...key(third), ...restarted })).state, 'running');
+  gate.resolve();
+  for (let i = 0; i < 20; i += 1) {
+    await flush();
+    if (unwrap(await h.call('routineDryGet', { ...key(third), ...restarted })).state === 'done'
+      && unwrap(await h.call('routineDryGet', { ...key(other), ...second })).state === 'done') break;
+  }
+  assert.equal(unwrap(await h.call('routineDryGet', { ...key(other), ...second })).state, 'done');
+  assert.equal(unwrap(await h.call('routineDryGet', { ...key(third), ...restarted })).state, 'done');
+});
+
 test('tick rollback keeps snapshot, receipt and inbox unchanged when urgent queue insertion fails', async t => {
   const h = await fixture(t);
   const row = unwrap(await h.create());
@@ -867,7 +898,7 @@ for (const [tag, path] of [['lib@2.0.0', 'lib@2.0.0'], ['pkg/v1.0.0', 'pkg%2Fv1.
   });
 }
 
-test('detachDeletedRoot resets a ritual so a new root recreates it cleanly', async t => {
+test('detachDeletedRoot cleans the stale ritual automation so a new root recreates it cleanly', async t => {
   const h = await fixture(t, { root: true });
   const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summarize updates.' };
   const row = unwrap(await h.create(ritual));
@@ -876,7 +907,9 @@ test('detachDeletedRoot resets a ritual so a new root recreates it cleanly', asy
   h.thread.deletedAt = 500;
   const detached = await h.call('detachDeletedRoot', { id: assistantId });
   assert.equal(detached.ok, true, JSON.stringify(detached));
+  // Confirmed cleanup: disabled then deleted, then the binding is cleared.
   assert.equal(oldAutomation.enabled, false);
+  assert.ok(!h.records.has(row.automationId));
   const waiting = h.db.prepare('SELECT state,automation_id,external_fingerprint FROM assistant_routines WHERE id=?').get(row.routineId);
   assert.deepEqual({ ...waiting }, { state: 'waiting_root', automation_id: null, external_fingerprint: null });
 
@@ -893,5 +926,47 @@ test('detachDeletedRoot resets a ritual so a new root recreates it cleanly', asy
   assert.equal(recovered.state, 'ready');
   assert.notEqual(recovered.automationId, row.automationId);
   assert.equal(h.records.get(recovered.automationId).execution.targetThreadId, started.threadId);
-  assert.equal(h.records.size, 2);
+  assert.equal(h.records.size, 1);
+});
+
+test('root loss survives a restart with the stale binding until the old automation is confirmed gone', async t => {
+  const h = await fixture(t, { root: true });
+  const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summarize updates.' };
+  const row = unwrap(await h.create(ritual));
+  const oldAutomationId = row.automationId;
+  // External delete keeps failing: the binding must be preserved, the automation at least disabled.
+  h.overrides.automations_delete = () => { throw timeout(); };
+  h.thread.deletedAt = 500;
+  const detached = await h.call('detachDeletedRoot', { id: assistantId });
+  assert.equal(detached.ok, true, JSON.stringify(detached));
+  const stale = h.db.prepare('SELECT state,automation_id FROM assistant_routines WHERE id=?').get(row.routineId);
+  assert.deepEqual({ ...stale }, { state: 'waiting_root', automation_id: oldAutomationId });
+  const staleRecord = h.records.get(oldAutomationId);
+  assert.equal(staleRecord.enabled, false);
+  // Retry refuses to create a second Automation while the stale one is still bound.
+  assert.equal((await h.call('routineRetry', { ...key(row), requestId: rid() })).code, 'ROUTINE_UNCERTAIN');
+  h.reload();
+  await flush();
+  assert.equal(h.db.prepare('SELECT automation_id FROM assistant_routines WHERE id=?').get(row.routineId).automation_id, oldAutomationId);
+  assert.ok(h.records.has(oldAutomationId));
+  const spawn = h.threads.spawn;
+  h.threads.spawn = async input => {
+    const thread = await spawn(input);
+    Object.assign(thread, { providerId: 'codex', environmentId: 'env_new_root' });
+    return thread;
+  };
+  delete h.overrides.automations_delete;
+  const started = await h.call('start', { id: assistantId, request: composerRequest });
+  await flush();
+  const recovered = unwrap(await h.call('routineGet', key(row)));
+  assert.equal(recovered.state, 'ready');
+  assert.notEqual(recovered.automationId, oldAutomationId);
+  assert.equal(h.records.get(recovered.automationId).execution.targetThreadId, started.threadId);
+  // Zero orphans: the old Automation was deleted before the replacement existed.
+  assert.ok(!h.records.has(oldAutomationId));
+  assert.equal(h.records.size, 1);
+  const deleteAt = h.calls.reduce((last, c, i) =>
+    (c.method === 'automations_delete' && c.input.automationId === oldAutomationId) ? i : last, -1);
+  const createAt = h.calls.reduce((last, c, i) => c.method === 'automations_create' ? i : last, -1);
+  assert.ok(deleteAt >= 0 && createAt > deleteAt);
 });

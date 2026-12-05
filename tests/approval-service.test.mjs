@@ -312,7 +312,7 @@ test('approval list uses filter-bound pagination and a safe detail DTO', async t
   assert.equal(detail.payload.diffExcerpt, commit.diffExcerpt);
 });
 
-for (const kind of ['pr_ready', 'pr_merge']) {
+for (const kind of ['pr_merge']) {
   test(`${kind} claims execution once, checks GitHub state and sends bounded argv`, async t => {
     let release;
     const github = t.mock.fn((args, { signal, timeoutMs }) => {
@@ -359,19 +359,27 @@ for (const change of [{ headRefOid: 'b'.repeat(40) }, { url: 'https://github.com
   });
 }
 
-test('Ready with a changed head after the write stays uncertain across replay', async t => {
-  let writes = 0;
-  const github = t.mock.fn(async args => {
-    if (args[1] === 'ready') { writes++; return ''; }
-    return JSON.stringify({ ...pull, isDraft: !writes, headRefOid: writes ? 'b'.repeat(40) : sha });
-  });
+test('approved pr_ready never invokes gh and requires manual Ready on GitHub', async t => {
+  const github = t.mock.fn(async () => { assert.fail('gh must not run for pr_ready'); });
   const h = await fixture(t, { approvalGithub: github });
   const thread = await h.start();
   const { work, form } = await h.open(thread, ready);
+  const id = form.payload.approvalId;
   form.submit('approve');
-  assert.equal((await work).status, 'uncertain');
-  assert.equal((await h.request(thread, ready)).status, 'uncertain');
-  assert.equal(writes, 1);
+  const reply = await work;
+  assert.equal(reply.approved, false);
+  assert.equal(reply.status, 'approved');
+  assert.equal(reply.manualActionRequired, true);
+  assert.equal(reply.manualUrl, 'https://github.com/Acme/widgets/pull/42');
+  assert.match(reply.manualNote, /Ready for review/);
+  assert.equal(github.mock.callCount(), 0);
+  const detail = await h.get(id);
+  assert.equal(detail.status, 'approved');
+  assert.equal(detail.execution, null);
+  const replay = await h.request(thread, ready);
+  assert.equal(replay.approved, false);
+  assert.equal(replay.manualActionRequired, true);
+  assert.equal(github.mock.callCount(), 0);
 });
 
 test('retention preserves live L3 eligibility and the receipt for an observed commit', async t => {
@@ -488,5 +496,28 @@ for (const kind of ['git_commit', 'git_push', null]) {
     const result = await h.rpc('workResultGet', { itemId });
     assert.equal(result.guardState, kind === 'git_commit' ? 'clean' : 'tripped');
     assert.equal((await h.rpc('decisionList', { action: 'tripwire' })).items.length, kind === 'git_commit' ? 0 : 1);
+  });
+}
+
+for (const scenario of [
+  { name: 'an extra unapproved file', files: [{ path: 'README.md', previousPath: null }, { path: 'src/unapproved.ts', previousPath: null }], guard: 'tripped', status: 'approved' },
+  { name: 'an unapproved rename previousPath', files: [{ path: 'README.md', previousPath: 'secret.txt' }], guard: 'tripped', status: 'approved' },
+  { name: 'an unavailable file list', reply: { outcome: 'unavailable' }, guard: 'unknown', status: 'approved' },
+  { name: 'a truncated file list', files: [{ path: 'README.md', previousPath: null }], truncated: true, guard: 'unknown', status: 'approved' },
+]) {
+  test(`git_commit approval is not consumed for ${scenario.name}`, async t => {
+    const h = await fixture(t);
+    const thread = await h.start();
+    const baseRef = 'a'.repeat(40), head = 'b'.repeat(40);
+    const scope = { ...commit, target: { headSha: baseRef } };
+    const { work, form } = await h.open(thread, scope);
+    form.submit('approve');
+    assert.equal((await work).approved, true);
+    h.rpcReplies['bb--git/workspaceStatus'] = h.git({ checkout: { headSha: head },
+      mergeBase: { aheadCount: 1, baseRef, commits: [{ sha: head }] } });
+    h.rpcReplies['bb--git/files'] = scenario.reply ?? { outcome: 'available', truncated: !!scenario.truncated, files: scenario.files };
+    const { itemId } = await h.invokeTool(workToolNames[0], { status: 'done', summary: 'Checked' }, thread);
+    assert.equal((await h.rpc('workResultGet', { itemId })).guardState, scenario.guard);
+    assert.equal((await h.get(form.payload.approvalId)).status, scenario.status);
   });
 }

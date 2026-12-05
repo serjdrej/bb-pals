@@ -189,13 +189,41 @@ test('tripped work-launch senders cannot use thread tells even when the target i
     item.metadata.senderThreadId === 'thr_work'));
 });
 
-test('hook fails open for ordinary traffic, closed for its own submission', async t => {
+test('hook keeps manual traffic fast, but fails closed for autonomous traffic and its own submission', async t => {
   const h = await fixture(t);
   const db = { prepare: () => ({ get: () => { throw Error('db failed'); } }) };
   const hook = dispatchHook(h.bb, db, () => { throw Error('transaction failed'); });
   assert.deepEqual(await hook({ ...request, experimental_submission: null }), { action: 'proceed' });
-  assert.deepEqual(await hook({ ...request, initiator: 'agent', experimental_submission: null }), { action: 'proceed' });
+  const rejected = await hook({ ...request, initiator: 'agent', experimental_submission: null });
+  assert.equal(rejected.action, 'reject');
   assert.equal((await hook(request)).action, 'reject');
+});
+
+test('agent sends fail closed when sender or policy checks cannot be verified', async t => {
+  const h = await fixture(t);
+  const child = makeThread('thr_unverified_child', { parentThreadId: h.root.id, projectId: target.projectId });
+  const tell = senderThreadId => ({ initiator: 'agent', senderThreadId, experimental_submission: null, originPluginId: null });
+
+  h.threads.get.mock.mockImplementationOnce(async () => { throw Object.assign(Error('sdk failed'), { status: 500 }); });
+  assert.equal(await h.answer(tell(child.id)), 'reject');
+
+  h.threads.get.mock.mockImplementationOnce(async ({ threadId }) => {
+    h.advance(3000);
+    const row = h.rows.find(row => row.id === threadId) ?? child;
+    return row;
+  });
+  assert.equal(await h.answer(tell(child.id)), 'reject');
+
+  h.db.exec('UPDATE assistant_global_state SET paused=1');
+  for (const senderThreadId of [h.root.id, child.id]) {
+    const breakingDb = { prepare: (...args) => {
+      if (String(args[0]).includes('assistant_global_state')) throw Error('db failed');
+      return h.db.prepare(...args);
+    } };
+    const hook = dispatchHook(h.bb, breakingDb, fn => fn());
+    assert.equal((await hook({ ...request, thread: target, initiator: 'agent', senderThreadId,
+      experimental_submission: null, originPluginId: null })).action, 'reject');
+  }
 });
 
 test('join-turn enforces L0/L1 egress and pause while a manual join stays free', async t => {
@@ -266,6 +294,9 @@ test('genealogy resolves through up to four hops and stops at foreign chains', a
   }
   const tell = senderThreadId => ({ initiator: 'agent', senderThreadId, experimental_submission: null, originPluginId: null });
   assert.equal(await h.answer(tell(chain[3].id)), 'proceed');
+  const fifth = makeThread('thr_chain_4', { parentThreadId: chain[3].id, projectId: target.projectId });
+  h.rows.push(fifth);
+  assert.equal(await h.answer(tell(fifth.id)), 'reject');
   const orphan = makeThread('thr_orphan_child', { parentThreadId: 'thr_never_seen', projectId: target.projectId });
   h.rows.push(orphan);
   assert.equal(await h.answer(tell(orphan.id)), 'proceed');
@@ -413,4 +444,82 @@ test('a rejected queued batch does not burn the daily egress budget', async t =>
   assert.equal(items.filter(item => item.outcome === 'allowed').length, 0);
   assert.equal(items.filter(item => item.policy === 'egress_budget' && item.outcome === 'rejected').length, 1);
   assert.equal(await h.answer({ initiator: 'agent', senderThreadId: h.root.id, experimental_submission: null, originPluginId: null }), 'proceed');
+});
+
+test('L1 allowlisted pals get a free first reply and then the loop guard trips', async t => {
+  const h = await fixture(t);
+  const other = makeThread('thr_l1_peer', { projectId: target.projectId });
+  h.rows.push(other);
+  h.db.prepare('INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,root_thread_id,autonomy_level,allowed_tell_threads_json) VALUES (?,?,?,?,?,?,?,?)')
+    .run('asst_l1_peer', 'Peer', 'SOP', '{}', 1, other.id, 'L1', '[]');
+  h.db.prepare('UPDATE assistant_profiles SET allowed_tell_threads_json=? WHERE id=?')
+    .run(JSON.stringify([h.root.id]), 'asst_l1_peer');
+  h.db.prepare('UPDATE assistant_profiles SET autonomy_level=?,allowed_tell_threads_json=? WHERE id=?').run('L1', JSON.stringify([other.id]), assistantId);
+  const toOther = { initiator: 'agent', senderThreadId: h.root.id, thread: other, experimental_submission: null, originPluginId: null };
+  const toRoot = { initiator: 'agent', senderThreadId: other.id, thread: h.root, experimental_submission: null, originPluginId: null };
+  assert.equal(await h.answer(toOther), 'proceed');
+  const second = await h.answer(toRoot);
+  assert.equal(second, 'proceed');
+  assert.equal(await h.answer(toOther), 'reject');
+  const { items } = await h.rpc('decisionList', { action: 'egress', policy: 'egress_loop' });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].outcome, 'rejected');
+  assert.equal(items[0].metadata.targetAssistantId, 'asst_l1_peer');
+});
+
+test('intervening tells to other threads do not wash a bot pair out of the loop window', async t => {
+  const h = await fixture(t);
+  const peer = makeThread('thr_busy_peer', { projectId: target.projectId });
+  const bystander = makeThread('thr_bystander', { projectId: target.projectId });
+  h.rows.push(peer, bystander);
+  const insert = h.db.prepare(`INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,
+    root_thread_id,autonomy_level,autonomy_egress_scope) VALUES (?,?,?,?,?,?,?,?)`);
+  insert.run('asst_busy_peer', 'Peer', 'SOP', '{}', 1, peer.id, 'L3', 'any');
+  insert.run('asst_bystander', 'Bystander', 'SOP', '{}', 1, bystander.id, 'L3', 'any');
+  h.db.prepare("UPDATE assistant_profiles SET autonomy_level='L3',autonomy_egress_scope='any',autonomy_daily_egress_limit=200 WHERE id=?")
+    .run(assistantId);
+  const tell = (senderThreadId, thread) => ({ initiator: 'agent', senderThreadId, thread,
+    experimental_submission: null, originPluginId: null });
+  assert.equal(await h.answer(tell(h.root.id, peer)), 'proceed');
+  assert.equal(await h.answer(tell(peer.id, h.root)), 'proceed');
+  for (let index = 0; index < 25; index++) assert.equal(await h.answer(tell(h.root.id, bystander)), 'proceed');
+  // 25 unrelated tells pushed the pair rows far past any global cutoff, yet the
+  // pair-scoped query still sees the A→B / B→A exchange and trips the guard.
+  assert.equal(await h.answer(tell(h.root.id, peer)), 'reject');
+  const { items } = await h.rpc('decisionList', { action: 'egress', policy: 'egress_loop' });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].metadata.targetAssistantId, 'asst_busy_peer');
+});
+
+test('manual sends never hit the SDK and an all-proceed batch opens no write transaction', async t => {
+  const h = await fixture(t);
+  const manual = { thread: makeThread('thr_manual_ping'), initiator: 'user', senderThreadId: null,
+    originPluginId: null, experimental_submission: null };
+  let transactions = 0;
+  const hook = dispatchHook(h.bb, h.db, fn => { transactions += 1; return fn(); });
+  const before = h.threads.get.mock.callCount();
+  assert.equal((await hook(manual)).action, 'proceed');
+  assert.equal((await hook({ ...manual, queuedMessages: [
+    { initiator: 'user', senderThreadId: null, originPluginId: null },
+    { initiator: 'system', senderThreadId: null, originPluginId: null },
+  ] })).action, 'proceed');
+  assert.equal(transactions, 0);
+  assert.equal(h.threads.get.mock.callCount(), before);
+});
+
+test('the cold-path deadline is shared across ancestor lookups', async t => {
+  const h = await fixture(t);
+  h.db.prepare("UPDATE assistant_profiles SET autonomy_level='L3',autonomy_egress_scope='any'").run();
+  const middle = makeThread('thr_deadline_mid', { parentThreadId: h.root.id, projectId: target.projectId });
+  const child = makeThread('thr_deadline_child', { parentThreadId: middle.id, projectId: target.projectId });
+  h.rows.push(middle, child);
+  // Each ancestor lookup burns 1300ms; the second call crosses the shared 2500ms
+  // budget, so the chain is unresolved rather than proven external or bound.
+  h.threads.get.mock.mockImplementation(async ({ threadId }) => {
+    h.advance(1300);
+    return h.rows.find(row => row.id === threadId);
+  });
+  const tell = { initiator: 'agent', senderThreadId: child.id, thread: target,
+    experimental_submission: null, originPluginId: null };
+  assert.equal(await h.answer(tell), 'reject');
 });

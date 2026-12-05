@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useRef, useState, type ReactNode } from 'react';
-import { experimental_Diff as Diff, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
+import { experimental_Diff as Diff, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, UrlLink, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
 import { approvalFormPayload, assistantsRpc, type ApprovalFormPayload, type ApprovalParameters, type RpcInput } from '../rpc.ts';
 import type { MessageKey } from '../i18n.ts';
 import { approvalDiffPatch, approvalFormSubmission, approvalTargetDetails, fullTime } from '../ui-logic.ts';
@@ -36,6 +36,12 @@ export function ActionApprovalCard({ payload, expiresAt, showTarget = true, chil
   return <section lang={locale} className="assistants-approval" aria-label={t('approvalRequest')}>
     <header><strong>{title}</strong></header>
     {showTarget && <ActionApprovalTarget payload={payload} />}
+    {payload.kind === 'pr_ready' && payload.target?.repo && payload.target.prNumber && <p role="note" className="assistants-hint">
+      {t('manualPrReadyNote')}{' '}
+      <UrlLink href={`https://github.com/${payload.target.repo}/pull/${payload.target.prNumber}`} target="_blank" rel="noreferrer">
+        {t('openPullRequest')}
+      </UrlLink>
+    </p>}
     <div><strong>{t('plan')}</strong><ol>{plan.map((step, index) => <li key={index}>{step}</li>)}</ol></div>
     {!!files?.length && <details><summary>{t('affectedFiles', { count: files.length })}</summary>
       <ul>{files.map((file, index) => <li key={index}><code>{file}</code></li>)}</ul>

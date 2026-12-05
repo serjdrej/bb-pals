@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { automaticAvatar, resolveAvatarDisplay } from '../avatars.ts';
 import { assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
-import { harness, makeThread, migrate } from './server-fixture.mjs';
+import { flush, harness, makeThread, migrate } from './server-fixture.mjs';
 import { storageMigrations } from '../storage-migrations.ts';
 import { autonomyToolNames, rootToolNames } from '../work-roles.ts';
+import { fingerprint } from '../routine-service.ts';
 
 const otherId = 'asst_86ad98cd-9d69-4553-9a85-062445b97bf7';
 
@@ -1112,16 +1113,17 @@ test('deleteProfile reports LAUNCH_UNCERTAIN for an in-flight launch and skips e
   assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 1);
 });
 
-test('thread.delete_finalize detaches the root binding, pauses routines and proceeds', async t => {
+test('thread.delete_finalize detaches the root binding, preserves routine bindings, and proceeds', async t => {
   const rows = [];
-  const paused = [];
+  const externalCalls = [];
   const automation = ({ automationId, projectId }) => ({ id: automationId, projectId, name: 'Routine', enabled: false,
     trigger: { triggerType: 'once', runAt: 1 },
     execution: { mode: 'script', script: 'echo ok', timeoutMs: 120000, workingDirectory: { type: 'automation-storage' } },
     origin: 'agent', createdByThreadId: null, nextRunAt: null, lastRunAt: null, runCount: 0,
     lastRunStatus: null, lastRunThreadId: null, lastError: null, createdAt: 1, updatedAt: 1 });
   const h = harness(t, { rows, legacy: true, rpcReplies: {
-    'automations/automations_pause': async ({ input }) => { paused.push(input); return automation(input); },
+    'automations/automations_pause': async ({ input }) => { externalCalls.push(input); return automation(input); },
+    'automations/automations_delete': async ({ input }) => { externalCalls.push(input); return { ok: true }; },
   } });
   const root = makeThread('thr_doomed_root');
   rows.push(root);
@@ -1140,11 +1142,16 @@ test('thread.delete_finalize detaches the root binding, pauses routines and proc
   const row = h.db.prepare('SELECT root_thread_id,root_start_nonce FROM assistant_profiles WHERE id=?').get(assistantId);
   assert.equal(row.root_thread_id, null);
   assert.equal(row.root_start_nonce, null);
+  // Bindings stay tracked — external cleanup is deferred to background reconcile.
   assert.deepEqual(h.db.prepare(`SELECT id,state,automation_id,external_fingerprint FROM assistant_routines ORDER BY id`).all().map(row => ({ ...row })), [
-    { id: 'rt_ritual', state: 'waiting_root', automation_id: null, external_fingerprint: null },
+    { id: 'rt_ritual', state: 'waiting_root', automation_id: 'auto_ritual', external_fingerprint: 'fp' },
     { id: 'rt_watch', state: 'ready', automation_id: 'auto_watch', external_fingerprint: 'fp' },
   ]);
-  assert.deepEqual(paused.map(input => input.automationId).sort(), ['auto_ritual', 'auto_watch']);
+  await flush();
+  // With the external Automations API unreachable, cleanup kept the binding —
+  // and the hook itself ran no external mutation (they were all skipped/failed).
+  assert.equal(h.db.prepare('SELECT automation_id FROM assistant_routines WHERE id=?').get('rt_ritual').automation_id, 'auto_ritual');
+  assert.deepEqual(externalCalls, []);
   const launch = h.db.prepare('SELECT observe_state,observe_revision,idle_due_at FROM assistant_work_launches WHERE request_id=?').get('wl');
   assert.deepEqual({ ...launch }, { observe_state: 'gone', observe_revision: 4, idle_due_at: null });
   assert.equal(h.db.prepare('SELECT state FROM assistant_interviews WHERE interview_id=?').get('iv').state, 'archived');
@@ -1168,4 +1175,65 @@ test('detachDeletedRoot unbinds a gone root and refuses a live one', async t => 
   h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run(live.id, assistantId);
   assert.equal((await h.call('detachDeletedRoot', { id: assistantId, expectedRootId: live.id })).code, 'CONFLICT');
   assert.equal((await h.call('detachDeletedRoot', { id: assistantId, expectedRootId: 'thr_other' })).code, 'TARGET_CHANGED');
+});
+
+test('deleteProfile refuses when a routine automation was manually repointed to another thread', async t => {
+  const record = automationRecord('auto_rep', 'proj_test', { execution: agentExecution('thr_other') });
+  const deletes = [];
+  const h = harness(t, { legacy: true, rpcReplies: {
+    'automations/automations_get': async () => record,
+    'automations/automations_delete': async ({ input }) => { deletes.push(input); return { ok: true }; },
+  } });
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run('thr_archived_root', assistantId);
+  h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,automation_id,state,external_fingerprint,revision,created_at,updated_at)
+    VALUES ('rt_rep','${assistantId}','ritual','proj_test','auto_rep','ready',?,0,1,1)`).run(fingerprint(record));
+  const result = await h.call('deleteProfile', { id: assistantId, confirm: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'CONFLICT');
+  assert.deepEqual(deletes, []);
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 1);
+  assert.equal(h.db.prepare('SELECT automation_id FROM assistant_routines WHERE id=?').get('rt_rep').automation_id, 'auto_rep');
+});
+
+test('deleteProfile refuses while a legacy-bound automation exists (detach first)', async t => {
+  const h = harness(t, { legacy: true });
+  h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,automation_id,state,revision,created_at,updated_at)
+    VALUES ('rt_legacy','${assistantId}','legacy','proj_test','auto_legacy','ready',0,1,1)`).run();
+  const result = await h.call('deleteProfile', { id: assistantId, confirm: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'CONFLICT');
+  const automationMutations = h.plugins.callRpc.mock.calls
+    .filter(call => call.arguments[0].pluginId === 'automations' && call.arguments[0].method !== 'automations_list');
+  assert.deepEqual(automationMutations, []);
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 1);
+});
+
+test('deleteProfile aborts and preserves local state when the external automation delete fails', async t => {
+  const record = automationRecord('auto_del', 'proj_test', { execution: agentExecution('thr_archived_root') });
+  const h = harness(t, { legacy: true, rpcReplies: {
+    'automations/automations_get': async () => record,
+    'automations/automations_pause': async () => { record.enabled = false; return record; },
+    'automations/automations_delete': async () => { throw Object.assign(new Error('server error'), { status: 500 }); },
+  } });
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run('thr_archived_root', assistantId);
+  h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,automation_id,state,external_fingerprint,revision,created_at,updated_at)
+    VALUES ('rt_del','${assistantId}','ritual','proj_test','auto_del','ready',?,0,1,1)`).run(fingerprint(record));
+  const result = await h.call('deleteProfile', { id: assistantId, confirm: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'INTERNAL');
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 1);
+  const routine = h.db.prepare('SELECT state,automation_id FROM assistant_routines WHERE id=?').get('rt_del');
+  assert.equal(routine.automation_id, 'auto_del');
+});
+
+test('deleteProfile refuses while an autonomous linked work thread is still active', async t => {
+  const h = harness(t, { legacy: true });
+  h.db.prepare(`INSERT INTO assistant_work_launches(request_id,assistant_id,kind,project_id,request_hash,state,thread_id,observe_state,created_at,updated_at)
+    VALUES ('wl_active','${assistantId}','launched-thread','proj_test','hash','linked','thr_work','working',1,1)`).run();
+  const result = await h.call('deleteProfile', { id: assistantId, confirm: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'BUSY');
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 1);
+  h.db.exec("UPDATE assistant_work_launches SET observe_state='settled_idle', settled_at=2 WHERE request_id='wl_active'");
+  assert.equal((await h.call('deleteProfile', { id: assistantId, confirm: true })).ok, true);
 });

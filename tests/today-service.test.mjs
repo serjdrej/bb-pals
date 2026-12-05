@@ -329,3 +329,30 @@ test('archiving working threads removes them from active work on the local dashb
   await h.emit('thread.unarchived', { thread });
   assert.equal((await h.rpc('todayGet')).activeWork[0].threadId, thread.id);
 });
+
+test('pending routine operations resolve through the routine_pending_op partial index', async t => {
+  const h = fixture(t);
+  const routineId = addRoutine(h.db, 9, 'ready');
+  h.db.prepare(`INSERT INTO assistant_routine_ops(request_id,routine_id,action,input_hash,intent_json,state,result_json,created_at,updated_at)
+    VALUES ('op_done',?,'tick','hash','{}','done','{}',?,?)`).run(routineId, now - day, now - day);
+  // The partial index only helps queries whose predicate is covered by
+  // `state IN ('pending','uncertain')`; keep every call site in that shape.
+  const correlated = `o.routine_id=r.id AND o.state IN ('pending','uncertain') AND o.state='uncertain'`;
+  const queries = [
+    ['today', `SELECT r.id FROM assistant_routines r
+      WHERE EXISTS(SELECT 1 FROM assistant_routine_ops o WHERE ${correlated})`, []],
+    ['routineBadges', `SELECT r.id, EXISTS(SELECT 1 FROM assistant_routine_ops o WHERE ${correlated}) AS uncertain
+      FROM assistant_routines r WHERE r.state NOT IN ('detached','deleted')`, []],
+    ['unfinished', `SELECT * FROM assistant_routine_ops WHERE routine_id=? AND state IN ('pending','uncertain')`, [routineId]],
+    ['hasPendingForAssistant', `SELECT 1 FROM assistant_routine_ops o JOIN assistant_routines r ON r.id=o.routine_id
+      WHERE r.assistant_id=? AND o.state IN ('pending','uncertain') LIMIT 1`, [assistantId]],
+    ['busyRoutine', `SELECT 1 FROM assistant_routine_ops WHERE routine_id=? AND state IN ('pending','uncertain')`, [routineId]],
+  ];
+  for (const [name, sql, args] of queries) {
+    const plan = h.db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...args);
+    assert.ok(plan.some(row => row.detail.startsWith('SEARCH') && row.detail.includes('routine_pending_op')),
+      `${name} must SEARCH routine_pending_op: ${JSON.stringify(plan)}`);
+    assert.ok(!plan.some(row => /^SCAN\s+(o|assistant_routine_ops)\b/.test(row.detail)),
+      `${name} must not SCAN assistant_routine_ops: ${JSON.stringify(plan)}`);
+  }
+});

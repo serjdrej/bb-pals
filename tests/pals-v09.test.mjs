@@ -87,10 +87,10 @@ const oid = value => value.repeat(40).slice(0, 40);
 const pullNode = (number, state = 'OPEN', patch = {}) => ({ number, state, url: `https://github.com/${repo}/pull/${number}`,
   headRefOid: oid('a'), reviewDecision: null, reviews: { nodes: [] },
   statusCheckRollup: { contexts: { nodes: [] } }, mergedAt: null, closedAt: null,
-  updatedAt: '2025-01-01T00:00:00.000Z', ...patch });
+  updatedAt: '2025-01-01T00:00:00.000Z', createdAt: '2024-12-31T00:00:00.000Z', ...patch });
 const pullState = (number, patch = {}) => ({ state: 'OPEN', url: `https://github.com/${repo}/pull/${number}`,
   head: oid('a'), reviewDecision: '', changesRequested: [], failures: [], mergedAt: null, closedAt: null,
-  updatedAt: '2025-01-01T00:00:00.000Z', ...patch });
+  updatedAt: '2025-01-01T00:00:00.000Z', createdAt: '2024-12-31T00:00:00.000Z', ...patch });
 function payload({ release = null, tags = [], head = oid('b'), commits = [], pulls = [] } = {}) {
   return { data: { repository: {
     latestRelease: release, refs: { nodes: tags.map(name => ({ name, target: { oid: oid('c') } })) },
@@ -131,10 +131,10 @@ test('watcher v2 snapshots parse and produce tag, branch and repository PR alert
     tags: { [repo]: [...previous.tags[repo], { tag: 'v2', url: `https://github.com/${repo}/releases/tag/v2` }] },
     branches: { [`${repo}@main`]: { headOid: headNew, url: `https://github.com/${repo}/tree/main`,
       commits: [{ oid: headNew, subject: 'new work' }] } },
-    repoPulls: { [repo]: { 7: pullState(7, { head: oid('3') }) } } };
+    repoPulls: { [repo]: { 7: pullState(7, { head: oid('3'), createdAt: '2025-01-01T12:00:00.000Z' }) } } };
   assert.deepEqual(parseEngineSnapshot(JSON.stringify(previous)).schemaVersion, 2);
-  assert.deepEqual(compareV2Maps(previous, previous, 't'), []);
-  assert.deepEqual(compareV2Maps(current, previous, 't').map(event => event.kind).sort(),
+  assert.deepEqual(compareV2Maps(previous, previous, previous.checkedAt), []);
+  assert.deepEqual(compareV2Maps(current, previous, previous.checkedAt).map(event => event.kind).sort(),
     ['branch_commits', 'pr_opened', 'tag']);
 });
 
@@ -219,7 +219,7 @@ test('watcher v2 full collect-parse-compare-inbox pipeline emits each repo PR tr
   ] } };
   const firstPayload = payload({ pulls: [open(8, h8), open(9, h9), open(10, h10), open(11, h11)] });
   const secondPayload = payload({ pulls: [
-    open(7, h7), open(8, h8),
+    open(7, h7, { createdAt: '2025-01-01T12:00:00.000Z' }), open(8, h8),
     open(9, h9, { reviewDecision: 'CHANGES_REQUESTED', reviews: changedReviews }),
     open(10, h10, { statusCheckRollup: failedChecks }),
     pullNode(11, 'MERGED', { headRefOid: h11, mergedAt: '2025-01-02T00:00:00.000Z',
@@ -438,4 +438,38 @@ test('watcher v2 catalog reports targetCount and matches each target kind', asyn
   assert.deepEqual(await matches({ projectId: 'proj_test', repo: 'owner/pull', number: 7 }), [id('pull')]);
   assert.deepEqual(await matches({ projectId: 'proj_test', repo: 'owner/repo-pull' }), [id('repoPull')]);
   assert.deepEqual(await matches({ projectId: 'proj_test', repo: 'owner/repo-pull', number: 99 }), [id('repoPull')]);
+});
+
+test('an old open PR re-entering the top 15 stays silent while a truly new one emits pr_opened', () => {
+  const previous = { schemaVersion: 2, checkedAt: '2025-01-02T00:00:00.000Z', lastAlertAt: null,
+    releases: {}, pulls: {}, tags: {}, branches: {}, repoPulls: { [repo]: {} } };
+  const current = { ...previous, checkedAt: '2025-01-03T00:00:00.000Z',
+    repoPulls: { [repo]: {
+      // Created before the previous check: it re-entered the 15-PR window after an update, not opened.
+      5: pullState(5, { createdAt: '2024-01-01T00:00:00.000Z', updatedAt: '2025-01-03T00:00:00.000Z' }),
+      6: pullState(6, { createdAt: '2025-01-02T12:00:00.000Z' }),
+      7: pullState(7) } } };
+  const events = compareWatch(parseEngineSnapshot(JSON.stringify(previous)), parseEngineSnapshot(JSON.stringify(current)));
+  assert.deepEqual(events.map(({ event }) => [event.kind, event.object.number]), [['pr_opened', 6]]);
+});
+
+test('v1 and v2 watcher paths emit identical inbox keys for the same PR transition', () => {
+  const ref = `${repo}#7`;
+  const base = pullState(7);
+  const v1 = (pull, checkedAt) => ({ schemaVersion: 1, checkedAt, lastAlertAt: null,
+    release: { tag: 'v1', url: 'https://github.com/get-bb/bb/releases/tag/v1' }, pulls: { [ref]: pull } });
+  const v2 = (pull, checkedAt) => ({ schemaVersion: 2, checkedAt, lastAlertAt: null,
+    releases: { [repo]: null }, pulls: {}, tags: {}, branches: {}, repoPulls: { [repo]: { 7: pull } } });
+  const keys = after => {
+    const one = compareWatch(v1(base, '2025-01-02T00:00:00.000Z'), v1(after, '2025-01-03T00:00:00.000Z'));
+    const two = compareWatch(v2(base, '2025-01-04T00:00:00.000Z'), v2(after, '2025-01-05T00:00:00.000Z'));
+    assert.equal(one.length, 1);
+    assert.equal(two.length, 1);
+    assert.equal(two[0].event.kind, one[0].event.kind);
+    assert.equal(watchInboxEvent(two[0].event, two[0].transitionId).key,
+      watchInboxEvent(one[0].event, one[0].transitionId).key);
+  };
+  keys(pullState(7, { state: 'MERGED', mergedAt: '2025-01-03T10:00:00.000Z', updatedAt: '2025-01-03T10:00:00.000Z' }));
+  keys(pullState(7, { state: 'CLOSED', closedAt: '2025-01-03T11:00:00.000Z', updatedAt: '2025-01-03T11:00:00.000Z' }));
+  keys(pullState(7, { reviewDecision: 'CHANGES_REQUESTED', updatedAt: '2025-01-03T12:00:00.000Z' }));
 });

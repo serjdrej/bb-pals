@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'rea
 import { experimental_searchPickerOptions, experimental_useRpcQuery, experimental_useSidebarThreads, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { autonomyRanks, effectiveLevel } from '../autonomy-policy.ts';
 import { assistantsRpc, tellThreadIdPattern, type AutonomyPolicy, type RpcData } from '../rpc.ts';
-import { autonomySaveInput } from '../ui-logic.ts';
+import { autonomySaveInput, latestSettings, settingsDraftReset } from '../ui-logic.ts';
 import { formatClock } from '../i18n.ts';
 
 type Settings = RpcData<'autonomyGet'>;
@@ -68,7 +68,7 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
   const threadsById = useMemo(() => new Map(sidebar.threads.map(thread => [thread.id, thread])), [sidebar.threads]);
   const projectsById = useMemo(() => new Map(sidebar.projects.map(project => [project.id, project.name])), [sidebar.projects]);
   const hostsById = useMemo(() => new Map(hosts.map(host => [host.id, host.name])), [hosts]);
-  const latest = saved && saved.autonomyRevision > settings.autonomyRevision ? saved : settings;
+  const latest = latestSettings(saved, settings, saved?.autonomyRevision, settings.autonomyRevision);
   const draft = edits ?? asDraft(latest);
   const pickerThreads = sidebar.threads.filter(thread => !thread.isHidden && !draft.allowedTellThreads.includes(thread.id));
   const threadOptions = experimental_searchPickerOptions({
@@ -88,13 +88,20 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
     }).slice(0, 4), [quotaRows, settings.availability.hostId]);
   const dirty = edits !== undefined || threadInput.trim() !== '';
   const lastReset = useRef(resetSignal);
+  function resetDraft() {
+    const reset = settingsDraftReset(null);
+    setEdits(reset.edits);
+    setSaved(reset.saved);
+    setConflict(reset.conflict);
+    retry.current = null;
+    setThreadInput('');
+    setError(reset.error);
+    setNotice(reset.notice);
+  }
   useEffect(() => {
     if (lastReset.current === resetSignal) return;
     lastReset.current = resetSignal;
-    setEdits(undefined);
-    setThreadInput('');
-    setError('');
-    setNotice('');
+    resetDraft();
   }, [resetSignal]);
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -336,11 +343,9 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
       <button type="submit" className="assistants-button assistants-primary"
         disabled={busy || conflict !== null || (promotion && (!draft.confirm || Boolean(warning)))}>{t('save')}</button>
       {conflict !== null && <button type="button" className="assistants-button" onClick={() => {
-        if (latest.autonomyRevision < conflict) { void refetch(); return; }
-        setEdits(undefined);
-        setConflict(null);
-        setError('');
-      }}>{latest.autonomyRevision < conflict ? t('refreshData') : t('loadCurrentSettings')}</button>}
+        resetDraft();
+        void refetch();
+      }}>{t('loadCurrentSettings')}</button>}
     </div>
     {notice && <p role="status" className="assistants-hint">{notice}</p>}
     {error && <p role="alert" className="assistants-error">{error}</p>}

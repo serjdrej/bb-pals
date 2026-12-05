@@ -17,6 +17,21 @@ export function sessionApplyInput(assistantId: string, expectedDigest: string, r
   return { assistantId, expectedDigest, mode: 'clear', requestId, confirm: true };
 }
 
+export type SettingsDraftReset<C> = { edits: undefined; saved: undefined; conflict: C; error: ''; notice: '' };
+
+// Discard and the conflict reload button share one reset: local edits, the last
+// saved snapshot, the conflict flag and both status lines all clear together.
+export function settingsDraftReset<C>(conflict: C): SettingsDraftReset<C> {
+  return { edits: undefined, saved: undefined, conflict, error: '', notice: '' };
+}
+
+// A locally saved snapshot only wins while it is strictly newer than the settings
+// revision the server returned; an equal or older snapshot must never mask a refetch.
+export function latestSettings<Saved, Current>(saved: Saved | undefined, current: Current,
+  savedRevision: number | undefined, currentRevision: number): Saved | Current {
+  return saved !== undefined && savedRevision !== undefined && savedRevision > currentRevision ? saved : current;
+}
+
 export function approvalTargetDetails({ kind, target }: ApprovalParameters, locale: Locale = 'ru') {
   return [target?.repo, target?.prNumber === undefined ? null : '#' + target.prNumber, target?.ref, target?.headSha,
     kind === 'pr_merge' ? target?.mergeMethod ?? 'squash' : kind === 'pr_ready' ? t(locale, 'withoutMerging') : null]

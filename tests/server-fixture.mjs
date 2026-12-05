@@ -239,7 +239,8 @@ export async function autonomyFixture(t, { level = 'L2', maxParallel = 2, approv
     environments: { get: async ({ environmentId }) => environment(environmentId) },
   };
   let at = Date.now(), next = 0;
-  const rpcReplies = { 'bb--git/workspaceStatus': git(), 'bb--github-pr-status/refresh': { ok: true } };
+  const rpcReplies = { 'bb--git/workspaceStatus': git(), 'bb--github-pr-status/refresh': { ok: true },
+    'bb--git/files': { outcome: 'available', truncated: false, files: [{ path: 'README.md', previousPath: null }] } };
   const h = harness(t, { legacy: true, rows, metadata, sdk, rpcReplies, locale, observerOptions: { now: () => at, approvalGithub } });
   await h.call('list');
   h.db.prepare("UPDATE assistant_profiles SET autonomy_level=?,push_timezone='UTC'").run(level);
