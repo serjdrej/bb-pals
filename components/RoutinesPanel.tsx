@@ -275,7 +275,7 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
 
   return <article className="assistants-watch-section assistants-routine-card">
     <div className="assistants-routine-heading">
-      <h3><span className="assistants-status-dot" data-tone={row.health || row.state === 'failed' || row.state === 'uncertain' ? 'error' : !enabled ? 'paused' : row.state === 'ready' ? 'ready' : 'muted'} /></h3><span className="assistants-hint">{t(kinds[row.kind])} · {state}</span>
+      <h3><span className="assistants-status-dot" data-tone={row.health || row.state === 'failed' || row.state === 'uncertain' ? 'error' : !enabled ? 'paused' : row.state === 'ready' ? 'ready' : 'muted'} aria-hidden="true" />{name}</h3><span className="assistants-hint">{t(kinds[row.kind])} · {state}</span>
     </div>
     <dl className="assistants-watch-meta">
       <div><dt>{t('schedule')}</dt><dd>{trigger ? watchSchedule(trigger, locale) : t('unlinked')}</dd></div>
@@ -301,8 +301,8 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
           onClick={() => void action.run(['retry', row.revision, row.pendingRequestId], id =>
             rpc.call('routineRetry', routineInputs.retry(row, id)))}>{row.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
       <Popover>
-        <PopoverTrigger asChild><button type="button" className="assistants-button assistants-quiet" aria-label={t('moreFilters')}>…</button></PopoverTrigger>
-        <PopoverContent className="assistants-routine-menu">
+        <PopoverTrigger asChild><button type="button" className="assistants-button assistants-quiet" aria-label={t('moreActions')}>…</button></PopoverTrigger>
+        <PopoverContent className="assistants-routine-menu assistants-overlay-tokens">
           {has('open_root') && <button type="button" className="assistants-button assistants-quiet" onClick={onOpenRoot}>
             {profile.threadId ? t('openChat') : t('openFirstChat')}</button>}
           {!profile.archived && has('update') && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy || !!editing}

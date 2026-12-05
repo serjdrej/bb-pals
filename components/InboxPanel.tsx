@@ -1,8 +1,8 @@
 import { useLocale } from './LocaleContext.tsx';
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { experimental_usePluginId, experimental_useRpcQuery, UrlLink, useBbNavigate, useRpc, type PluginSidebarThread } from '@get-bb/plugin-sdk/app';
+import { useId, useRef, useState, type ReactNode } from 'react';
+import { experimental_useRpcQuery, UrlLink, useBbNavigate, useRpc, type PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { toast } from 'sonner';
-import { assistantsRpc, type AssistantProfile, type InboxItem, type RpcInput } from '../rpc.ts';
+import { assistantsRpc, type AssistantProfile, type InboxItem, type RpcData, type RpcInput } from '../rpc.ts';
 import { fullTime, inboxTabLabels, relativeTime, snoozeOptions, workThreadStatus } from '../ui-logic.ts';
 import { useInboxWakeup, useVisiblePolling } from '../use-visible-polling.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
@@ -86,27 +86,17 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
   const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const navigate = useBbNavigate();
-  const pluginId = experimental_usePluginId();
   const id = useId();
-  const [snoozingAt, setSnoozingAt] = useState<number>();
-  const snooze = snoozingAt === undefined ? undefined : snoozeOptions(snoozingAt, locale);
-  const [choice, setChoice] = useState(0);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const snoozeOpener = useRef<HTMLButtonElement>(null);
-  const snoozeField = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const workResult = item.kind === 'work_result';
   const sourceThread = !workResult && item.sourceRef.kind === 'chat' ? profile?.threadId : null;
   const sourceUrl = !workResult && item.sourceRef.kind === 'github' ? item.sourceRef.url :
-    sourceThread && '/plugins/' + encodeURIComponent(pluginId) + '/pals/' + encodeURIComponent(item.assistantId);
+    sourceThread && navigate.experimental_threadHref(sourceThread);
   const stateAction = item.status === 'snoozed' ? 'unsnooze' : item.status === 'resolved' ? 'reopen' : 'resolve';
   const stateLabel = { resolve: t('close'), unsnooze: t('returnNow'), reopen: t('reopen') }[stateAction];
-
-  useLayoutEffect(() => {
-    if (snoozingAt !== undefined) snoozeField.current?.focus();
-  }, [snoozingAt]);
 
   async function change(action: RpcInput<'inboxSetState'>['action'], until?: number) {
     if (pending.current) return;
@@ -123,7 +113,6 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
         } else setError(rpcMessage(result));
         return;
       }
-      setSnoozingAt(undefined);
       if (detail) heading.current?.focus();
       await onChanged(true);
     } catch {
@@ -132,11 +121,6 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
       pending.current = false;
       setBusy(false);
     }
-  }
-
-  function cancelSnooze() {
-    setSnoozingAt(undefined);
-    snoozeOpener.current?.focus();
   }
 
   return (
@@ -159,15 +143,13 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
       {workResult && !detail && <WorkResultPreview itemId={item.id} />}
       {item.snoozedUntil !== null && <p className="assistants-hint">{t('deferredUntil')} {fullTime(item.snoozedUntil, locale)}</p>}
       {detail && item.status === 'resolved' && <p className="assistants-hint">{t('itemClosed')}</p>}
-      <div className="assistants-actions">
+      <div className="assistants-actions assistants-item-actions">
         {item.workThreadId ? <LinkedWork itemId={item.id} threadId={item.workThreadId} thread={thread}
           onResult={workResult ? undefined : onItem} /> :
           <button type="button" className="assistants-button assistants-primary"
             data-assistants-focus={'work:' + item.id} onClick={() => onWork(item.id)}>
             {item.kind === 'event' ? t('handleInWorkThread') : t('reviewAndLaunch')}
           </button>}
-      </div>
-      <div className="assistants-actions assistants-item-secondary">
         {sourceUrl && (sourceThread ? <a className="assistants-watch-link" href={sourceUrl}
           onClick={event => {
             if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
@@ -202,12 +184,13 @@ function InboxReadState({ error, fetching, retry }: {
   </div> : <p role="status">{t('loadingInbox')}</p>;
 }
 
-export function InboxPanel({ status, assistantId, onStatus, profiles, threads, now, onItem, onWork, countsError, retryCounts,
+export function InboxPanel({ status, assistantId, onStatus, profiles, threads, now, onItem, onWork, countsError, counts, retryCounts,
   initialCursors, onPage }: CardListProps & {
   status: Status;
   assistantId?: string;
   onStatus(status: Status): void;
   countsError: boolean;
+  counts?: RpcData<'inboxCounts'>;
   retryCounts(): Promise<void>;
   initialCursors?: readonly (string | undefined)[];
   onPage(cursors: readonly (string | undefined)[]): void;
@@ -227,18 +210,22 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
   useInboxWakeup(result.refetch, page);
   const [searchQuery, setSearchQuery] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [confirmingBulk, setConfirmingBulk] = useState(false);
   const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
   const visibleItems = page?.items.filter(item => {
     if (!normalizedSearch) return true;
     const name = profiles.find(profile => profile.id === item.assistantId)?.name ?? '';
     return [item.title, item.evidence, item.recommendation ?? '', name].some(value => value.toLocaleLowerCase().includes(normalizedSearch));
   }) ?? [];
-  const openNonUrgentCount = status === 'open' ? visibleItems.filter(item => item.status === 'open' && item.importance !== 'urgent').length : 0;
+  const visibleNonUrgentCount = visibleItems.filter(item => item.status === 'open' && item.importance !== 'urgent').length;
+  const scopedCounts = assistantId === undefined ? counts : counts?.byAssistant[assistantId];
+  const openNonUrgentCount = status !== 'open' ? 0 : scopedCounts
+    ? Math.max(0, scopedCounts.open - scopedCounts.urgent)
+    : visibleNonUrgentCount;
   const rpcBulk = useRpc<typeof assistantsRpc>();
 
   async function closeNonUrgent() {
-    if (!openNonUrgentCount || bulkBusy) return;
-    if (!window.confirm(t('confirmCloseNonUrgent', { count: openNonUrgentCount }))) return;
+    if (!openNonUrgentCount || bulkBusy || !confirmingBulk) return;
     setBulkBusy(true);
     try {
       const resultBulk = await rpcBulk.call('inboxBulkResolve', {
@@ -246,7 +233,8 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
       });
       if (resultBulk.ok) {
         toast.success(t('closedNonUrgent', { count: resultBulk.data.resolvedCount }));
-        await result.refetch();
+        setConfirmingBulk(false);
+        await Promise.all([result.refetch(), retryCounts()]);
       } else {
         toast.error(rpcMessage(resultBulk));
       }
@@ -276,8 +264,15 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
         <div className="assistants-inbox-toolbar">
           <input className="assistants-control" type="search" value={searchQuery} placeholder={t('searchInbox')}
             aria-label={t('searchInbox')} onChange={event => setSearchQuery(event.target.value)} />
-          {status === 'open' && openNonUrgentCount > 0 && <button type="button" className="assistants-button"
-            disabled={bulkBusy} onClick={() => void closeNonUrgent()}>{t('closeNonUrgent')}</button>}
+          {status === 'open' && openNonUrgentCount > 0 && !confirmingBulk && <button type="button" className="assistants-button"
+            disabled={bulkBusy} onClick={() => setConfirmingBulk(true)}>{t('closeNonUrgent')}</button>}
+          {status === 'open' && confirmingBulk && <span className="assistants-confirm" role="group" aria-label={t('closeNonUrgent')}>
+            <span>{t('confirmCloseNonUrgent', { count: openNonUrgentCount })}</span>
+            <button type="button" className="assistants-button assistants-danger" disabled={bulkBusy || !openNonUrgentCount}
+              onClick={() => void closeNonUrgent()}>{t('confirm')}</button>
+            <button type="button" className="assistants-button assistants-quiet" disabled={bulkBusy}
+              onClick={() => setConfirmingBulk(false)}>{t('cancel')}</button>
+          </span>}
         </div>
         {countsError && !error && <InboxReadState error={t('inboxCountsRefreshFailed')}
           fetching={false} retry={retryCounts} />}

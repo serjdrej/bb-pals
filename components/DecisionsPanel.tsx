@@ -4,7 +4,7 @@ import { experimental_copyToClipboard, experimental_useRpcQuery, useBbNavigate }
 import { toast } from 'sonner';
 import { assistantsRpc, type AssistantProfile, type DecisionView } from '../rpc.ts';
 import type { MessageKey } from '../i18n.ts';
-import { decisionDetailInput, decisionListInput, fullTime, type DecisionFilters } from '../ui-logic.ts';
+import { decisionDetailInput, decisionListInput, decisionPolicyLabel, fullTime, type DecisionFilters } from '../ui-logic.ts';
 import { PanelLink } from './PanelUi.tsx';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 
@@ -54,19 +54,19 @@ function DecisionDetails({ decisionId, onItem }: { decisionId: string; onItem(id
   </div>;
 }
 
-function DecisionRow({ row, name, onItem }: { row: DecisionView; name: string; onItem(id: string): void }) {
+function DecisionRow({ row, name, avatar, onItem }: { row: DecisionView; name: string; avatar: AssistantProfile['avatar'] | null; onItem(id: string): void }) {
   const { locale, t } = useLocale();
   const [expanded, setExpanded] = useState(false);
   return <li className="assistants-console-card">
     <details onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary>
         <span className="assistants-console-line">
-          {row.assistantId && <AssistantAvatar profileId={row.assistantId} avatar={null} size={20} />}
+          {row.assistantId && <AssistantAvatar profileId={row.assistantId} avatar={avatar} size={20} />}
           <strong>{t(actions[row.action])} · {name}{row.level ? ` · ${row.level}` : ''}</strong>
           <time className="assistants-hint" dateTime={new Date(row.createdAt).toISOString()}>{fullTime(row.createdAt, locale)}</time>
         </span>
         <span className="assistants-console-actions">
-          <code>{row.policy}</code>
+          <code title={row.policy}>{decisionPolicyLabel(row.policy, locale)}</code>
           <span className="assistants-console-chip" data-tone={outcomeTones[row.outcome]}>{t(outcomes[row.outcome])}</span>
         </span>
         <span className="assistants-decision-reason">{row.reason}</span>
@@ -119,6 +119,7 @@ export function DecisionsPanel({ profiles, assistantId, onItem }: {
     setCursors([undefined]);
   }
 
+  const profilesById = new Map(profiles.map(profile => [profile.id, profile]));
   const names = new Map(profiles.map(profile => [profile.id, profile.name]));
   return <div className="assistants-main-scroll assistants-console">
     <form className="assistants-console-card assistants-console-fields" aria-label={t('decisionFilters')}
@@ -159,7 +160,8 @@ export function DecisionsPanel({ profiles, assistantId, onItem }: {
     {!error && !data && <p role="status">{t('loadingJournal')}</p>}
     {!error && data && (data.items.length ? <ol className="assistants-console-list assistants-decisions-list" aria-busy={query.isFetching}>
       {data.items.map(row => <DecisionRow key={row.id} row={row}
-        name={row.assistantId === null ? t('allPals') : names.get(row.assistantId) ?? row.assistantId} onItem={onItem} />)}
+        name={row.assistantId === null ? t('allPals') : names.get(row.assistantId) ?? row.assistantId}
+        avatar={row.assistantId ? profilesById.get(row.assistantId)?.avatar ?? null : null} onItem={onItem} />)}
     </ol> : <p className="assistants-hint">{t('noMatchingDecisions')}</p>)}
     {(cursors.length > 1 || nextCursor) && <nav className="assistants-console-actions" aria-label={t('journalPages')}>
       <button type="button" className="assistants-button" disabled={cursors.length <= 1 || query.isFetching}

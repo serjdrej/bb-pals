@@ -229,11 +229,11 @@ export function MemoryPanel({ assistantId, sopChars = 0 }: { assistantId: string
     void write(target ? { ...input, blockId: target.id, expectedRevision: target.revision } : input, { editing: true });
   }
 
-  function section(label: string, items: MemoryBlock[], suggestion = false) {
+  function section(label: string, items: MemoryBlock[], suggestion = false, hideHeading = false) {
     if (!items.length) return null;
     return (
       <section className="assistants-memory-group" aria-label={label}>
-        <h3>{label}</h3>
+        {!hideHeading && <h3>{label}</h3>}
         {items.map(block => {
           const target = { assistantId, blockId: block.id, expectedRevision: block.revision };
           return <MemoryRow key={block.id} block={block} suggestion={suggestion} busy={busy} includedIds={memory?.includedIds ?? []}
@@ -266,7 +266,6 @@ export function MemoryPanel({ assistantId, sopChars = 0 }: { assistantId: string
           {memory && <div className="assistants-item-meta" role="status">
             <strong>{t(pluralKey(locale, memory.includedIds.length, { one: 'memoryBlocksInContextOne', few: 'memoryBlocksInContextFew', many: 'memoryBlocksInContextMany' }),
               { included: memory.includedIds.length, total: memory.includedIds.length + memory.omittedActiveCount })}</strong>
-            <span>{t('memoryCharacterBudget', { used: memory.usedPromptChars.toLocaleString(locale), max: (3000).toLocaleString(locale) })}</span>
           </div>}
           <p className="assistants-hint">{t('memoryNextSession')}</p>
         </div>
@@ -300,7 +299,7 @@ export function MemoryPanel({ assistantId, sopChars = 0 }: { assistantId: string
         {memory && blocks.length === 0 && !editor && <p className="assistants-empty">{t('memoryEmpty')}</p>}
         {stateBlocks.length > 0 && <details className="assistants-memory-system">
           <summary>{t('systemStateCursors')} <span className="assistants-neutral-chip">{t('readOnly')}</span></summary>
-          {section(t('systemStateCursors'), stateBlocks)}
+          {section(t('systemStateCursors'), stateBlocks, false, true)}
         </details>}
         {section(t('palSuggestions'), suggestions, true)}
         {section(t('pinnedNotes'), regular.filter(block => block.pinned))}

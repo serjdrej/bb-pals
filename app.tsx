@@ -549,7 +549,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
       <InboxPanel key={path} status={route.status} assistantId={selectedId}
         initialCursors={inboxCursors.current.get(path)} onPage={cursors => inboxCursors.current.set(path, cursors)}
         profiles={profiles} threads={byThread} now={now} onItem={openItem} onWork={openItemWork}
-        countsError={inboxCounts.error} retryCounts={inboxCounts.refetch}
+        countsError={inboxCounts.error} counts={inboxCounts.data} retryCounts={inboxCounts.refetch}
         onStatus={status => open(inboxPath(status, selectedId), 'inbox-tab:' + status)} />
     </>;
   } else if (route.kind === 'item' || route.kind === 'item-work') {

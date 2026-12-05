@@ -478,3 +478,26 @@ test('portable template export/import roundtrips, rejects secrets and malformed 
   assert.equal(rejectedExport.ok, false);
   assert.equal(rejectedExport.code, 'INVALID_CONFIG');
 });
+
+test('templateImport enforces maxTemplates, builtin export is portable, and replay conflicts are explicit', async t => {
+  const h = fixture(t);
+  const builtin = unwrap(await h.call('templateExport', { templateId: templateId('releases') }));
+  assert.equal(builtin.payload.format, 'bb-pals-template');
+  assert.equal(builtin.payload.template.name.length > 0, true);
+
+  const created = unwrap(await h.call('templateCreate', { requestId: randomUUID(), template: defaultContent }));
+  const exported = unwrap(await h.call('templateExport', { templateId: created.templateId }));
+  const requestId = randomUUID();
+  unwrap(await h.call('templateImport', { payload: exported.payload, requestId }));
+  const changed = { ...exported.payload, template: { ...exported.payload.template, name: 'Changed payload' } };
+  const conflict = await h.call('templateImport', { payload: changed, requestId });
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.code, 'CONFLICT');
+
+  for (let i = h.count('assistant_templates'); i < 100; i++)
+    h.db.prepare('INSERT INTO assistant_templates(id,definition_json,revision,created_at,updated_at) VALUES (?,?,1,1,1)')
+      .run('user:' + randomUUID(), JSON.stringify({ ...defaultContent, name: 'bulk ' + i }));
+  const limited = await h.call('templateImport', { payload: exported.payload, requestId: randomUUID() });
+  assert.equal(limited.ok, false);
+  assert.equal(limited.code, 'LIMIT_REACHED');
+});

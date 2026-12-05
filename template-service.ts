@@ -263,6 +263,8 @@ export function templateService(db: Database, tx: Transaction, invalidate: Inval
     method: K, input: RpcInput<K>, write: (now: number) => T,
   ) {
     const result = tx(() => {
+      if (Buffer.byteLength(JSON.stringify(input), 'utf8') > maxBytes)
+        throw new WatchFault('LIMIT_REACHED', 'Файл шаблона превышает 256 КиБ.');
       const hash = hashDto([method, input]);
       const previous = readTemplateReceipt<T>(db, input.requestId, hash);
       if (previous) return previous;

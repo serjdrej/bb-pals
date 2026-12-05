@@ -21,9 +21,12 @@ export function readEfficiency(db: Database, { days }: RpcInput<'efficiencyGet'>
     WHERE kind='work_result' AND last_seen_at>=? AND last_seen_at<=? GROUP BY work_outcome`, since, until))
     if (row.key in workOutcomes) workOutcomes[row.key as keyof typeof workOutcomes] = row.count;
   const approvals = zero(['approved', 'denied', 'expired'] as const);
+  const approvedStatuses = new Set(['approved', 'executing', 'executed', 'failed', 'uncertain']);
   for (const row of grouped(db, `SELECT status AS key,count(*) AS count FROM assistant_approvals
-    WHERE created_at>=? AND created_at<=? GROUP BY status`, since, until))
-    if (row.key in approvals) approvals[row.key as keyof typeof approvals] = row.count;
+    WHERE created_at>=? AND created_at<=? GROUP BY status`, since, until)) {
+    if (approvedStatuses.has(row.key)) approvals.approved += row.count;
+    else if (row.key in approvals) approvals[row.key as keyof typeof approvals] = row.count;
+  }
   const egress = zero(['allowed', 'rejected', 'loops'] as const);
   for (const row of db.prepare(`SELECT outcome,policy,count(*) AS count FROM assistant_decisions
     WHERE action='egress' AND created_at>=? AND created_at<=? GROUP BY outcome,policy`).all(since, until) as
@@ -43,13 +46,13 @@ export function readEfficiency(db: Database, { days }: RpcInput<'efficiencyGet'>
     activity.set(assistantId, row);
   };
   for (const row of db.prepare(`SELECT assistant_id,count(*) AS count FROM assistant_decisions
-    WHERE action='launch' AND created_at>=? AND created_at<=? GROUP BY assistant_id`).all(since, until) as
+    WHERE action='launch' AND outcome='allowed' AND created_at>=? AND created_at<=? GROUP BY assistant_id`).all(since, until) as
     { assistant_id: string | null; count: number }[]) bump(row.assistant_id, 'launches', row.count);
   for (const row of db.prepare(`SELECT assistant_id,count(*) AS count FROM assistant_inbox_items
     WHERE kind='work_result' AND work_outcome='done' AND last_seen_at>=? AND last_seen_at<=? GROUP BY assistant_id`).all(since, until) as
     { assistant_id: string; count: number }[]) bump(row.assistant_id, 'workDone', row.count);
   for (const row of db.prepare(`SELECT assistant_id,count(*) AS count FROM assistant_approvals
-    WHERE status='approved' AND created_at>=? AND created_at<=? GROUP BY assistant_id`).all(since, until) as
+    WHERE status IN ('approved','executing','executed','failed','uncertain') AND created_at>=? AND created_at<=? GROUP BY assistant_id`).all(since, until) as
     { assistant_id: string; count: number }[]) bump(row.assistant_id, 'approvals', row.count);
   const names = new Map((db.prepare('SELECT id,name FROM assistant_profiles').all() as { id: string; name: string }[])
     .map(row => [row.id, row.name]));

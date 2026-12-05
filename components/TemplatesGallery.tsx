@@ -1,9 +1,9 @@
 import { modelRationaleText, pluralKey } from '../i18n.ts';
 import { useLocale } from './LocaleContext.tsx';
 import { VoiceInputGuardProvider, VoiceInputTextarea } from './VoiceInputTextarea.tsx';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
-import { experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_ProviderModelPicker as ProviderModelPicker, experimental_saveFile, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import {
   assistantsRpc, templateContent, templateDraft, type AssistantTemplate, type ModelRoute, type RpcData, type TemplateContent,
 } from '../rpc.ts';
@@ -35,16 +35,12 @@ async function downloadTemplate(rpc: ReturnType<typeof useRpc<typeof assistantsR
   const result = await rpc.call('templateExport', { templateId });
   if (!result.ok) throw Object.assign(new Error(result.message), { result });
   const blob = new Blob([JSON.stringify(result.data.payload, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = result.data.filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const saved = await experimental_saveFile({ fileName: result.data.filename, blob });
+  if (saved !== 'started') throw Object.assign(new Error('save failed'), { result });
 }
 
 function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: string): void; refresh(): void }) {
-  const { locale, t } = useLocale();
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useRoutineAction(refresh);
   const [confirming, setConfirming] = useState(false);
@@ -63,7 +59,7 @@ function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: stri
       <button type="button" className="assistants-button assistants-quiet" disabled={exporting} onClick={() => {
         setExporting(true);
         void downloadTemplate(rpc, card.templateId).then(() => toast.success(t('templateExported')))
-          .catch(() => toast.error(t('templateExportFailed'))).finally(() => setExporting(false));
+          .catch(error => toast.error(error?.result ? rpcMessage(error.result) : t('templateExportFailed'))).finally(() => setExporting(false));
       }}>{t('exportTemplate')}</button>
       {card.source === 'user' && <>
         <button type="button" className="assistants-button assistants-quiet"
@@ -119,23 +115,43 @@ function ImportTemplateDialog() {
   const [json, setJson] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const attempts = useRef(new Map<string, string>());
 
   async function submit() {
     setBusy(true);
     setError('');
     try {
-      if (new Blob([json]).size > 256 * 1024) throw new Error('size');
-      const payload: unknown = JSON.parse(json);
-      const result = await rpc.call('templateImport', { payload, requestId: crypto.randomUUID() });
+      if (new Blob([json]).size > 256 * 1024) {
+        setError(t('templateImportTooLarge'));
+        return;
+      }
+      let payload: unknown;
+      try {
+        payload = JSON.parse(json);
+      } catch {
+        setError(t('templateImportMalformed'));
+        return;
+      }
+      let requestId = attempts.current.get(json);
+      if (!requestId) {
+        requestId = crypto.randomUUID();
+        attempts.current.set(json, requestId);
+      }
+      let result;
+      try {
+        result = await rpc.call('templateImport', { payload, requestId });
+      } catch {
+        setError(t('templateImportNetworkFailed'));
+        return;
+      }
       if (!result.ok) {
         setError(rpcMessage(result));
         return;
       }
+      attempts.current.delete(json);
       toast.success(t('templateImported'));
       setJson('');
       setOpen(false);
-    } catch {
-      setError(t('templateImportInvalid'));
     } finally {
       setBusy(false);
     }
@@ -143,15 +159,15 @@ function ImportTemplateDialog() {
 
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild><button type="button" className="assistants-button">{t('importTemplate')}</button></DialogTrigger>
-    <DialogContent className="assistants-template-import">
+    <DialogContent className="assistants-template-import assistants-overlay-tokens max-h-[85vh] overflow-y-auto" aria-describedby={undefined}>
       <DialogHeader><DialogTitle>{t('importTemplateTitle')}</DialogTitle>
         <DialogDescription>{t('templateImportHint')}</DialogDescription></DialogHeader>
       <label className="assistants-field">{t('templateFile')}
         <input type="file" accept=".json,.pals.json,application/json" onChange={event => {
           const file = event.target.files?.[0];
           if (!file) return;
-          if (file.size > 256 * 1024) { setError(t('templateImportInvalid')); return; }
-          void file.text().then(text => { setJson(text); setError(''); });
+          if (file.size > 256 * 1024) { setError(t('templateImportTooLarge')); return; }
+          void file.text().then(text => { setJson(text); setError(''); }).catch(() => setError(t('templateFileReadFailed')));
         }} />
       </label>
       <label className="assistants-field">{t('pasteTemplateJson')}
@@ -217,7 +233,10 @@ function TemplateProfile({ template, staged, onOpen, onCreated, onAdapt }: {
     (projects.some(project => project.id === catalog.data?.personalProjectId) ? catalog.data?.personalProjectId : undefined) ?? '';
   const route: ModelRoute | null = hostId ? { kind: 'host', hostId, ...(projectId ? { projectId } : {}) } : null;
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [edits, setEdits] = useState(staged?.draft);
+  const rpc = useRpc<typeof assistantsRpc>();
+  const { rpcMessage } = useLocale();
   return <>
     <section className="assistants-template-section">
       <div className="assistants-template-card-title">
@@ -225,10 +244,16 @@ function TemplateProfile({ template, staged, onOpen, onCreated, onAdapt }: {
         <div><h3 className="assistants-page-title">{template.name}</h3><p className="assistants-hint">{template.category}</p></div>
       </div>
       <p>{template.description}</p>
-      {template.source === 'builtin' && <div className="assistants-actions">
-        <button type="button" className="assistants-button" disabled={busy}
-          onClick={() => onOpen(templatePath(template.id, 'edit'))}>{t('savePersonalCopy')}</button>
-      </div>}
+      <div className="assistants-actions">
+        {template.source === 'builtin' && <button type="button" className="assistants-button" disabled={busy}
+          onClick={() => onOpen(templatePath(template.id, 'edit'))}>{t('savePersonalCopy')}</button>}
+        <button type="button" className="assistants-button assistants-quiet" disabled={exporting} onClick={() => {
+          setExporting(true);
+          void downloadTemplate(rpc, template.id).then(() => toast.success(t('templateExported')))
+            .catch(error => toast.error(error?.result ? rpcMessage(error.result) : t('templateExportFailed')))
+            .finally(() => setExporting(false));
+        }}>{t('exportTemplate')}</button>
+      </div>
     </section>
     {catalog.error ? <TemplateStatus error={t('projectsAndHostsFailed')} onRetry={() => void catalog.refetch()} />
       : !placement ? <p role="status">{t('loadingPlacement')}</p>

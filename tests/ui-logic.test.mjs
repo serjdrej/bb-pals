@@ -6,8 +6,7 @@ import { approvalFormAnswer, approvalFormPayload, assistantsRpc } from '../rpc.t
 import { assistantsThreadTabRef } from '../handoff-target.ts';
 import { createHandoffChannel, newHandoffDraft, stashHandoffDraft, takeHandoffDraft } from '../handoff-store.ts';
 import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
-import {
-  aggregateRoutineBadges, appliedRoutineState, approvalDiffPatch, approvalFormSubmission, approvalTargetDetails, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, blueprintConflict, blueprintResultRoute, buildUnifiedDiff,
+import {aggregateRoutineBadges, appliedRoutineState, approvalDiffPatch, approvalFormSubmission, approvalTargetDetails, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, blueprintConflict, blueprintResultRoute, buildUnifiedDiff,
   builderInputs, editBlueprintProfile, finishSidebarDrag, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, latestSettings, modelRouteKey,
   prChip, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
@@ -16,8 +15,7 @@ import {
   projectModelCatalogInput, templateExportSelection, templatePath, templatePreviewInput,
   assistantTabFirstChatKey, assistantTabGroups, assistantTabRootId, firstHandoffSubmission, handoffFocusedThread, handoffMenuPanel, handoffMessageSource,
   decisionDetailInput, decisionListInput, handoffSourceAllowed, handoffTabVisible, rootAttention, setAssistantsTabScreen,
-  routineTime, todayChatAttention, todayInputs, normalizeWatchTargetConfig,
-} from '../ui-logic.ts';
+  routineTime, todayChatAttention, todayInputs, normalizeWatchTargetConfig, clusterScheduleMarkers, chunkIds, shortSha, decisionPolicyLabel} from '../ui-logic.ts';
 import { architectBlueprint, assistantId, composerRequest, profileInput } from './fixtures.mjs';
 
 const interviewId = '78442b8c-9015-485d-92a6-ba98fbd5c3ca';
@@ -1048,4 +1046,22 @@ test('normalizeWatchTargetConfig preserves non-empty v2 and downgrades empty or 
   assert.deepEqual(normalizeWatchTargetConfig(v2, false), v1);
   assert.deepEqual(normalizeWatchTargetConfig({ ...v2, tags: [], branches: [], repoPulls: [] }), v1);
   assert.deepEqual(normalizeWatchTargetConfig({ ...v1, version: 2, tags: [], branches: [], repoPulls: [] }, false), v1);
+});
+
+test('clusterScheduleMarkers, chunkIds, shortSha and decision policy labels are deterministic', () => {
+  const rows = [
+    { routineId: 'a', nextRunAt: 1_000 },
+    { routineId: 'b', nextRunAt: 1_100 },
+    { routineId: 'c', nextRunAt: 200_000 },
+  ];
+  assert.deepEqual(clusterScheduleMarkers(rows, 0, 300_000).map(cluster => ({ count: cluster.count, ids: cluster.items.map(row => row.routineId) })), [
+    { count: 2, ids: ['a', 'b'] },
+    { count: 1, ids: ['c'] },
+  ]);
+  assert.deepEqual(chunkIds(Array.from({ length: 101 }, (_, i) => 'r' + i), 50).map(chunk => chunk.length), [50, 50, 1]);
+  assert.equal(shortSha('abcdef1234567890'), 'abcdef1');
+  assert.equal(shortSha('abc'), 'abc');
+  assert.equal(decisionPolicyLabel('daily_budget', 'en'), 'Daily budget');
+  assert.equal(decisionPolicyLabel('daily_budget', 'ru'), 'Дневной бюджет');
+  assert.equal(decisionPolicyLabel('custom_policy', 'en'), 'custom_policy');
 });

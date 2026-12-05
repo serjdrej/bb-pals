@@ -1,4 +1,5 @@
 import { useLocale } from './LocaleContext.tsx';
+import { toast } from 'sonner';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { experimental_searchPickerOptions, experimental_useRpcQuery, experimental_useSidebarThreads, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { autonomyRanks, effectiveLevel } from '../autonomy-policy.ts';
@@ -147,7 +148,7 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
       setSaved(result.data);
       if (policy && threadInput.trim()) setThreadInput('');
       setEdits(!policy && edits ? { ...edits, autonomyRevision: result.data.autonomyRevision } : undefined);
-      setNotice(policy ? t('autonomySettingsSaved') : t('autonomyTripReset'));
+      toast.success(policy ? t('autonomySettingsSaved') : t('autonomyTripReset'));
       void refetch();
     } catch {
       setError(t('resultUnconfirmedRetry'));
@@ -347,7 +348,6 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
         void refetch();
       }}>{t('loadCurrentSettings')}</button>}
     </div>
-    {notice && <p role="status" className="assistants-hint">{notice}</p>}
     {error && <p role="alert" className="assistants-error">{error}</p>}
   </form>;
 }

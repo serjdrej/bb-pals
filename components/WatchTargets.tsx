@@ -101,41 +101,40 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
   function repoList(title: string, field: 'releases' | 'tags' | 'repoPulls', values: string[]) {
     return <div>
       <h4>{title}</h4>
-      {values.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
-        <ul>{values.map(value => <li key={value}>
+      <ul>{values.map(value => <li key={value}>
           <code>{value}</code>
           {editable && <button type="button" className="assistants-button assistants-quiet"
             aria-label={t(field === 'releases' ? 'removeReleaseTarget' : 'removeWatchTarget', { repo: value, target: value })} disabled={disabled}
             onClick={() => removeRepo(field, value)}>{t('delete')}</button>}
-        </li>)}</ul>}
+        </li>)}</ul>
     </div>;
   }
 
+  const empty = !parts.releases.length && !parts.tags.length && !parts.pulls.length && !parts.repoPulls.length && !parts.branches.length;
   return (
     <>
+      {!editable && empty && <p className="assistants-hint">{t('noTargets')}</p>}
       <div className="assistants-watch-targets">
         {parts.releases.length > 0 && repoList(t('releases'), 'releases', parts.releases)}
         {parts.tags.length > 0 && repoList(t('tags'), 'tags', parts.tags)}
         {parts.pulls.length > 0 && <div>
           <h4>{t('pullRequests')}</h4>
-          {parts.pulls.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
-            <ul>{parts.pulls.map(pull => <li key={`${pull.repo}#${pull.number}`}>
+          <ul>{parts.pulls.map(pull => <li key={`${pull.repo}#${pull.number}`}>
               <code>{pull.repo}#{pull.number}</code>
               {editable && <button type="button" className="assistants-button assistants-quiet"
                 aria-label={t('removePrTarget', { repo: pull.repo, number: pull.number })} disabled={disabled}
                 onClick={() => removePull(pull)}>{t('delete')}</button>}
-            </li>)}</ul>}
+            </li>)}</ul>
         </div>}
         {parts.repoPulls.length > 0 && repoList(t('repositoryPullRequests'), 'repoPulls', parts.repoPulls)}
         {parts.branches.length > 0 && <div>
           <h4>{t('branchCommits')}</h4>
-          {parts.branches.length === 0 ? <p className="assistants-hint">{t('noTargets')}</p> :
-            <ul>{parts.branches.map(value => <li key={`${value.repo}@${value.branch}`}>
+          <ul>{parts.branches.map(value => <li key={`${value.repo}@${value.branch}`}>
               <code>{value.repo}@{value.branch}</code>
               {editable && <button type="button" className="assistants-button assistants-quiet"
                 aria-label={t('removeWatchTarget', { target: `${value.repo}@${value.branch}` })} disabled={disabled}
                 onClick={() => removeBranch(value)}>{t('delete')}</button>}
-            </li>)}</ul>}
+            </li>)}</ul>
         </div>}
       </div>
       {editable && (

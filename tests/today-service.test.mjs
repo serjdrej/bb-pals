@@ -407,7 +407,43 @@ test('efficiencyGet counts exact 7-day cutoff buckets and top Pals from existing
   assert.deepEqual(summary.approvals, { approved: 1, denied: 1, expired: 1 });
   assert.deepEqual(summary.egress, { allowed: 1, rejected: 1, loops: 1 });
   assert.equal(summary.watchEvents, 1);
-  assert.deepEqual(summary.topPals, [{ assistantId, assistantName: profileInput.name, launches: 3, workDone: 1, approvals: 1 }]);
+  assert.deepEqual(summary.topPals, [{ assistantId, assistantName: profileInput.name, launches: 1, workDone: 1, approvals: 1 }]);
   const thirty = await h.rpc('efficiencyGet', { days: 30 });
   assert.equal(thirty.windowDays, 30);
+});
+
+test('efficiencyGet counts the full approval execution lifecycle and ranks top Pals deterministically', async t => {
+  const h = fixture(t);
+  const since = now - 7 * day;
+  const approval = (status, index) => {
+    const approvalId = randomUUID();
+    const decisionId = recordDecision(h.db, { epoch: 0, assistantId, level: 'L3', action: 'approval', policy: 'test',
+      outcome: 'pending', reason: 'test', threadId: 'thr_lifecycle_' + status + index, metadata: {} }, now - 100);
+    h.db.prepare(`INSERT INTO assistant_approvals(id,decision_id,assistant_id,thread_id,kind,title,payload_json,
+      payload_hash,nonce,status,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      approvalId, decisionId, assistantId, 'thr_lifecycle_' + status + index, 'file_edit', 'title', '{"kind":"file_edit","title":"title","plan":["x"],"risk":"x"}',
+      'hash-' + approvalId, randomUUID(), status, now + 100, now - 100);
+  };
+  ['approved', 'executing', 'executed', 'failed', 'uncertain'].forEach((status, index) => approval(status, index));
+  let summary = await h.rpc('efficiencyGet', {});
+  assert.equal(summary.approvals.approved, 5);
+
+  const ids = [];
+  const { id: profileFixtureId, ...profileSeed } = profileInput;
+  for (let i = 0; i < 5; i++) {
+    const response = await h.call('save', { ...profileSeed, id: 'asst_' + randomUUID(), name: 'Rank ' + i });
+    assert.match(response.id, /^asst_/);
+    ids.push(response.id);
+  }
+  for (const [index, id] of [assistantId, ...ids].entries()) {
+    for (let n = 0; n <= index % 2; n++) recordDecision(h.db, {
+      epoch: 0, assistantId: id, level: 'L2', action: 'launch', policy: 'admission', outcome: 'allowed', reason: 'test', metadata: {},
+    }, since + index + n);
+  }
+  summary = await h.rpc('efficiencyGet', {});
+  assert.ok(summary.topPals.length <= 5);
+  const rank = row => row.launches + row.workDone + row.approvals;
+  assert.deepEqual([...summary.topPals].sort((a, b) => rank(b) - rank(a) || b.launches - a.launches || b.workDone - a.workDone ||
+    b.approvals - a.approvals || a.assistantName.localeCompare(b.assistantName) || a.assistantId.localeCompare(b.assistantId)), summary.topPals);
+  assert.ok(summary.topPals.every(row => row.launches > 0));
 });

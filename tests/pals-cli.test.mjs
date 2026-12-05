@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeInboxItem } from '../inbox-service.ts';
+import { builtinTemplates } from '../builtin-templates.ts';
 import { maxCliFileBytes, readBody } from '../pals-cli.ts';
 import { assistantId, profileInput } from './fixtures.mjs';
 import { flush, harness, makeThread } from './server-fixture.mjs';
@@ -605,4 +607,29 @@ test('readBody rejects an unusable caller cwd with the stdin advisory instead of
       error => error.code === 'INVALID_CONFIG' && error.message === 'bad input');
   }
   finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('bb pals template export/import support files, stdin input, cwd rules, size cap and validation', async t => {
+  const h = fixture(t);
+  const { id, revision, source, ...content } = builtinTemplates.ru[0];
+  const created = await h.call('templateCreate', { requestId: randomUUID(), template: content });
+  assert.ok(created.ok, JSON.stringify(created));
+  const exported = parse(await h.runCli(['template', 'export', created.data.templateId, '--json'], {}));
+  assert.equal(exported.payload.format, 'bb-pals-template');
+  const human = await h.runCli(['template', 'export', created.data.templateId], {});
+  assert.equal(human.exitCode, 0);
+  assert.equal(JSON.parse(human.stdout).format, 'bb-pals-template');
+
+  const imported = parse(await h.runCli(['template', 'import', '--input', JSON.stringify(exported.payload), '--json'], {}));
+  assert.equal(imported.name, exported.payload.template.name);
+  const dir = mkdtempSync(join(tmpdir(), 'pals-template-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'template.pals.json'), JSON.stringify(exported.payload));
+  const fromRelative = parse(await h.runCli(['template', 'import', '--file', 'template.pals.json', '--json'], { cwd: dir }));
+  assert.equal(fromRelative.name, exported.payload.template.name);
+  await failed(h, ['template', 'import', '--file', 'template.pals.json', '--json']);
+  await failed(h, ['template', 'import', '--input', '{bad json', '--json']);
+  await failed(h, ['template', 'import', '--input', 'x'.repeat(256 * 1024 + 1), '--json']);
+  const secret = { ...exported.payload, template: { ...exported.payload.template, instructions: 'token sk-test123456' } };
+  await failed(h, ['template', 'import', '--input', JSON.stringify(secret), '--json']);
 });

@@ -1,4 +1,5 @@
 import { useLocale } from './LocaleContext.tsx';
+import { toast } from 'sonner';
 import { VoiceInputTextarea } from './VoiceInputTextarea.tsx';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type KeyboardEvent, type ReactNode, type Ref, type SetStateAction } from 'react';
 import {
@@ -170,6 +171,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   onAdapt, cancelSignal }: ProfileEditorProps) {
   const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
+  const catalog = experimental_useRpcQuery({ contract: assistantsRpc, method: 'catalog', input: {} });
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [id] = useState(() => profile?.id ?? 'asst_' + crypto.randomUUID());
   const [name, setName] = useState(profile?.name ?? '');
@@ -347,6 +349,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         return;
       }
       clearTabConfirmation();
+      toast.success(t('settingsSaved'));
       await onSaved(id);
     }, t('saveProfileFailed'));
   }
@@ -515,8 +518,11 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
       }}>
         <h2 className="assistants-page-title">{profile ? t('palSettings') : t('newPal')}</h2>
         {profile && !isDraft && <dl className="assistants-binding-summary" aria-label={t('bindingSummary')}>
-          <div><dt>{t('project')}</dt><dd>{preferences.projectId ?? '—'}</dd></div>
-          <div><dt>{t('host')}</dt><dd>{preferences.hostId ?? '—'}</dd></div>
+          <div><dt>{t('project')}</dt><dd>{(() => {
+            const boundProjectId = profile.rootProjectId ?? preferences.projectId;
+            return boundProjectId ? catalog.data?.projects.find(project => project.id === boundProjectId)?.name ?? t('unknownProject') : '—';
+          })()}</dd></div>
+          <div><dt>{t('host')}</dt><dd>{preferences.hostId ? catalog.data?.hosts.find(host => host.id === preferences.hostId)?.name ?? t('unknownHost') : '—'}</dd></div>
           <div><dt>{t('model')}</dt><dd>{preferences.model ? preferences.model.providerId + ' / ' + preferences.model.model : '—'}</dd></div>
         </dl>}
         <ProfileFields id={id} value={{ name, instructions, avatar, preferences }} disabled={busy}
@@ -574,10 +580,6 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
               <div className="assistants-actions">
                 <button type="button" className="assistants-button assistants-primary" disabled={busy || confirming || !!preview}
                   onClick={startNewRootChat}>{t('startNewRootChat')}</button>
-                {profile.id.startsWith('asst_') && !confirmDelete && (
-                  <button type="button" className="assistants-button assistants-quiet assistants-danger" disabled={busy || confirming || !!preview}
-                    onClick={() => setConfirmDelete(true)}>{t('deletePal')}</button>
-                )}
               </div>
             </div>
           )}
@@ -588,8 +590,8 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           <button type="button" className="assistants-button" disabled={busy || confirming || !!preview} onClick={clone}>
             {dirty ? t('cloneSavedProfile') : t('cloneProfile')}
           </button>
-          <section className="assistants-danger-zone" aria-label={t('dangerZone')}><h3>{t('dangerZone')}</h3>
-          {!canDiscard && profile.id.startsWith('asst_') && !profile.rootUnavailable && (profile.archived || !profile.threadId) && !confirmDelete && (
+          {!isDraft && <section className="assistants-danger-zone" aria-label={t('dangerZone')}><h3>{t('dangerZone')}</h3>
+          {!canDiscard && profile.id.startsWith('asst_') && (profile.rootUnavailable || profile.archived || !profile.threadId) && !confirmDelete && (
             <button type="button" className="assistants-button assistants-quiet assistants-danger" disabled={busy || confirming || !!preview}
               onClick={() => setConfirmDelete(true)}>{t('deletePal')}</button>
           )}
@@ -621,7 +623,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
               </div>
             </div>
           )}
-          </section>
+          </section>}
         </div>}
       </form>
       {profile && savingTemplate && <SaveAsTemplateDialog profile={profile} onClose={() => setSavingTemplate(false)} />}

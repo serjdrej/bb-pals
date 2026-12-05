@@ -51,7 +51,7 @@ export function SaveAsTemplateDialog({ profile, onClose }: { profile: AssistantP
   }
 
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
-    <DialogContent hideCloseButton className="assistants-template-dialog max-w-2xl" aria-label={t('saveAsTemplate')}>
+    <DialogContent hideCloseButton className="assistants-template-dialog assistants-overlay-tokens max-h-[85vh] max-w-2xl overflow-y-auto" aria-label={t('saveAsTemplate')} aria-describedby={undefined}>
     <form className="assistants-template-form" onSubmit={submit}>
       <DialogTitle className="assistants-page-title">{t('saveAsTemplate')}</DialogTitle>
       {saved ? <>

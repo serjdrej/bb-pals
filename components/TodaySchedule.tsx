@@ -3,6 +3,7 @@ import { formatClock } from '../i18n.ts';
 import type { TodaySnapshot } from '../rpc.ts';
 import { clusterScheduleMarkers, routineTime } from '../ui-logic.ts';
 import { PanelLink } from './PanelUi.tsx';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 const problems = {
   paused: 'paused', failed: 'error', waiting_root: 'waitingForRootChat',
@@ -40,10 +41,16 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error }: {
       <div className="today-hours">{Array.from({ length: 7 }, (_, i) => <time key={i}>{clock(left + hour * i)}</time>)}</div>
       <div className="today-axis"><span className="today-now" style={{ left: percent(asOf) }} title={t('now')}>{clock(asOf)}</span>
         {clusters.map(cluster => <span className="today-marker" key={cluster.items.map(row => row.routineId).join(':')} style={{ left: cluster.position + '%' }}>
-          <i data-health={healthOf(cluster.items)} title={cluster.items.map(row => clock(row.nextRunAt!) + ' · ' + row.name).join('\n')} />
-          {cluster.count > 1 && <b title={cluster.items.map(row => clock(row.nextRunAt!) + ' · ' + row.name).join('\n')}>×{cluster.count}</b>}
+          {cluster.count > 1 ? <Popover><PopoverTrigger asChild><button type="button" aria-label={t('clusteredRuns', { count: cluster.count })}>
+            <i data-health={healthOf(cluster.items)} /><b>×{cluster.count}</b>
+          </button></PopoverTrigger><PopoverContent className="today-popover assistants-overlay-tokens" align="start">
+            <ul>{cluster.items.map(row => <li key={row.routineId}>{clock(row.nextRunAt!)} · {link(row)}
+              {row.problem && ' · ' + t(problems[row.problem])}</li>)}</ul>
+          </PopoverContent></Popover> : <>
+            <i data-health={healthOf(cluster.items)} title={cluster.items.map(row => clock(row.nextRunAt!) + ' · ' + row.name).join('\n')} />
+          </>}
         </span>)}</div>
-      <div className="today-legend">{marks.map(row => <span key={row.routineId}>{clock(row.nextRunAt!)} · {link(row)}
+      <div className="today-legend">{marks.map(row => <span key={row.routineId} data-health={healthOf([row])}>{clock(row.nextRunAt!)} · {link(row)}
         {row.problem && ' · ' + t(problems[row.problem])}</span>)}</div>
     </div>}
     {rows.filter(row => !marked.has(row.routineId)).map(row => <div className="today-run" key={row.routineId}>

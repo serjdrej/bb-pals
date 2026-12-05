@@ -1,4 +1,5 @@
 import { LocaleSwitcher, useLocale } from './LocaleContext.tsx';
+import { toast } from 'sonner';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, UrlLink, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type AttentionSummary, type RpcData, type TodaySnapshot } from '../rpc.ts';
@@ -97,16 +98,17 @@ function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot['budget
     const response = await action.run(JSON.stringify(values), id =>
       rpc.call('globalSettingsSave', todayInputs.settings(values.revision, id, maxParallel, retention)));
     if (response) {
+      toast.success(t('settingsSaved'));
       setConfirmed(response);
       setDraft(undefined);
     }
   }
 
   return <Popover>
-    <PopoverTrigger asChild><button type="button" className="assistants-console-settings-trigger" aria-label={t('settings')} title={t('globalSettings')}>
+    <PopoverTrigger asChild><button type="button" className="assistants-console-settings assistants-console-settings-trigger" aria-label={t('settings')} title={t('globalSettings')}>
       <PanelIcon name="settings" /><span>{t('settings')}</span>
     </button></PopoverTrigger>
-    <PopoverContent className="today-popover" align="end">
+    <PopoverContent className="today-popover assistants-overlay-tokens" align="end">
       <LocaleSwitcher />
       <form onSubmit={event => void save(event)} className="assistants-console-fields">
         <label>{t('parallelLaunches')}<input className="assistants-control" type="number" min={1} max={10} required
@@ -216,9 +218,9 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
           try { localStorage.setItem(viewKey, v); } catch { /* Panel-local preference still works. */ }
         }}>{v === 'studio' ? t('studio') : t('pulse')}</button>)}</div>{pulse && newPal}</div>}
       {!firstRun && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
-      {!firstRun && pulse && <EfficiencyActivity />}
       {!firstRun && <GlobalSettings settings={budgetAndQuotas} refetch={query.refetch} />}
       <div className="today-body">
+        {!firstRun && <EfficiencyActivity />}
         {error && <p role="alert">{t('staleSnapshot')} <button type="button" onClick={() => void query.refetch()}>{t('retry')}</button></p>}
         {inboxStale && <p role="alert">{t('inboxCountRefreshFailed')} <button type="button" onClick={retryInbox}>{t('retry')}</button></p>}
         {notice && <p role="status" className="assistants-console-notice">{t(notice.key, { title: notice.title })}</p>}

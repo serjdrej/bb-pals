@@ -30,6 +30,7 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
   const [selection, setSelection] = useState<{ epoch: number; ids: string[] }>({ epoch, ids: [] });
   const [pauseResult, setPauseResult] = useState<RpcData<'pauseSet'>>();
   const [resumed, setResumed] = useState<RpcData<'pauseResumeRoutines'>>();
+  const [partialResume, setPartialResume] = useState<{ done: number; total: number }>();
   const action = useTodayAction(refetch);
   const pending = routines.filter(row => row.wasEnabled && row.resumedAt === null || row.pauseResult === 'failed' || row.pauseResult === 'missing');
   const eligible = new Set(pending.filter(row => row.wasEnabled && row.pauseResult === 'paused').map(row => row.routineId));
@@ -48,20 +49,33 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
 
   async function resume() {
     if (paused || selected.length === 0) return;
-    const result = await action.run(JSON.stringify([epoch, selected]), async id => {
-      const batches = chunkIds(selected, 50);
+    const requested = selected;
+    const result = await action.run(JSON.stringify([epoch, requested]), async id => {
+      const batches = chunkIds(requested, 50);
       const items: RpcData<'pauseResumeRoutines'>['items'] = [];
+      const completed = new Set<string>();
       for (const [index, batch] of batches.entries()) {
         const suffix = index.toString(16).padStart(4, '0').slice(-4);
         const requestId = id.slice(0, -4) + suffix;
         const result = await rpc.call('pauseResumeRoutines', todayInputs.resume(epoch, requestId, batch));
-        if (!result.ok) return result;
+        if (!result.ok) {
+          if (items.length) {
+            setResumed({ epoch, items: [...items] });
+            setPartialResume({ done: items.filter(item => item.status === 'resumed' || item.status === 'already_resumed').length, total: requested.length });
+            setSelection({ epoch, ids: requested.filter(routineId => !completed.has(routineId)) });
+          }
+          return result;
+        }
         items.push(...result.data.items);
+        for (const routineId of batch) completed.add(routineId);
+        setResumed({ epoch, items: [...items] });
       }
+      setPartialResume(undefined);
       return { ok: true as const, data: { epoch, items } };
     });
     if (result) {
       setResumed(result);
+      setPartialResume(undefined);
       setSelection({ epoch, ids: [] });
     }
   }
@@ -105,6 +119,7 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
           onClick={() => setConfirming(false)}>{t('cancel')}</button>
       </div>
     </div>
+    {partialResume && <p role="status" className="assistants-hint">{t('resumePartialProgress', partialResume)}</p>}
     {action.error && <p role="alert" className="assistants-console-error">{action.error}</p>}
     {pauseResult && pauseResult.epoch === epoch && pauseResult.paused === paused && <p role="status">
       {paused ? t('threadsStopped', { count: pauseResult.stoppedCount }) : t('pauseLifted')}

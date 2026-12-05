@@ -1,4 +1,5 @@
 import { LocaleSwitcher, useLocale } from './LocaleContext.tsx';
+import { toast } from 'sonner';
 import { useMemo, useState, type FormEvent } from 'react';
 import {
   experimental_DetailRow as DetailRow, experimental_ThreadContextCardRow as ThreadContextCardRow,
@@ -92,15 +93,16 @@ export function PalRowMetadata({ thread, data }: {
   thread: { id: string };
   data: ReturnType<typeof usePalRowMetadataData>;
 }) {
+  const { t } = useLocale();
   const row = data.data?.[thread.id] as PalContext | null | undefined;
   if (!row) return null;
-  const label = row.assistantName + ' · ' + row.kind;
+  const label = row.assistantName + ' · ' + t(row.kind === 'work' ? 'palRoleWork' : 'palRoleArchitect');
   return <span className="assistants-thread-pal-badge" title={label}><Icon name="Bot" style={{ width: 11, height: 11 }} aria-hidden />{row.assistantName}</span>;
 }
 
 function relevantPals(profiles: readonly AssistantProfile[], projectId: string | null) {
   const active = groupProfiles(profiles).active;
-  if (!projectId || projectId === 'proj_personal') return active;
+  if (!projectId) return active;
   return active.filter(profile => profile.preferences.projectId === projectId || profile.rootProjectId === projectId);
 }
 
@@ -157,6 +159,7 @@ export function PalsSettingsSection() {
     const response = await action.run(JSON.stringify(values), id =>
       rpc.call('globalSettingsSave', todayInputs.settings(values.revision, id, maxParallel, decisionRetentionDays)));
     if (response) {
+      toast.success(t('settingsSaved'));
       setConfirmed(response);
       setDraft(undefined);
     }
@@ -187,7 +190,7 @@ export function PalsSettingsSection() {
       {conflict && <p role="status">{t('globalSettingsConflict')}</p>}
       <p role="status" className="assistants-hint">
         {current.paused ? t('emergencyPauseOn') : t('autonomyActive')}
-        {confirmed?.revision === current.revision && !draft && !action.busy ? ' · ' + t('settingsSaved') : ''}
+
       </p>
       {action.error && <SettingsListMessage tone="error">{action.error}</SettingsListMessage>}
       </SettingsList>

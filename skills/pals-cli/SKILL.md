@@ -118,3 +118,9 @@ If the user's task requires autonomous git-worktree diagnostics (**L2**) or appr
 An L1 Pal can use `bb thread tell <thr_...>` only when that exact target thread ID is listed in its **Allowed target threads** autonomy setting. The CLI can display this list with `bb pals show <palId> --json`, but intentionally cannot edit it.
 
 If an L1 Pal needs to report to an orchestrator thread, do not try to bypass the dispatch guard and do not create the Pal again. Tell the user the exact `<thr_...>` ID and ask them to open the Pal's Autonomy settings in the **Pals** UI, add that thread under **Allowed target threads**, and save. This works even when the Pal's project is not a Git workspace. Emergency Pause still blocks every autonomous message.
+
+
+## Portable templates
+
+- `bb pals template export <templateId> [--json]` prints a portable `.pals.json` payload.
+- `bb pals template import (--file <path> | --input <json>) [--json]` imports it; relative `--file` paths resolve against the caller working directory, input is limited to 256 KiB, malformed JSON and secrets are rejected.

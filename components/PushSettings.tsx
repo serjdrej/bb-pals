@@ -1,4 +1,5 @@
 import { useLocale } from './LocaleContext.tsx';
+import { toast } from 'sonner';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { experimental_copyToClipboard, experimental_showErrorToast, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData } from '../rpc.ts';
@@ -101,7 +102,7 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDi
       if (result.ok) {
         setSaved({ ...draft, revision: result.data.revision });
         setEdits(undefined);
-        setNotice(t('pushSettingsSaved'));
+        toast.success(t('pushSettingsSaved'));
         void refetch();
       } else if (result.code === 'CONFLICT') {
         setEdits(draft);
@@ -159,7 +160,6 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDi
         void refetch();
       }}>{t('loadCurrentSettings')}</button>}
     </div>
-    {notice && <p role="status" className="assistants-push-status">{notice}</p>}
     {error && <p role="alert" className="assistants-error">{error}</p>}
   </form>;
 }

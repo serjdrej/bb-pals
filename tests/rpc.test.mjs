@@ -1164,3 +1164,27 @@ test('threadPalContext keyed RPC resolves work and architect threads and nulls u
   assert.deepEqual(bulkRows[templateThread], rows[templateThread]);
   assert.equal(bulkRows.thr_bulk_249, null);
 });
+
+test('Wave 5B contracts are strict, bounded and expose invalidation tags', () => {
+  const requestId = randomUUID();
+  const templateId = 'user:' + randomUUID();
+  const exportInput = assistantsRpc.templateExport.input;
+  assert.deepEqual(exportInput.parse({ templateId }), { templateId });
+  assert.equal(exportInput.safeParse({ templateId, extra: true }).success, false);
+  const importInput = assistantsRpc.templateImport.input;
+  assert.deepEqual(importInput.parse({ payload: { format: 'bb-pals-template' }, requestId }), { payload: { format: 'bb-pals-template' }, requestId });
+  assert.equal(importInput.safeParse({ payload: {}, requestId, extra: true }).success, false);
+  assert.equal(importInput.safeParse({ payload: {}, requestId: 'not-a-uuid' }).success, false);
+  const bulk = assistantsRpc.inboxBulkResolve.input;
+  assert.deepEqual(bulk.parse({}), {});
+  assert.equal(bulk.safeParse({ includeUrgent: true }).success, false);
+  assert.equal(bulk.safeParse({ includeUrgent: false, extra: true }).success, false);
+  assert.equal(bulk.safeParse({ limit: 0 }).success, false);
+  assert.equal(bulk.safeParse({ limit: 201 }).success, false);
+  const efficiency = assistantsRpc.efficiencyGet.input;
+  assert.deepEqual(efficiency.parse({}), {});
+  assert.equal(efficiency.safeParse({ days: 0 }).success, false);
+  assert.equal(efficiency.safeParse({ days: 31 }).success, false);
+  assert.equal(efficiency.safeParse({ days: 1, extra: true }).success, false);
+  assert.deepEqual(assistantsRpc.efficiencyGet.tags({}), ['today', 'decisions', 'inbox', 'approvals']);
+});

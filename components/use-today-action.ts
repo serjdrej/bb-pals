@@ -18,11 +18,11 @@ export function useTodayAction(reconcile?: () => Promise<void>) {
     retry.current = { key, id };
     try {
       const response = await action(id);
-      retry.current = undefined;
       if (!response.ok) {
         setError({ message: rpcMessage(response) });
         return;
       }
+      retry.current = undefined;
       return response.data;
     } catch {
       setError({ unconfirmed: true });

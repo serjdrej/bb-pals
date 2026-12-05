@@ -91,6 +91,21 @@ export function decisionDetailInput(decisionId: string): RpcInput<'decisionGet'>
   return { decisionId };
 }
 
+const decisionPolicyKeys = {
+  global_pause: 'decisionPolicyGlobalPause', tripwire: 'decisionPolicyTripwire', worktree_guard: 'decisionPolicyWorktreeGuard',
+  thread_tell: 'decisionPolicyThreadTell', thread_tell_child: 'decisionPolicyThreadTellChild', thread_tell_allowlist: 'decisionPolicyThreadTellAllowlist',
+  egress_scope: 'decisionPolicyEgressScope', egress_budget: 'decisionPolicyEgressBudget', egress_loop: 'decisionPolicyEgressLoop',
+  parallel_limit: 'decisionPolicyParallelLimit', action_approval: 'decisionPolicyActionApproval', daily_budget: 'decisionPolicyDailyBudget',
+  quiet_hours: 'decisionPolicyQuietHours', quota_floor: 'decisionPolicyQuotaFloor', loop_guard: 'decisionPolicyLoopGuard',
+  root_thread_deleted: 'decisionPolicyRootThreadDeleted', root_thread_detached: 'decisionPolicyRootThreadDetached', autonomy_launch: 'decisionPolicyAutonomyLaunch',
+} as const satisfies Record<string, MessageKey>;
+
+export function decisionPolicyLabel(policy: string, locale: Locale): string {
+  const key = decisionPolicyKeys[policy as keyof typeof decisionPolicyKeys];
+  return key ? t(locale, key) : policy;
+}
+
+
 const profileGroupKeys = [
   ['active', 'active'],
   ['draft', 'drafts'],

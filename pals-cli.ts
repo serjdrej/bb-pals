@@ -181,7 +181,10 @@ export const maxCliFileBytes = 32 * 1024;
 export function readBody(textValue: string | undefined, file: string | undefined, message: string, cwd?: string,
   cwdMessage = message, maxBytes = maxCliFileBytes) {
   if ((textValue === undefined) === (file === undefined)) throw new WatchFault('INVALID_CONFIG', message);
-  if (textValue !== undefined) return textValue;
+  if (textValue !== undefined) {
+    if (Buffer.byteLength(textValue, 'utf8') > maxBytes) throw new WatchFault('INVALID_CONFIG', message);
+    return textValue;
+  }
   let fd: number | undefined;
   try {
     let name = file!;
@@ -1048,7 +1051,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
         },
       }),
       'template export': cliCommand({
-        summary: text('Экспортировать шаблон в portable .pals.json.'),
+        summary: text('Экспортировать шаблон в переносимый файл .pals.json.'),
         positionals: [{ name: 'templateId', required: true, description: text('ID шаблона.') }],
         options: { json: jsonOption },
         async run({ positionals, options }) {
@@ -1060,10 +1063,10 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
         },
       }),
       'template import': cliCommand({
-        summary: text('Импортировать portable .pals.json шаблон.'),
+        summary: text('Импортировать шаблон из переносимого файла .pals.json.'),
         options: {
           file: { type: 'string', description: text('Путь к файлу .pals.json.') },
-          input: { type: 'string', description: text('JSON шаблона; при omit читается из stdin.'), stdin: true },
+          input: { type: 'string', description: text('JSON шаблона; если параметр не задан, читается из stdin.'), stdin: true },
           json: jsonOption,
         },
         async run({ options }, { cwd }) {
@@ -1075,8 +1078,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
             try { payload = JSON.parse(body); }
             catch { throw new WatchFault('INVALID_CONFIG', text('Некорректный файл шаблона.')); }
             const value = deps.templates.import({ payload, requestId: randomUUID() });
-            return output(value, options.json, `${value.templateId}	${value.revision}	${value.name}
-`);
+            return output(value, options.json, `${value.templateId}\t${value.revision}\t${value.name}\n`);
           });
         },
       }),
