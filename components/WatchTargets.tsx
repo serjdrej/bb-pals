@@ -196,7 +196,7 @@ export const WatchTargetEditor = forwardRef<WatchTargetEditorHandle, {
     return { ok: true as const, config: normalizeWatchTargetConfig(next, allowV2) };
   }
 
-  useImperativeHandle(ref, () => ({ commitPending }), [config, repo, number, branch, kind]);
+  useImperativeHandle(ref, () => ({ commitPending }), [allowV2, config, repo, number, branch, kind]);
 
   function add() {
     commitPending();

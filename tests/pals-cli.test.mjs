@@ -314,7 +314,10 @@ test('bb pals update shares the operation lock, syncs the root title and scopes 
   await new Promise(resolve => setImmediate(resolve));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(locked.threads.spawn.mock.calls.length, 1);
-  await failed(locked, ['update', assistantId, '--name', 'Blocked', '--json']);
+  const blocked = await failed(locked, ['update', assistantId, '--name', 'Blocked', '--json']);
+  const blockedError = JSON.parse(blocked.stdout).error;
+  assert.equal(blockedError.code, 'BUSY');
+  assert.equal(blockedError.message, 'Wait for the Pal’s chat to open.');
 
   const h = fixture(t);
   parse(await h.runCli(['start', assistantId, '--json'], {}));

@@ -44,6 +44,11 @@ test('allowed target thread copy is complete in both UI locales and server Engli
     'Sending to a thread from the allowed target list was allowed.');
 });
 
+test('server English translates the watcher v2 config rejection', () => {
+  assert.equal(serverText('en', 'Пилотный bb Watch поддерживает только цели releases и pulls.'),
+    'The bb Watch pilot supports only release and pull targets.');
+});
+
 test('UI source has no raw Cyrillic outside comments', () => {
   const root = new URL('../', import.meta.url);
   const files = ['app.tsx', 'ui-logic.ts', 'avatars.ts', ...readdirSync(new URL('components/', root))

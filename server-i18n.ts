@@ -180,6 +180,7 @@ const english = new Map(Object.entries({
   'Решение ревью изменилось на CHANGES_REQUESTED.': 'The review decision changed to CHANGES_REQUESTED.',
   'Состояние PR: {from} → {to}': 'PR status: {from} → {to}',
   'Пилот bb Watch не настроен.': 'The bb Watch pilot is not configured.',
+  'Пилотный bb Watch поддерживает только цели releases и pulls.': 'The bb Watch pilot supports only release and pull targets.',
   'Специальные функции доступны для сценария Node установленного пилота bb Watch.': 'These features require the installed bb Watch pilot’s Node script.',
   'Получатель отличается от треда пилота.': 'The recipient differs from the pilot thread.',
   'Хост сервера отличается от хоста пилота.': 'The server host differs from the pilot host.',

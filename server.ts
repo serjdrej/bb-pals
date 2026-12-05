@@ -651,7 +651,7 @@ export function registerAssistants(bb: BbPluginApi, service: ReturnType<typeof w
   };
   async function updateProfile({ id, name, instructions, preferences: selected, avatarJson,
     expectedInstructionsRevision, expectedProfileRevision }: ProfileUpdate) {
-    if (operations.has(id)) throw new Error(text('Подождите, пока откроется чат помощника.'));
+    if (operations.has(id)) throw new WatchFault('BUSY', 'Подождите, пока откроется чат помощника.');
     const previous = transaction(() => {
       const row = readProfile.get(id) as ProfileRow | undefined;
       if (expectedProfileRevision !== undefined && expectedProfileRevision !== (row?.profile_revision ?? 0))

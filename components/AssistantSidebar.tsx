@@ -133,12 +133,10 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
       </button>
       {attention && (attention.suggestedMemory > 0 || attention.routineSeeds > 0) && <span className="assistants-row-indicators">
         {attention.suggestedMemory > 0 && <button type="button" className="assistants-neutral-chip"
-          title={t('memorySuggestionsCount', { count: attention.suggestedMemory })}
           aria-label={t('memorySuggestionsCount', { count: attention.suggestedMemory })}
           data-assistants-tip={t('memorySuggestionsCount', { count: attention.suggestedMemory })}
           onClick={() => onOpenPath(profile.id + '/memory')}><PanelIcon name="draft" size={11} />{attention.suggestedMemory}</button>}
         {attention.routineSeeds > 0 && <button type="button" className="assistants-neutral-chip"
-          title={t('routineSeedsCount', { count: attention.routineSeeds })}
           aria-label={t('routineSeedsCount', { count: attention.routineSeeds })}
           data-assistants-tip={t('routineSeedsCount', { count: attention.routineSeeds })}
           onClick={() => onOpenPath(profile.id + '/routines')}><PanelIcon name="reset" size={11} />{attention.routineSeeds}</button>}
