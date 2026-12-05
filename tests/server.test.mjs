@@ -12,6 +12,27 @@ import { autonomyToolNames, rootToolNames } from '../work-roles.ts';
 
 const otherId = 'asst_86ad98cd-9d69-4553-9a85-062445b97bf7';
 
+function scriptExecution(env) {
+  return { mode: 'script', script: 'echo ok', timeoutMs: 120000,
+    workingDirectory: { type: 'automation-storage' }, ...(env ? { env } : {}) };
+}
+
+function agentExecution(targetThreadId) {
+  return { mode: 'agent', prompt: 'Review', providerId: 'codex', model: 'test-model', reasoningLevel: 'medium',
+    permissionMode: 'auto', ...(targetThreadId ? { targetThreadId } : {}), environment: { type: 'project-default' } };
+}
+
+function automationRecord(id, projectId = 'proj_test', patch = {}) {
+  return {
+    name: id, enabled: true,
+    trigger: { triggerType: 'schedule', cron: '0 9 * * *', timezone: 'UTC' },
+    execution: scriptExecution(), origin: 'app', createdByThreadId: null,
+    nextRunAt: null, lastRunAt: null, runCount: 0, lastRunStatus: null, lastRunThreadId: null,
+    lastError: null, createdAt: 1, updatedAt: 1,
+    ...patch, id, projectId,
+  };
+}
+
 const initialSop = { instructionsRevision: 0, instructionsUpdatedAt: null };
 const initialProfile = { profileRevision: 0, templateId: null, onboardingState: 'none' };
 
@@ -988,6 +1009,91 @@ test('deleteProfile rejects a live root and accepts it once archived or deleted'
   const archived = await h.call('deleteProfile', { id: assistantId, confirm: true });
   assert.equal(archived.ok, true, JSON.stringify(archived));
   assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 0);
+});
+
+test('routineBadges distinguishes missing automation, unavailable Automations and local pause', async t => {
+  const records = [
+    automationRecord('auto_ok'),
+    automationRecord('auto_paused', 'proj_test', { enabled: false }),
+    automationRecord('auto_local'),
+    automationRecord('auto_failed', 'proj_test', { lastRunStatus: 'failed' }),
+    automationRecord('auto_uncertain'),
+  ];
+  const h = harness(t, { legacy: true, rpcReplies: {
+    'automations/automations_list': async ({ input }) => {
+      if (input.projectId === 'proj_down') throw Object.assign(new Error('down'), { status: 503 });
+      return records.filter(record => record.projectId === input.projectId);
+    },
+  } });
+  const insert = h.db.prepare(`INSERT INTO assistant_routines
+    (id,assistant_id,kind,project_id,automation_id,state,revision,desired_config_json,created_at,updated_at)
+    VALUES (?,?,'watcher',?,?,?,0,?,1,1)`);
+  const desired = enabled => JSON.stringify({ enabled });
+  for (const [routineId, project, automation, state, enabled] of [
+    ['routine_00000000000000000000000000000001', 'proj_test', 'auto_ok', 'ready', true],
+    ['routine_00000000000000000000000000000002', 'proj_test', 'auto_paused', 'ready', true],
+    ['routine_00000000000000000000000000000003', 'proj_test', 'auto_local', 'ready', false],
+    ['routine_00000000000000000000000000000004', 'proj_test', 'auto_missing', 'ready', true],
+    ['routine_00000000000000000000000000000005', 'proj_test', 'auto_failed', 'ready', true],
+    ['routine_00000000000000000000000000000006', 'proj_test', 'auto_uncertain', 'uncertain', true],
+    ['routine_00000000000000000000000000000007', 'proj_down', 'auto_down', 'ready', false],
+    ['routine_00000000000000000000000000000008', 'proj_test', null, 'waiting_root', true],
+  ]) insert.run(routineId, assistantId, project, automation, state, desired(enabled));
+  const result = await h.call('routineBadges', { ids: [assistantId] });
+  const item = (routineId, patch = {}) => ({ assistantId, routineId, enabled: true, paused: false,
+    missing: false, unavailable: false, conflict: false, attention: false, ...patch });
+  assert.deepEqual(result, { ok: true, data: { items: [
+    item('routine_00000000000000000000000000000001'),
+    item('routine_00000000000000000000000000000002', { enabled: false, paused: true }),
+    item('routine_00000000000000000000000000000003', { paused: true }),
+    item('routine_00000000000000000000000000000004', { enabled: false, missing: true, attention: true }),
+    item('routine_00000000000000000000000000000005', { attention: true }),
+    item('routine_00000000000000000000000000000006', { conflict: true, attention: true }),
+    item('routine_00000000000000000000000000000007', { enabled: false, paused: true, unavailable: true, attention: true }),
+    item('routine_00000000000000000000000000000008', { enabled: false, attention: true }),
+  ] } });
+});
+
+test('routineCandidates merges root and project matches, filters foreign recipients and marks partial reads', async t => {
+  const rows = [];
+  const root = makeThread('thr_candidates');
+  rows.push(root);
+  let failTarget = false;
+  const targetAgent = automationRecord('auto_agent', 'proj_test', { name: 'Target agent', execution: agentExecution(root.id) });
+  const watchScript = automationRecord('auto_watch', 'proj_test', { name: 'Watch script',
+    execution: scriptExecution({ BB_WATCH_THREAD_ID: root.id }) });
+  const manual = automationRecord('auto_manual', 'proj_test', { name: 'Manual' });
+  const foreign = automationRecord('auto_foreign', 'proj_test', { name: 'Foreign', execution: agentExecution('thr_other') });
+  const h = harness(t, { rows, legacy: true,
+    sdk: { projects: { list: async () => [{ id: 'proj_test' }, { id: 'proj_other' }] } },
+    rpcReplies: {
+      'automations/automations_list': async ({ input }) => {
+        if (input.targetThreadId === root.id) {
+          if (failTarget) throw Object.assign(new Error('down'), { status: 503 });
+          return [targetAgent, watchScript];
+        }
+        if (input.projectId === 'proj_test') return [targetAgent, watchScript, manual, foreign];
+        if (input.projectId === 'proj_other') return [];
+        throw Object.assign(new Error('missing'), { status: 404 });
+      },
+    },
+  });
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run(root.id, assistantId);
+  const item = (record, match) => ({
+    target: { projectId: record.projectId, automationId: record.id }, mode: record.execution.mode,
+    name: record.name, enabled: record.enabled, match, updatedAt: record.updatedAt,
+  });
+  assert.deepEqual(await h.call('routineCandidates', { id: assistantId }), { ok: true, data: {
+    items: [item(targetAgent, 'target-thread'), item(watchScript, 'watch-env')], partial: false,
+  } });
+  assert.deepEqual(await h.call('routineCandidates', { id: assistantId, projectId: 'proj_test' }), { ok: true, data: {
+    items: [item(targetAgent, 'target-thread'), item(watchScript, 'watch-env'), item(manual, 'manual')], partial: false,
+  } });
+  failTarget = true;
+  assert.deepEqual(await h.call('routineCandidates', { id: assistantId }), { ok: true, data: {
+    items: [item(watchScript, 'watch-env')], partial: true,
+  } });
+  assert.equal((await h.call('routineCandidates', { id: assistantId, projectId: 'proj_unknown' })).code, 'NOT_FOUND');
 });
 
 test('deleteProfile reports LAUNCH_UNCERTAIN for an in-flight launch and skips external automation deletes', async t => {

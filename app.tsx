@@ -23,7 +23,7 @@ import { prepareTemplateInterview } from './panel-session.ts';
 import { WorkLaunchPanel } from './components/WorkLaunchPanel.tsx';
 import { assistantsThreadTabRef } from './handoff-target.ts';
 import { approvalRendererId, assistantsRpc, type AssistantProfile, type InboxItem } from './rpc.ts';
-import { assistantRoute, attentionBadge, automaticRailScope, groupProfiles, handoffMenuPanel, handoffMessageSource, inboxPath, profileStatus, resolveProfile, sessionApplyInput,
+import { aggregateRoutineBadges, assistantRoute, attentionBadge, automaticRailScope, groupProfiles, handoffMenuPanel, handoffMessageSource, inboxPath, profileStatus, resolveProfile, sessionApplyInput,
   sidebarViewport, templatePath, type TemplateAdaptationInput, type WatchBadge } from './ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from './use-assistant-attention.ts';
 import { useVisiblePolling } from './use-visible-polling.ts';
@@ -308,18 +308,9 @@ function Assistants({ subPath }: PluginNavPanelProps) {
       for (let index = 0; index < watchBadgeIds.length; index += 100) batches.push(watchBadgeIds.slice(index, index + 100));
       const results = await Promise.allSettled(batches.map(ids => rpc.call('routineBadges', { ids })));
       if (signal.aborted) return;
-      const next = new Map<string, WatchBadge>();
-      for (const result of results) {
-        if (result.status !== 'fulfilled' || !result.value.ok) continue;
-        for (const item of result.value.data.items) {
-          const badge = next.get(item.assistantId) ?? { paused: false, failed: false, stale: false };
-          badge.paused ||= item.paused;
-          badge.failed ||= item.attention;
-          badge.stale ||= item.missing || item.conflict;
-          next.set(item.assistantId, badge);
-        }
-      }
-      setBadges(next);
+      const items = results.flatMap(result =>
+        result.status === 'fulfilled' && result.value.ok ? result.value.data.items : []);
+      setBadges(aggregateRoutineBadges(items));
     },
   });
 

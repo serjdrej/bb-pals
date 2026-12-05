@@ -360,7 +360,7 @@ test('a pre-upgrade fresh session backfills its missing content digest', async t
   const cfg = h.configure({ thread, pluginMetadata: h.metadata.get(thread.id) });
   const content = createHash('sha256')
     .update(JSON.stringify({ autonomyLevel: level, instructions: cfg.instructions })).digest('hex');
-  h.db.prepare('UPDATE assistant_root_sessions SET content_digest=NULL WHERE assistant_id=?').run(assistantId);
+  h.db.prepare("UPDATE assistant_root_sessions SET content_digest=NULL,desired_digest='stale_old',status='stale' WHERE assistant_id=?").run(assistantId);
   const upgraded = await h.status();
   assert.equal(upgraded.status, 'fresh');
   const row = h.db.prepare('SELECT content_digest,desired_digest,status FROM assistant_root_sessions WHERE assistant_id=?')

@@ -1018,13 +1018,15 @@ export function registerAssistants(bb: BbPluginApi,
         return {
           items: rows.map(row => {
             const bound = !!(row.projectId && row.automationId);
-            const badge = bound ? summaries.get(row.projectId)?.get(row.automationId!) : undefined;
-            const missing = bound && !badge;
+            const projectMap = bound ? summaries.get(row.projectId) : undefined;
+            const badge = bound ? projectMap?.get(row.automationId!) : undefined;
+            const missing = bound && projectMap !== null && !badge;
+            const unavailable = bound && projectMap === null;
             const conflict = row.state === 'uncertain' || !!row.uncertain;
             const paused = !missing && (!!badge?.paused || row.enabled === 0);
-            const attention = missing || conflict || row.state === 'failed' || row.state === 'waiting_root' || !!badge?.failed;
+            const attention = missing || unavailable || conflict || row.state === 'failed' || row.state === 'waiting_root' || !!badge?.failed;
             return { assistantId: row.assistantId, routineId: row.routineId,
-              enabled: !!badge && !badge.paused, paused, missing, conflict, attention };
+              enabled: !!badge && !badge.paused, paused, missing, unavailable, conflict, attention };
           }),
         };
       }),

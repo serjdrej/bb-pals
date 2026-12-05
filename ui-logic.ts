@@ -773,6 +773,18 @@ export function runOutcome({ outcome, count }: Pick<RunView, 'outcome' | 'count'
 }
 
 export type WatchBadge = { paused: boolean; failed: boolean; stale: boolean };
+export type RoutineBadgeItem = RpcData<'routineBadges'>['items'][number];
+
+export function aggregateRoutineBadges(items: readonly RoutineBadgeItem[]) {
+  const badges = new Map<string, WatchBadge>();
+  for (const item of items) {
+    const badge = badges.get(item.assistantId) ?? { paused: false, failed: false, stale: false };
+    badge.paused ||= item.paused;
+    badge.failed ||= item.attention;
+    badges.set(item.assistantId, badge);
+  }
+  return badges;
+}
 
 export function watchBadge(badge?: WatchBadge, locale: Locale = 'ru') {
   if (!badge || badge.stale || (!badge.paused && !badge.failed)) return undefined;

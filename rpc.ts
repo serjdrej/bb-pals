@@ -1154,9 +1154,9 @@ export const assistantsRpc = defineRpcContract({
     output: resultSchema(z.strictObject({
       items: z.array(z.strictObject({
         assistantId: profileId, routineId,
-        enabled: z.boolean(), paused: z.boolean(), missing: z.boolean(),
+        enabled: z.boolean(), paused: z.boolean(), missing: z.boolean(), unavailable: z.boolean(),
         conflict: z.boolean(), attention: z.boolean(),
-      })).max(800),
+      })),
     })),
   },
   cloneProfile: {

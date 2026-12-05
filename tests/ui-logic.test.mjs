@@ -7,7 +7,7 @@ import { assistantsThreadTabRef } from '../handoff-target.ts';
 import { createHandoffChannel, newHandoffDraft, stashHandoffDraft, takeHandoffDraft } from '../handoff-store.ts';
 import { prepareTemplateInterview, rememberInterview, rememberInterviewLaunch, savedInterviewLaunch, selectedInterview, sessionValue } from '../panel-session.ts';
 import {
-  appliedRoutineState, approvalFormSubmission, approvalTargetDetails, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, blueprintConflict, blueprintResultRoute,
+  aggregateRoutineBadges, appliedRoutineState, approvalFormSubmission, approvalTargetDetails, assistantRoute, attentionBadge, automaticRailScope, automationUrl, autonomySaveInput, blueprintConflict, blueprintResultRoute,
   builderInputs, editBlueprintProfile, finishSidebarDrag, fullTime, groupProfiles, hostOf, inboxBadge, inboxPath, manualBlueprint, minutesToTime, oneOffDestination,
   interviewComposerSeed, interviewModelCatalogInput, isInterviewComposer, launchModelRoute, launchSelection, modelRouteKey,
   prChip, profileStatus, pushReachText, quietHoursSummary, relativeTime, resolveProfile, runDuration, runOutcome,
@@ -917,6 +917,28 @@ test('watch badge distinguishes pause, failure and stale results', () => {
     assert.equal(badge?.glyph, glyph);
     assert.equal(badge?.label, label);
   }
+});
+
+test('aggregateRoutineBadges keeps missing, conflict and unavailable attention visible', () => {
+  const item = (assistantId, routineId, patch = {}) => ({
+    assistantId, routineId, enabled: true, paused: false, missing: false, unavailable: false,
+    conflict: false, attention: false, ...patch,
+  });
+  const badges = aggregateRoutineBadges([
+    item('asst_a', 'rt_ok'),
+    item('asst_a', 'rt_missing', { enabled: false, missing: true, attention: true }),
+    item('asst_b', 'rt_conflict', { conflict: true, attention: true }),
+    item('asst_c', 'rt_paused', { enabled: false, paused: true }),
+    item('asst_d', 'rt_unavailable', { enabled: false, unavailable: true, attention: true }),
+  ]);
+  assert.deepEqual(badges.get('asst_a'), { paused: false, failed: true, stale: false });
+  assert.deepEqual(badges.get('asst_b'), { paused: false, failed: true, stale: false });
+  assert.deepEqual(badges.get('asst_c'), { paused: true, failed: false, stale: false });
+  assert.deepEqual(badges.get('asst_d'), { paused: false, failed: true, stale: false });
+  assert.equal(watchBadge(badges.get('asst_a'))?.glyph, '!');
+  assert.equal(watchBadge(badges.get('asst_b'))?.glyph, '!');
+  assert.equal(watchBadge(badges.get('asst_c'))?.glyph, 'Ⅱ');
+  assert.equal(watchBadge(badges.get('asst_d'))?.glyph, '!');
 });
 
 test('schedules retain the time zone and non-daily cron expressions', () => {

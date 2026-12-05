@@ -601,7 +601,7 @@ const newMethods = [
   ['routineSyncExecution', routineCas, routine],
   ['routineCandidates', { id, projectId: target.projectId }, { items: [candidate], partial: false }],
   ['routineBadges', { ids: [id, assistantId] }, { items: [{ assistantId: id, routineId,
-    enabled: true, paused: false, missing: false, conflict: false, attention: false }] }],
+    enabled: true, paused: false, missing: false, unavailable: false, conflict: false, attention: false }] }],
   ['cloneProfile', { id, draftId: `asst_${uuid}` }, { id: `asst_${uuid}` }],
   ['archivePreview', { id }, archivePreview],
   ['setArchived', archiveInput, archiveResult],
@@ -732,6 +732,9 @@ test('routine candidate and badge inputs check identifiers, revisions and badge 
   assert.deepEqual(assistantsRpc.routineCandidates.input.parse({ id }), { id });
   assert.deepEqual(assistantsRpc.routineBadges.input.parse({ ids: [] }), { ids: [] });
   assert.equal(assistantsRpc.routineBadges.input.parse({ ids: Array.from({ length: 100 }, (_, i) => `asst_${uuid.slice(0, 8)}-0000-4000-8000-${String(i).padStart(12, '0')}`) }).ids.length, 100);
+  const badgeItem = { assistantId: id, routineId, enabled: true, paused: false, missing: false,
+    unavailable: false, conflict: false, attention: false };
+  assert.equal(assistantsRpc.routineBadges.output.safeParse({ ok: true, data: { items: Array(801).fill(badgeItem) } }).success, true);
   for (const projectId of ['prj_wrong', 'proj_', 'proj_has/slash', 'proj_' + 'x'.repeat(124)]) {
     reject('routineCandidates', { id, projectId });
     reject('routineAttach', { assistantId, requestId: uuid, target: { projectId, automationId: target.automationId } });
