@@ -340,3 +340,48 @@ test('duplicate memory acceptance exposes a structured reason in EN and RU', asy
     assert.equal(/\p{Script=Cyrillic}/u.test(duplicate.message), locale === 'ru');
   }
 });
+
+test('workResultGet refreshes pull requests on per-outcome thresholds', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const h = await workFixture(t);
+  const { itemId } = await h.report(done);
+  const { workResultGet } = await import('../work-results.ts');
+  const pr = { number: 10, title: 'Fix', state: 'open', url: 'https://github.com/a/b/pull/10',
+    headRefName: 'feature-x', checks: 'passing', review: 'approved', attention: 'none' };
+  const spy = t.mock.fn(async () => {});
+  const setRow = (json, checkedAt) =>
+    h.db.prepare('UPDATE assistant_work_launches SET pr_json=?, pr_checked_at=?').run(json, checkedAt);
+
+  // unavailable: 15s threshold
+  setRow(JSON.stringify({ outcome: 'unavailable', lastCheckedAt: 900_000 }), 1_000_000 - 15_000);
+  spy.mock.resetCalls();
+  workResultGet(h.db, { itemId }, spy);
+  assert.equal(spy.mock.callCount(), 0, 'unavailable exactly at 15s stays fresh');
+  setRow(JSON.stringify({ outcome: 'unavailable', lastCheckedAt: 900_000 }), 1_000_000 - 15_001);
+  workResultGet(h.db, { itemId }, spy);
+  assert.equal(spy.mock.callCount(), 1, 'unavailable past 15s refreshes');
+
+  // absent: 5s threshold
+  setRow(JSON.stringify({ outcome: 'absent', checkedAt: 900_000 }), 1_000_000 - 5_000);
+  spy.mock.resetCalls();
+  workResultGet(h.db, { itemId }, spy);
+  assert.equal(spy.mock.callCount(), 0, 'absent exactly at 5s stays fresh');
+  setRow(JSON.stringify({ outcome: 'absent', checkedAt: 900_000 }), 1_000_000 - 5_001);
+  workResultGet(h.db, { itemId }, spy);
+  assert.equal(spy.mock.callCount(), 1, 'absent past 5s refreshes');
+
+  // available: 5min threshold
+  setRow(JSON.stringify({ outcome: 'available', ...pr, checkedAt: 900_000 }), 1_000_000 - 300_000);
+  spy.mock.resetCalls();
+  workResultGet(h.db, { itemId }, spy);
+  assert.equal(spy.mock.callCount(), 0, 'available exactly at 5min stays fresh');
+  setRow(JSON.stringify({ outcome: 'available', ...pr, checkedAt: 900_000 }), 1_000_000 - 300_001);
+  workResultGet(h.db, { itemId }, spy);
+  assert.equal(spy.mock.callCount(), 1, 'available past 5min refreshes');
+
+  // never checked: always refresh
+  setRow(null, null);
+  spy.mock.resetCalls();
+  workResultGet(h.db, { itemId }, spy);
+  assert.equal(spy.mock.callCount(), 1);
+});

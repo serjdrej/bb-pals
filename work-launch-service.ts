@@ -55,14 +55,14 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
     if (launch.state !== 'submitting') throw new WatchFault('CONFLICT');
     if (launch.decision_id && !db.prepare("SELECT 1 FROM assistant_decisions WHERE id=? AND outcome='allowed' AND thread_id=?")
       .get(launch.decision_id, threadId)) throw new WatchFault('FORBIDDEN');
-    const now = Date.now();
+    const at = now();
     db.prepare(`UPDATE assistant_work_launches SET state='linked', observe_state='linked', thread_id=?, updated_at=? WHERE request_id=?`)
-      .run(threadId, now, launch.request_id);
+      .run(threadId, at, launch.request_id);
     if (launch.inbox_item_id) {
       const updated = db.prepare(`UPDATE assistant_inbox_items SET work_thread_id=?, updated_at=?, revision=revision+1,
         status=CASE WHEN kind='launch_proposal' THEN 'resolved' ELSE status END,
         snoozed_until=CASE WHEN kind='launch_proposal' THEN NULL ELSE snoozed_until END
-        WHERE id=? AND assistant_id=? AND work_thread_id IS NULL`).run(threadId, now, launch.inbox_item_id, launch.assistant_id);
+        WHERE id=? AND assistant_id=? AND work_thread_id IS NULL`).run(threadId, at, launch.inbox_item_id, launch.assistant_id);
       if (!updated.changes) throw new WatchFault('CONFLICT');
     }
   }
@@ -142,6 +142,13 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
       return { ...base, availability: missing ? 'deleted' as const : 'unavailable' as const };
     }
   }
+  async function stateAfterRace(launch: Launch, signal?: AbortSignal) {
+    const current = byRequest(launch.request_id);
+    if (current?.thread_id) return linkedState(current.thread_id, current.result_item_id ?? null, signal);
+    if (current?.state === 'failed') return { state: 'failed' as const };
+    if (current?.state === 'reserved') return { state: 'ready' as const };
+    return { state: 'uncertain' as const };
+  }
   return {
     linkInTransaction,
     isSubmitting: (requestId: string) => running.has(requestId),
@@ -169,20 +176,20 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
         if (previous?.state === 'reserved' && previous.request_id !== input.requestId) {
           // Nothing has left SQLite. A fresh composer can replace a stranded reservation.
           db.prepare("UPDATE assistant_work_launches SET state='failed', updated_at=? WHERE request_id=?")
-            .run(Date.now(), previous.request_id);
+            .run(now(), previous.request_id);
         }
-        const now = Date.now(), title = item?.title ?? profile(input.assistantId).name;
+        const at = now(), title = item?.title ?? profile(input.assistantId).name;
         db.prepare(`INSERT INTO assistant_work_launches (request_id,assistant_id,inbox_item_id,kind,project_id,
           request_hash,state,created_at,updated_at) VALUES (?,?,?,?,?,?,'reserved',?,?)
           ON CONFLICT(request_id) DO UPDATE SET state='reserved',updated_at=excluded.updated_at
           WHERE state IN ('reserved','failed')`).run(input.requestId, input.assistantId, item?.id ?? null,
-          item?.kind === 'event' ? 'work-thread' : 'launched-thread', input.request.projectId, hash, now, now);
+          item?.kind === 'event' ? 'work-thread' : 'launched-thread', input.request.projectId, hash, at, at);
         return { launch: byRequest(input.requestId)!, title } as const;
       });
       if (reservation.threadId !== undefined) return reuse(reservation.threadId);
       const { launch, title } = reservation;
       const submitted = db.prepare(`UPDATE assistant_work_launches SET state='submitting',updated_at=?
-        WHERE request_id=? AND state='reserved'`).run(Date.now(), launch.request_id);
+        WHERE request_id=? AND state='reserved'`).run(now(), launch.request_id);
       if (!submitted.changes) throw new WatchFault('CONFLICT');
       running.add(launch.request_id);
       bb.rpc.experimental_invalidate(['today']);
@@ -196,7 +203,7 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
       } catch (error) {
         if (!spawned && spawnInputRejected(error)) {
           db.prepare(`UPDATE assistant_work_launches SET state='failed', updated_at=?
-            WHERE request_id=? AND state='submitting'`).run(Date.now(), launch.request_id);
+            WHERE request_id=? AND state='submitting'`).run(now(), launch.request_id);
           throw new WatchFault('INVALID_CONFIG', 'BB отклонил параметры запуска.');
         }
         // A committed submitting record survives a lost ACK or process exit. Only reconciliation may link it.
@@ -219,16 +226,18 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
       if (launch.state === 'failed') return { state: 'failed' as const };
       if (launch.state === 'reserved') return { state: 'ready' as const };
       if (running.has(launch.request_id)) throw new WatchFault('BUSY');
-      const fail = () => {
+      const fail = async () => {
         const at = now();
-        db.prepare("UPDATE assistant_work_launches SET state='failed',updated_at=? WHERE request_id=? AND state='submitting'")
-          .run(at, launch.request_id);
+        const changed = db.prepare("UPDATE assistant_work_launches SET state='failed',updated_at=? WHERE request_id=? AND state='submitting'")
+          .run(at, launch.request_id).changes;
+        if (!changed) return stateAfterRace(launch, signal);
         bb.rpc.experimental_invalidate(['today', 'inbox']);
         return { state: 'failed' as const };
       };
       let outcome;
       try { outcome = await reconcile(launch, signal); }
-      catch {
+      catch (error) {
+        if (signal?.aborted) throw error;
         if (input.confirm) return fail();
         throw new WatchFault('LAUNCH_UNCERTAIN', 'Не удалось подтвердить отсутствие рабочего треда. Подтвердите завершение запуска.');
       }
@@ -261,7 +270,8 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
           const at = now();
           const changed = db.prepare("UPDATE assistant_work_launches SET state='failed',updated_at=? WHERE request_id=? AND state='submitting'")
             .run(at, launch.request_id).changes;
-          if (changed) bb.rpc.experimental_invalidate(['today', 'inbox']);
+          if (!changed) return stateAfterRace(launch, signal);
+          bb.rpc.experimental_invalidate(['today', 'inbox']);
           return { state: 'failed' as const };
         }
       }

@@ -523,3 +523,69 @@ test('the cold-path deadline is shared across ancestor lookups', async t => {
     experimental_submission: null, originPluginId: null };
   assert.equal(await h.answer(tell), 'reject');
 });
+
+test('a thread read failure before warm rejects our own ticket submission fail-closed', async t => {
+  const h = await fixture(t);
+  h.seed();
+  const evil = { ...request };
+  Object.defineProperty(evil, 'thread', { get() { throw Error('thread read exploded'); } });
+  const result = await h.dispatchHooks.get('message.dispatch')(evil);
+  assert.equal(result.action, 'reject');
+});
+
+test('a policy failure rejects unknown or mixed initiators fail-closed', async t => {
+  const h = await fixture(t);
+  const db = { prepare: () => ({ get: () => { throw Error('db failed'); } }) };
+  const hook = dispatchHook(h.bb, db, () => { throw Error('transaction failed'); });
+  assert.equal((await hook({ ...request, initiator: 'mixed', experimental_submission: null })).action, 'reject');
+  const human = { initiator: 'user', senderThreadId: null, originPluginId: null };
+  const agent = { initiator: 'agent', senderThreadId: 'thr_other', originPluginId: null };
+  assert.equal((await hook({ ...request, initiator: 'mixed', experimental_submission: null,
+    queuedMessages: [human, agent] })).action, 'reject');
+  assert.equal((await hook({ ...request, experimental_submission: null, queuedMessages: [human] })).action, 'proceed');
+});
+
+test('intervening unrelated tells do not evict a bot pair exchange from the loop guard', async t => {
+  const h = await fixture(t);
+  const other = makeThread('thr_evict_pal', { projectId: target.projectId });
+  h.rows.push(other);
+  h.db.prepare('INSERT INTO assistant_profiles(id,name,instructions,preferences_json,created_at,root_thread_id,autonomy_level,allowed_tell_threads_json) VALUES (?,?,?,?,?,?,?,?)')
+    .run('asst_evict', 'Other', 'SOP', '{}', 1, other.id, 'L1', JSON.stringify([h.root.id]));
+  h.db.prepare('UPDATE assistant_profiles SET autonomy_level=?,allowed_tell_threads_json=? WHERE id=?')
+    .run('L1', JSON.stringify([other.id]), assistantId);
+  const toOther = { initiator: 'agent', senderThreadId: h.root.id, thread: other, experimental_submission: null, originPluginId: null };
+  const toRoot = { initiator: 'agent', senderThreadId: other.id, thread: h.root, experimental_submission: null, originPluginId: null };
+  assert.equal(await h.answer(toOther), 'proceed');
+  assert.equal(await h.answer(toRoot), 'proceed');
+  // 205 newer tells from Pal A to an unrelated external thread must not push the exchange out of the window scan.
+  h.advance(1000);
+  const external = makeThread('thr_unrelated_external', { projectId: target.projectId });
+  for (let index = 0; index < 205; index++)
+    recordDecision(h.db, { assistantId, epoch: 0, action: 'egress', level: 'L1', policy: 'thread_tell_allowlist',
+      outcome: 'allowed', reason: 'unrelated', threadId: external.id, metadata: { senderThreadId: h.root.id } }, h.now());
+  assert.equal(await h.answer(toOther), 'reject');
+  const { items } = await h.rpc('decisionList', { action: 'egress', policy: 'egress_loop' });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].outcome, 'rejected');
+});
+
+test('a confirmed depth-4 external chain proceeds while depth-5 stays unresolved', async t => {
+  const h = await fixture(t);
+  h.db.prepare("UPDATE assistant_profiles SET autonomy_level='L2',autonomy_egress_scope='any'").run();
+  let parent = null;
+  const chain = [];
+  for (let index = 0; index < 5; index++) {
+    const link = makeThread('thr_ext_' + index, { parentThreadId: parent, projectId: target.projectId });
+    h.rows.push(link);
+    chain.push(link);
+    parent = link.id;
+  }
+  const tell = senderThreadId => ({ initiator: 'agent', senderThreadId, experimental_submission: null, originPluginId: null });
+  // chain[4] → chain[3] → chain[2] → chain[1] → chain[0](root): exactly four hops to a confirmed external root.
+  assert.equal(await h.answer(tell(chain[4].id)), 'proceed');
+  const sixth = makeThread('thr_ext_5', { parentThreadId: chain[4].id, projectId: target.projectId });
+  h.rows.push(sixth);
+  assert.equal(await h.answer(tell(sixth.id)), 'reject');
+  const { items } = await h.rpc('decisionList', { action: 'egress' });
+  assert.equal(items.length, 0);
+});

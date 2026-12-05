@@ -176,18 +176,24 @@ function parseWatchTargets(releases: string[] | undefined, pulls: string[] | und
 }
 
 export const maxCliFileBytes = 32 * 1024;
-export function readBody(textValue: string | undefined, file: string | undefined, message: string, cwd?: string) {
+export function readBody(textValue: string | undefined, file: string | undefined, message: string, cwd?: string,
+  cwdMessage = message) {
   if ((textValue === undefined) === (file === undefined)) throw new WatchFault('INVALID_CONFIG', message);
   if (textValue !== undefined) return textValue;
-  let name = file!;
-  if (!path.isAbsolute(name)) {
-    // A remote CLI caller may share no filesystem with the plugin host. Never fall back to process.cwd().
-    if (!cwd || !path.isAbsolute(cwd) || !statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
-      throw new WatchFault('INVALID_CONFIG', message);
-    name = path.resolve(cwd, name);
-  }
   let fd: number | undefined;
   try {
+    let name = file!;
+    if (!path.isAbsolute(name)) {
+      // A remote CLI caller may share no filesystem with the plugin host. Never fall back to process.cwd().
+      // statSync itself can throw (EACCES, invalid characters); every failure here is caller-fixable input.
+      let cwdDirectory = false;
+      if (cwd && path.isAbsolute(cwd)) {
+        try { cwdDirectory = statSync(cwd, { throwIfNoEntry: false })?.isDirectory() ?? false; }
+        catch { cwdDirectory = false; }
+      }
+      if (!cwdDirectory) throw new WatchFault('INVALID_CONFIG', cwdMessage);
+      name = path.resolve(cwd!, name);
+    }
     fd = openSync(name, 'r');
     const stats = fstatSync(fd);
     if (!stats.isFile() || stats.size > maxCliFileBytes) throw new Error();
@@ -200,7 +206,10 @@ export function readBody(textValue: string | undefined, file: string | undefined
     }
     if (length > maxCliFileBytes) throw new Error();
     return buffer.subarray(0, length).toString('utf8');
-  } catch { throw new WatchFault('INVALID_CONFIG', message); }
+  } catch (error) {
+    if (error instanceof WatchFault) throw error;
+    throw new WatchFault('INVALID_CONFIG', message);
+  }
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
@@ -626,7 +635,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
               throw new WatchFault('INVALID_CONFIG', text('Укажите --provider, --model и --reasoning вместе.'));
             const previousPrefs = preferencesOf(row);
             const instructions = hasInstructions
-              ? readBody(options.instructions, options['instructions-file'], text('Некорректные параметры помощника.'), cwd).trim()
+              ? readBody(options.instructions, options['instructions-file'], text('Некорректные параметры помощника.'), cwd, text('Рабочая папка вызова недоступна на хосте плагина. Передайте текст через stdin или используйте локальный абсолютный путь к файлу.')).trim()
               : row.instructions;
             const name = (options.name ?? row.name).trim();
             if (!name || name.length > 80 || instructions.length > 3500)
@@ -941,7 +950,7 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
         async run({ positionals, options }, { cwd }) {
           return guard(async () => {
             const row = existingProfile(positionals.palId);
-            const body = readBody(options.body, options['body-file'], text('Некорректные параметры памяти.'), cwd);
+            const body = readBody(options.body, options['body-file'], text('Некорректные параметры памяти.'), cwd, text('Рабочая папка вызова недоступна на хосте плагина. Передайте текст через stdin или используйте локальный абсолютный путь к файлу.'));
             const input = parseSchema(memoryInput, { key: options.key, title: options.title, body }, text('Некорректные параметры памяти.'));
             const existing = deps.memory.list({ assistantId: row.id }).blocks.find(block => block.key === input.key);
             if (existing?.source === 'assistant_state') throw new WatchFault('CONFLICT', text('Ключ занят служебным состоянием помощника.'));

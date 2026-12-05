@@ -174,6 +174,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   onOperationFinished?: (assistantId: string) => void;
   confirmedRoots: (threads: Thread[]) => Promise<Map<string, Thread>> }, getLocale = defaultServerLocale) {
   const active = new Set<string>();
+  const reconcilingRootLoss = new Map<string, Promise<'cleared' | 'uncertain' | 'failed' | 'skipped'>>();
   const dry = new Map<string, DryJob>();
   const readOp = db.prepare('SELECT * FROM assistant_routine_ops WHERE request_id=?');
   const pending = db.prepare("SELECT * FROM assistant_routine_ops WHERE routine_id=? AND state IN ('pending','uncertain')");
@@ -677,7 +678,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       }
       tx(() => {
         if (intent.action === 'create' || intent.action === 'attach')
-          db.prepare("UPDATE assistant_routines SET state='failed',revision=revision+1,updated_at=? WHERE id=?").run(now(), row.id);
+          db.prepare(`UPDATE assistant_routines SET state='failed',revision=revision+1,updated_at=?
+            WHERE id=? AND NOT (state='waiting_root' AND automation_id IS NOT NULL)`).run(now(), row.id);
         markDone(op, f);
       });
       throw error;
@@ -694,6 +696,15 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
 
   async function retry(input: RpcInput<'routineRetry'>) {
     let row = owned(input);
+    const existing = operation(input.requestId);
+    if (existing && existing.action !== 'create' && existing.action !== 'tick') {
+      if (existing.routine_id !== row.id) throw new WatchFault('CONFLICT');
+      if (existing.action === 'run') {
+        await process(existing);
+        return refreshView(owned(input));
+      }
+      return process<RoutineView>(existing);
+    }
     if (row.state === 'waiting_root' && row.automation_id) {
       await reconcileRootLoss(input.assistantId);
       row = owned(input);
@@ -939,27 +950,36 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         AND state='waiting_root' AND automation_id IS NOT NULL ORDER BY created_at,id`).all()) as StoredRoutine[];
     const result = { scanned: rows.length, cleared: 0, uncertain: 0, failed: 0 };
     for (const row of rows) {
+      const inFlight = reconcilingRootLoss.get(row.id);
+      if (inFlight) {
+        const outcome = await inFlight.catch(() => 'failed' as const);
+        if (outcome !== 'skipped') result[outcome] += 1;
+        continue;
+      }
       if (active.has(row.id) || unfinished(row.id)) continue;
       const target = pair(row);
       if (!target) continue;
-      try {
-        const a = await findAutomation(target);
-        if (!a) {
-          result.cleared += clearRootLossBinding(row, target);
-          continue;
+      active.add(row.id);
+      const task = (async (): Promise<'cleared' | 'uncertain' | 'failed' | 'skipped'> => {
+        try {
+          const a = await findAutomation(target);
+          if (!a) return clearRootLossBinding(row, target) ? 'cleared' : 'skipped';
+          const fingerprintMatches = !!row.external_fingerprint && row.external_fingerprint === fingerprint(a);
+          const owned = fingerprintMatches || await targetsDeletedThread(a);
+          if (!owned) return markRootLossUncertain(row, target) ? 'uncertain' : 'skipped';
+          await executeSteps(target, cleanupSteps(a));
+          return clearRootLossBinding(row, target) ? 'cleared' : 'skipped';
+        } catch (error) {
+          bb.log.warn(`Не удалось очистить прежнюю автоматизацию ритуала ${row.id}: ${String(error)}`);
+          return 'failed';
+        } finally {
+          active.delete(row.id);
+          reconcilingRootLoss.delete(row.id);
         }
-        const fingerprintMatches = !!row.external_fingerprint && row.external_fingerprint === fingerprint(a);
-        const owned = fingerprintMatches || await targetsDeletedThread(a);
-        if (!owned) {
-          result.uncertain += markRootLossUncertain(row, target);
-          continue;
-        }
-        await executeSteps(target, cleanupSteps(a));
-        result.cleared += clearRootLossBinding(row, target);
-      } catch (error) {
-        result.failed += 1;
-        bb.log.warn(`Не удалось очистить прежнюю автоматизацию ритуала ${row.id}: ${String(error)}`);
-      }
+      })();
+      reconcilingRootLoss.set(row.id, task);
+      const outcome = await task;
+      if (outcome !== 'skipped') result[outcome] += 1;
     }
     return result;
   }
@@ -969,6 +989,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const rows = db.prepare(`SELECT * FROM assistant_routines WHERE assistant_id=?
       AND automation_id IS NOT NULL AND state NOT IN ('detached','deleted') ORDER BY created_at,id`)
       .all(assistantId) as StoredRoutine[];
+    const validated: { target: WatchTarget; automation: AutomationDetail }[] = [];
     for (const row of rows) {
       if (row.kind === 'legacy')
         throw new WatchFault('CONFLICT', 'Сначала отвяжите внешнюю рутину помощника.');
@@ -985,8 +1006,10 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         if (error instanceof WatchFault && ['TARGET_CHANGED', 'NO_THREAD'].includes(error.code)) throw externallyModified();
         throw error;
       }
-      await executeSteps(target, cleanupSteps(a));
+      validated.push({ target, automation: a });
     }
+    for (const { target, automation } of validated)
+      await executeSteps(target, [{ before: fingerprint(automation), after: null, mutation: { type: 'delete' } }]);
   }
 
   // Disable first so a failed delete still leaves the stale Automation

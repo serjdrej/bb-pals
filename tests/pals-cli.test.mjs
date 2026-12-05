@@ -585,3 +585,24 @@ test('bb pals delete requires --yes, removes a draft and refuses a live pal', as
   const live = await failed(h, ['delete', created.id, '--yes']);
   assert.match(live.stderr, /Archive the Pal first/);
 });
+
+test('readBody rejects an unusable caller cwd with the stdin advisory instead of crashing', () => {
+  const advisory = 'cwd advisory text';
+  // A NUL byte makes statSync throw ERR_INVALID_ARG_VALUE even when throwIfNoEntry is false.
+  const throwingCwd = process.platform === 'win32' ? 'C:\\bad\0path' : '/bad/\0path';
+  assert.throws(() => readBody(undefined, 'rel.txt', 'bad input', throwingCwd, advisory),
+    error => error.code === 'INVALID_CONFIG' && error.message === advisory);
+  assert.throws(() => readBody(undefined, 'rel.txt', 'bad input', undefined, advisory),
+    error => error.code === 'INVALID_CONFIG' && error.message === advisory);
+  assert.throws(() => readBody(undefined, 'rel.txt', 'bad input', 'relative/cwd', advisory),
+    error => error.code === 'INVALID_CONFIG' && error.message === advisory);
+  const dir = mkdtempSync(join(tmpdir(), 'pals-cwd-'));
+  try {
+    writeFileSync(join(dir, 'ok.txt'), 'content');
+    assert.equal(readBody(undefined, 'ok.txt', 'bad input', dir, advisory), 'content');
+    // Files that cannot be opened keep the parameter error rather than the cwd advisory.
+    assert.throws(() => readBody(undefined, 'missing.txt', 'bad input', dir, advisory),
+      error => error.code === 'INVALID_CONFIG' && error.message === 'bad input');
+  }
+  finally { rmSync(dir, { recursive: true, force: true }); }
+});

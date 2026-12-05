@@ -1237,3 +1237,61 @@ test('deleteProfile refuses while an autonomous linked work thread is still acti
   h.db.exec("UPDATE assistant_work_launches SET observe_state='settled_idle', settled_at=2 WHERE request_id='wl_active'");
   assert.equal((await h.call('deleteProfile', { id: assistantId, confirm: true })).ok, true);
 });
+
+test('deleteProfile retries cleanly after a transient automation delete failure', async t => {
+  const record = automationRecord('auto_retry', 'proj_test', { execution: agentExecution('thr_archived_root') });
+  let failDelete = true;
+  const calls = [];
+  let alive = true;
+  const h = harness(t, { legacy: true,
+    sdk: { projects: { list: async () => [{ id: 'proj_test' }] } },
+    rpcReplies: {
+    'automations/automations_get': async () => {
+      if (!alive) throw Object.assign(new Error('missing'), { status: 404 });
+      return record;
+    },
+    'automations/automations_list': async () => alive ? [record] : [],
+    'automations/automations_delete': async ({ input }) => {
+      calls.push(input.automationId);
+      if (failDelete) throw Object.assign(new Error('server error'), { status: 500 });
+      alive = false;
+      return { ok: true };
+    },
+  } });
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run('thr_archived_root', assistantId);
+  h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,automation_id,state,external_fingerprint,revision,created_at,updated_at)
+    VALUES ('rt_retry','${assistantId}','ritual','proj_test','auto_retry','ready',?,0,1,1)`).run(fingerprint(record));
+  const first = await h.call('deleteProfile', { id: assistantId, confirm: true });
+  assert.equal(first.ok, false);
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 1);
+  assert.equal(h.db.prepare('SELECT automation_id FROM assistant_routines WHERE id=?').get('rt_retry').automation_id, 'auto_retry');
+  // The delete never ran a disable step, so the stored fingerprint still matches and the retry validates.
+  assert.equal(record.enabled, true);
+  failDelete = false;
+  const second = await h.call('deleteProfile', { id: assistantId, confirm: true });
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 0);
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_routines').get().n, 0);
+  assert.deepEqual(calls, ['auto_retry', 'auto_retry']);
+});
+
+test('deleteProfile validates every routine before any external mutation', async t => {
+  const record = automationRecord('auto_first', 'proj_test', { execution: agentExecution('thr_archived_root') });
+  const mutations = [];
+  const h = harness(t, { legacy: true, rpcReplies: {
+    'automations/automations_get': async () => record,
+    'automations/automations_delete': async ({ input }) => { mutations.push(['delete', input.automationId]); return { ok: true }; },
+    'automations/automations_pause': async ({ input }) => { mutations.push(['pause', input.automationId]); return record; },
+  } });
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run('thr_archived_root', assistantId);
+  // The managed ritual sorts before the legacy binding; pass-1 validation must refuse before touching it.
+  h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,automation_id,state,external_fingerprint,revision,created_at,updated_at)
+    VALUES ('rt_1managed','${assistantId}','ritual','proj_test','auto_first','ready',?,0,1,1),
+      ('rt_2legacy','${assistantId}','legacy','proj_test','auto_legacy','ready',NULL,0,2,2)`).run(fingerprint(record));
+  const result = await h.call('deleteProfile', { id: assistantId, confirm: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'CONFLICT');
+  assert.deepEqual(mutations, []);
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 1);
+  assert.equal(h.db.prepare('SELECT automation_id FROM assistant_routines WHERE id=?').get('rt_1managed').automation_id, 'auto_first');
+});

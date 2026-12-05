@@ -301,3 +301,44 @@ test('server English translates the root-conflict and routine-busy faults', () =
   assert.equal(serverText('en', 'Корневой чат помощника изменился.'), 'The Pal’s root chat changed.');
   assert.equal(serverText('en', 'Подождите, пока завершится операция рутины.'), 'Wait for the routine operation to finish.');
 });
+
+test('every Cyrillic server string passed to translators or used in the CLI has an English translation', () => {
+  const root = new URL('../', import.meta.url);
+  const serverFiles = ['server.ts', 'work-launch-service.ts', 'dispatch-hook.ts', 'routine-service.ts',
+    'pals-cli.ts', 'work-results.ts', 'pr-enrichment.ts', 'inbox-service.ts', 'memory-service.ts',
+    'autonomy-gate.ts', 'autonomy-tools.ts', 'architect-tools.ts', 'work-report-tool.ts', 'approval-service.ts',
+    'architect-service.ts', 'model-advisor.ts', 'session-freshness.ts'];
+  const translators = new Set(['text', 'serverText', 'guardText']);
+  const violations = [];
+  const untranslated = (literal, file, position) => {
+    if (/\p{Script=Cyrillic}/u.test(serverText('en', literal))) violations.push(`${file}:${position}: ${literal.slice(0, 90)}`);
+  };
+  for (const file of serverFiles) {
+    const source = ts.createSourceFile(file, readFileSync(new URL(file, root), 'utf8'), ts.ScriptTarget.Latest, true);
+    function scan(node) {
+      if (ts.isStringLiteralLike(node) && /\p{Script=Cyrillic}/u.test(node.text)) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        // pals-cli descriptions and messages are user-facing CLI copy localized dynamically, so every literal is a key.
+        if (file === 'pals-cli.ts') untranslated(node.text, file, line + 1);
+      }
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && translators.has(node.expression.text)) {
+        for (const arg of node.arguments) {
+          if (ts.isStringLiteralLike(arg) && /\p{Script=Cyrillic}/u.test(arg.text)) {
+            const { line } = source.getLineAndCharacterOfPosition(arg.getStart(source));
+            untranslated(arg.text, file, line + 1);
+          }
+        }
+      }
+      node.forEachChild(scan);
+    }
+    scan(source);
+  }
+  assert.deepEqual(violations, [], violations.join('\n'));
+});
+
+test('Wave 5A CLI copy matches the English translations exactly', () => {
+  assert.equal(serverText('en', 'Репозитории owner/repo для 15 последних обновлённых PR через запятую.'),
+    'Comma-separated owner/repo repositories for the 15 most recently updated PRs.');
+  assert.equal(serverText('en', 'Рабочая папка вызова недоступна на хосте плагина. Передайте текст через stdin или используйте локальный абсолютный путь к файлу.'),
+    'The caller working directory is unavailable on the plugin host. Pass the text through stdin or use a local absolute file path.');
+});

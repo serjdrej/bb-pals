@@ -970,3 +970,79 @@ test('root loss survives a restart with the stale binding until the old automati
   const createAt = h.calls.reduce((last, c, i) => c.method === 'automations_create' ? i : last, -1);
   assert.ok(deleteAt >= 0 && createAt > deleteAt);
 });
+
+test('concurrent root-loss reconciliation coalesces into a single cleanup', async t => {
+  const h = await fixture(t, { root: true });
+  const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summarize updates.' };
+  const row = unwrap(await h.create(ritual));
+  assert.equal(row.state, 'ready');
+  const oldAutomationId = row.automationId;
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let pauses = 0, deletes = 0;
+  h.overrides.automations_pause = async (input, fallback) => {
+    pauses += 1;
+    entered.resolve();
+    await release.promise;
+    return fallback(input);
+  };
+  h.overrides.automations_delete = async (input, fallback) => { deletes += 1; return fallback(input); };
+  h.thread.deletedAt = 500;
+  const hook = h.dispatchHooks.get('thread.delete_finalize');
+  const decision = await hook({ threadId: h.thread.id, projectId: h.thread.projectId });
+  assert.equal(decision.action, 'proceed');
+  await entered.promise;
+  // The retry-driven reconcile must await the in-flight cleanup instead of running a second one.
+  const retried = h.call('routineRetry', { ...key(row), requestId: rid() });
+  await flush();
+  release.resolve();
+  const result = await retried;
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(pauses, 1);
+  assert.equal(deletes, 1);
+  assert.ok(!h.records.has(oldAutomationId));
+  const stale = h.db.prepare('SELECT state,automation_id FROM assistant_routines WHERE id=?').get(row.routineId);
+  assert.equal(stale.automation_id, null);
+  assert.equal(stale.state, 'waiting_root');
+});
+
+test('retry completes a pending non-create op before blocking on root-loss cleanup', async t => {
+  const h = await fixture(t, { root: true });
+  const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summarize updates.' };
+  const row = unwrap(await h.create(ritual));
+  assert.equal(row.state, 'ready');
+  // The disable reaches the Automation but its reply is lost: the operation stays uncertain.
+  h.overrides.automations_pause = async (input, fallback) => { await fallback(input); throw timeout(); };
+  const requestId = rid();
+  const failed = await h.call('routineSetEnabled', { ...cas(row, requestId), enabled: false });
+  assert.equal(failed.ok, false);
+  assert.equal(h.db.prepare("SELECT state FROM assistant_routine_ops WHERE request_id=?").get(requestId).state, 'uncertain');
+  // Root loss moves the row to waiting_root with the binding still tracked.
+  h.thread.deletedAt = 500;
+  const detached = await h.call('detachDeletedRoot', { id: assistantId });
+  assert.equal(detached.ok, true, JSON.stringify(detached));
+  const waiting = h.db.prepare('SELECT state,automation_id FROM assistant_routines WHERE id=?').get(row.routineId);
+  assert.equal(waiting.state, 'waiting_root');
+  assert.equal(waiting.automation_id, row.automationId);
+  // Retrying the same operation completes it instead of dying behind the root-loss guard.
+  delete h.overrides.automations_pause;
+  const retried = await h.call('routineRetry', { ...key(row), requestId });
+  assert.equal(retried.ok, true, JSON.stringify(retried));
+  assert.equal(h.db.prepare("SELECT state FROM assistant_routine_ops WHERE request_id=?").get(requestId).state, 'done');
+});
+
+test('a failed create replay keeps waiting_root rows with a live binding inside reconcile scope', async t => {
+  const h = await fixture(t);
+  const ritual = { kind: 'ritual', projectId, name: 'Summary', trigger, enabled: true, prompt: 'Summarize updates.' };
+  const requestId = rid();
+  const row = unwrap(await h.create(ritual, requestId));
+  assert.equal(row.state, 'waiting_root');
+  // Simulate the root-loss race: the create op is still pending while the row keeps a stale binding.
+  h.db.prepare("UPDATE assistant_routine_ops SET state='pending',result_json=NULL WHERE request_id=?").run(requestId);
+  h.db.prepare("UPDATE assistant_routines SET automation_id='auto_stale',external_fingerprint='fp' WHERE id=?").run(row.routineId);
+  const replayed = await h.call('routineCreate', { assistantId, requestId, spec: ritual });
+  assert.equal(replayed.ok, false);
+  assert.equal(replayed.code, 'ROUTINE_UNCERTAIN');
+  const stale = h.db.prepare('SELECT state,automation_id FROM assistant_routines WHERE id=?').get(row.routineId);
+  assert.equal(stale.state, 'waiting_root');
+  assert.equal(stale.automation_id, 'auto_stale');
+});

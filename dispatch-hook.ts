@@ -131,7 +131,11 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
       if (ancestor) return { status: 'found', binding: ancestor };
       current = parent;
     }
-    // A chain that still continues after the hop budget is unresolved, not proven external.
+    // The 4th hop can yield an unbound ancestor: a parentless tail confirms an
+    // external root, while any continuation means the chain exceeds the hop budget.
+    const tail = await lookupThread(current, deadlineMs);
+    if (tail.status === 'missing' || (tail.status === 'found' && !tail.thread.parentThreadId))
+      return { status: 'external' };
     return { status: 'unknown' };
   }
 
@@ -161,32 +165,34 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
     if (owner) humanResetAt.set(owner.id, now());
   }
 
+  const pairWindowRows = db.prepare(`SELECT thread_id,created_at,
+      json_extract(metadata_json,'$.targetAssistantId') AS targetAssistantId
+    FROM assistant_decisions
+    WHERE action='egress' AND outcome='allowed' AND created_at>=? AND assistant_id=?
+      AND (json_extract(metadata_json,'$.targetAssistantId')=?
+        OR json_extract(metadata_json,'$.targetAssistantId') IS NULL)
+    ORDER BY created_at DESC,id DESC`);
   function pairLoopReached(sender: Binding, targetOwner: Binding, at: number,
     pending: { senderId: string; targetId: string }[] = []): boolean {
     const windowStart = at - botLoopWindowMs;
     const resetAt = Math.max(humanResetAt.get(sender.id) ?? 0, humanResetAt.get(targetOwner.id) ?? 0);
     const since = Math.max(windowStart, resetAt);
-    const rows = db.prepare(`SELECT assistant_id,thread_id,created_at,
-        json_extract(metadata_json,'$.targetAssistantId') AS targetAssistantId
-      FROM assistant_decisions
-      WHERE action='egress' AND outcome='allowed' AND created_at>=? AND assistant_id IN (?,?)
-        AND (json_extract(metadata_json,'$.targetAssistantId') IN (?,?)
-          OR json_extract(metadata_json,'$.targetAssistantId') IS NULL)
-      ORDER BY created_at DESC,id DESC LIMIT 200`).all(since, sender.id, targetOwner.id, sender.id, targetOwner.id) as
-      { assistant_id: string; thread_id: string | null; created_at: number; targetAssistantId: string | null }[];
-    let forward = 0;
-    let backward = 0;
-    function count(from: string, to: string | undefined) {
-      if (from === sender.id && to === targetOwner.id) forward += 1;
-      if (from === targetOwner.id && to === sender.id) backward += 1;
+    const reached = (from: Binding, to: Binding) => {
+      const rows = pairWindowRows.all(since, from.id, to.id) as
+        { thread_id: string | null; created_at: number; targetAssistantId: string | null }[];
+      return rows.some(row => {
+        if (row.created_at <= resetAt) return false;
+        const targetId = row.targetAssistantId ?? (row.thread_id ? findBinding(row.thread_id)?.id : undefined);
+        return targetId === to.id;
+      });
+    };
+    let forward = reached(sender, targetOwner);
+    let backward = reached(targetOwner, sender);
+    for (const event of pending) {
+      if (event.senderId === sender.id && event.targetId === targetOwner.id) forward = true;
+      if (event.senderId === targetOwner.id && event.targetId === sender.id) backward = true;
     }
-    for (const row of rows) {
-      if (row.created_at <= resetAt) continue;
-      const targetId = row.targetAssistantId ?? (row.thread_id ? findBinding(row.thread_id)?.id : undefined);
-      count(row.assistant_id, targetId);
-    }
-    for (const event of pending) count(event.senderId, event.targetId);
-    return forward > 0 && backward > 0 && forward + backward >= maxConsecutiveBotTells;
+    return forward && backward;
   }
 
   type BatchState = {
@@ -334,11 +340,11 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
   return async (ctx: MessageDispatchHookContext): Promise<MessageDispatchHookDecision> => {
     let ours = false;
     try {
-      warm(ctx.thread);
       const submission = ctx.experimental_submission;
       const data = submission?.data;
       const ticket = data && typeof data === 'object' && !Array.isArray(data) ? data.ticket : null;
       ours = submission?.pluginId === bb.pluginId && ticket != null;
+      warm(ctx.thread);
       if (ours && ctx.attempt !== 'join-turn') return transaction(() => {
         const invalid = () => reject('Билет автономного запуска недействителен или истёк.');
         if (typeof ticket !== 'string') return invalid();
@@ -399,14 +405,16 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
         return rejected ?? proceed;
       });
     } catch {
-      let autonomous = true;
       try {
+        const submission = ctx.experimental_submission;
+        const data = submission?.data;
+        const ticket = data && typeof data === 'object' && !Array.isArray(data) ? data.ticket : null;
+        ours = ours || (submission?.pluginId === bb.pluginId && ticket != null);
         const queued = ctx.queuedMessages?.length ? ctx.queuedMessages : [ctx];
-        autonomous = ours || queued.some(message => message.initiator === 'agent' || message.originPluginId === 'automations');
-      } catch {
-        autonomous = true;
-      }
-      if (!autonomous) return proceed;
+        const allSafe = !ours && queued.every(message => message.initiator === 'system' ||
+          (message.initiator === 'user' && message.originPluginId !== 'automations'));
+        if (allSafe) return proceed;
+      } catch { /* A failed re-check stays fail-closed below. */ }
       return reject(ours ? 'Не удалось проверить билет автономного запуска.' : 'Не удалось проверить правила автономности.');
     }
   };

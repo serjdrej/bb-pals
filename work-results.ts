@@ -74,7 +74,8 @@ export function workResultGet(db: Database, { itemId }: RpcInput<'workResultGet'
       return { ...c, index, accepted: a ? { blockId: a.block_id, at: a.accepted_at } : null };
     }) } : null;
   const pr = cachedWorkPr(row.pr_json);
-  if (row.pr_checked_at === null || Date.now() - row.pr_checked_at > 300000) void refresh(row.request_id);
+  const refreshAfterMs = pr?.outcome === 'unavailable' ? 15_000 : pr?.outcome === 'absent' ? 5_000 : 300_000;
+  if (row.pr_checked_at === null || Date.now() - row.pr_checked_at > refreshAfterMs) void refresh(row.request_id);
   const successfulCheckAt = pr?.outcome === 'unavailable' ? pr.lastCheckedAt ?? null
     : row.pr_json ? (JSON.parse(row.pr_json) as { checkedAt?: number }).checkedAt ?? row.pr_checked_at : row.pr_checked_at;
   return { item, launch: { requestId: row.request_id, threadId: row.thread_id, observeState: row.observe_state,

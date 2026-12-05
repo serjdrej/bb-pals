@@ -205,9 +205,9 @@ CREATE UNIQUE INDEX assistant_profiles_watch_target
       return tool.execute(tool.parameters.parse(params), ctx);
     },
     reload,
-    async call(method, input = {}, caller = { kind: 'client' }) {
+    async call(method, input = {}, caller = { kind: 'client' }, signal) {
       const result = await handlers[method](contract[method].input.parse(input),
-        { experimental_caller: caller, experimental_signal: new AbortController().signal });
+        { experimental_caller: caller, experimental_signal: signal ?? new AbortController().signal });
       return contract[method].output.parse(result);
     },
     configure: context => configure({ origin: { pluginId: context.thread.originPluginId },

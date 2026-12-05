@@ -39,7 +39,6 @@ export function prEnrichment(bb: BbPluginApi, db: Database) {
       } else throw Error('PR unavailable');
     } catch {
       bb.log.debug('PR недоступен для запуска ' + requestId);
-      const at = Date.now();
       let lastKnown: unknown;
       let lastCheckedAt: number | null = null;
       if (cached?.outcome === 'unavailable') {
