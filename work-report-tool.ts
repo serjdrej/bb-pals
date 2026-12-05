@@ -1,4 +1,4 @@
-import { defaultServerLocale } from './server-i18n.ts';
+import { defaultServerLocale, serverText, serverTranslator } from './server-i18n.ts';
 import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
@@ -19,10 +19,10 @@ export const workReport = z.strictObject({
   followups: z.array(reportLine(300)).max(8).optional(), memoryCandidates: z.array(candidate).max(5).optional()
     .refine(rows => !rows || new Set(rows.map(c => c.key.toLowerCase())).size === rows.length, 'Duplicate memory key'),
 });
-export function workProtocol(name: string) {
-  return 'Это рабочий тред, запущенный помощником ' + JSON.stringify(name.slice(0, 80)) +
-    '. Когда работа закончена, упёрлась в блокер или требует решения пользователя, вызови bb_pals_work_report один раз на исход. ' +
-    'Не вставляй секреты. memoryCandidates — только устойчивые факты для помощника, они не активируются без пользователя.';
+export function workProtocol(name: string, locale: Parameters<typeof serverText>[0] = 'ru') {
+  return serverText(locale,
+    'Это рабочий тред, запущенный помощником {name}. Когда работа закончена, упёрлась в блокер или требует решения пользователя, вызови bb_pals_work_report один раз на исход. Не вставляй секреты. memoryCandidates — только устойчивые факты для помощника, они не активируются без пользователя.',
+    { name: JSON.stringify(name.slice(0, 80)) });
 }
 export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: Transaction,
   roles: ReturnType<typeof workRoles>, link: (requestId: string, threadId: string) => void,
@@ -35,7 +35,9 @@ export function registerWorkReport(bb: BbPluginApi, db: Database, transaction: T
     db.prepare(`INSERT INTO assistant_report_writes(request_id,at)
       SELECT request_id,created_at FROM assistant_work_reports WHERE created_at>?`).run(Date.now() - 600000);
   });
-  bb.agents.registerTool({ name: workToolNames[0], description: 'Передать итог работы во входящие исходного помощника.',
+  const text = serverTranslator(getLocale);
+  bb.agents.registerTool({ name: workToolNames[0], description: text('Передать итог работы во входящие исходного помощника.'),
+    presentation: { label: { pending: text('Передача итога работы…'), completed: text('Итог работы передан') }, icon: { glyph: 'Bot' } },
     parameters: workReport, async execute(params, { threadId, projectId, signal }) {
       try {
         signal.throwIfAborted();

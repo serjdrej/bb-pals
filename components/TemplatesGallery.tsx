@@ -1,4 +1,4 @@
-import { modelRationaleText } from '../i18n.ts';
+import { modelRationaleText, pluralKey } from '../i18n.ts';
 import { useLocale } from './LocaleContext.tsx';
 import { useState, type FormEvent } from 'react';
 import { experimental_ProviderModelPicker as ProviderModelPicker, experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
@@ -28,7 +28,7 @@ function TemplateStatus({ error, onRetry }: { error: string; onRetry(): void }) 
 }
 
 function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: string): void; refresh(): void }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const action = useRoutineAction(refresh);
   const [confirming, setConfirming] = useState(false);
@@ -39,7 +39,8 @@ function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: stri
       <div><h4>{card.name}</h4>{card.category && <p className="assistants-hint">{card.category}</p>}</div>
     </div>
     {card.description && <p>{card.description}</p>}
-    <p className="assistants-hint">{t('templateCardSummary', { tier: t(tierLabels[card.recommendedTier]), memory: card.memoryCount, seeds: card.seedCount })}</p>
+    <p className="assistants-hint">{t(pluralKey(locale, card.seedCount, { one: 'templateCardSummaryOne', few: 'templateCardSummaryFew', many: 'templateCardSummaryMany' }),
+      { tier: t(tierLabels[card.recommendedTier]), memory: card.memoryCount, seeds: card.seedCount })}</p>
     <div className="assistants-actions">
       <button type="button" className="assistants-button" onClick={() => onOpen(templatePath(card.templateId))}>{t('preview')}</button>
       {card.source === 'user' && <>

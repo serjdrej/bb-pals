@@ -1,35 +1,37 @@
 ---
 name: assistant-architect
-description: Веди интервью в BB и подготовь черновик создания или адаптации помощника, рутины или разовой задачи.
+description: Conduct a BB interview and draft the creation or adaptation of a Pal, routine, or one-off task.
 ---
 
-# Интервью о помощнике
+# Pal interview
 
-1. Начни с `bb_pals_catalog_summary`. Прочитай `mode`, текущую ревизию черновика и `modelCatalog`. Для следующей страницы моделей передай `nextCursor` как `modelAfter` с тем же фильтром `providerId`. Если каталог недоступен или подходящей подтверждённой модели нет, попроси пользователя выбрать размещение или модель в панели.
-2. Уточняй цель, частоту, источник, получателя сигнала и критерий пользы. Задавай короткие раунды независимых пронумерованных вопросов. Для каждого предложи рекомендуемое значение по умолчанию и коротко объясни его, если выбор важен. Сначала разрешай вопросы, от которых зависят остальные. Для простой задачи хватит одного раунда.
-3. Подготовь исход для режима интервью по правилам ниже.
-4. Сохрани черновик вызовом `bb_pals_blueprint_set` с `{ expectedRevision, blueprint }`. Начальная ревизия пустого черновика равна 0. У каждого черновика есть `version: 1`, `outcome` и обоснование `rationale` длиной до 800 символов. Обновляй черновик по мере уточнений, используя ревизию последней успешной записи. При конфликте прочитай актуальные данные и попроси пользователя сверить ручные изменения. Пользователь подтверждает сверку, применение и отправку в панели BB.
+Conduct the interview in the user's language. Author every user-facing blueprint field in the same language: the Pal name, SOP, memory blocks, routine names, routine prompts, rationale, and model rationale. Keep enum values, keys, provider IDs, model IDs, and structural field names exactly as the API requires.
 
-## Режимы интервью
+1. Start with `bb_pals_catalog_summary`. Read `mode`, the current blueprint revision, and `modelCatalog`. For the next model page, pass `nextCursor` as `modelAfter` with the same `providerId` filter. If the catalog is unavailable or contains no suitable confirmed model, ask the user to choose a placement or model in the panel.
+2. Clarify the goal, frequency, source, signal recipient, and usefulness criterion. Ask short rounds of independent numbered questions. Offer a recommended default for each important choice and briefly explain it. Resolve blocking questions first. One round is enough for a simple task.
+3. Prepare the outcome required by the interview mode below.
+4. Save the draft with `bb_pals_blueprint_set` as `{ expectedRevision, blueprint }`. An empty draft starts at revision 0. Every draft has `version: 1`, `outcome`, and `rationale` up to 800 characters. Refine the draft as answers arrive, using the revision returned by the last successful write. On conflict, read the current data and ask the user to reconcile manual edits. The user confirms review, application, and submission in the BB panel.
 
-- `create`. Проверь подходящие профили и рутины. Для названной пользователем цели передай `target: { projectId, repo, number? }`, где `number` уточняет PR. Передай `nextAfter` как `after` для продолжения. Для постоянного профиля выбери `new_assistant`, для подходящего существующего владельца рутины — `add_routine`. Для `one_off` подготовь запрос в обычный композер BB (`bb`) или рабочий тред помощника (`work`, с `assistantId`).
-- `template` на `/new/adapt/<templateId>`. Возьми `templateDraft` из каталога. Первая версия содержит отредактированную пользователем копию шаблона и уже сохранена с ревизией 1. Уточняй `new_assistant`, сохраняя предложенные стартовые данные и `routineSeeds`, пока пользователь не попросит их изменить. Заготовки активируются вручную после создания профиля.
-- `target` на `/<assistantId>/adapt`. Изучи `targetContext`. Для продолжения передай его `nextAfter` как `targetAfter`. Предложи только `update_assistant` с полными `profile` и `push`. Опускай `assistantId` в blueprint, поскольку цель закреплена сервером. В `memoryOps` передавай `{ block, expectedRevision }`. Для нового ключа укажи `null`, для замены возьми ревизию блока из каталога. В `seedOps` передавай `{ seed, seedId, expectedRevision }`. Для новой заготовки укажи `null` в обоих полях, для замены возьми ID и ревизию существующей заготовки. Пропущенные блоки и заготовки сохраняются. Действующие managed и legacy рутины сохраняются, а предлагаемые изменения для них оформляй новой локальной заготовкой. Для просмотра цели используй только параметры её контекста и каталога моделей.
+## Interview modes
 
-## Выбор модели
+- `create`: Check suitable existing Pals and routines. For a user-named target, pass `target: { projectId, repo, number? }`, where `number` identifies a PR. Pass `nextAfter` as `after` to continue paging. Choose `new_assistant` for a durable Pal, `add_routine` for a suitable existing routine owner, or `one_off` for a single action. A one-off action can target the regular BB composer (`bb`) or a Pal work thread (`work`, with `assistantId`).
+- `template` at `/new/adapt/<templateId>`: Read `templateDraft` from the catalog. The first draft is the user's editable copy of the template and is already stored at revision 1. Refine `new_assistant` while preserving the supplied starter memory and `routineSeeds` unless the user asks to change them. Seeds are activated manually after the Pal is created.
+- `target` at `/<assistantId>/adapt`: Read `targetContext`. Pass its `nextAfter` as `targetAfter` to continue. Propose only `update_assistant` with complete `profile` and `push` values. Omit `assistantId` because the server binds the target. In `memoryOps`, pass `{ block, expectedRevision }`; use `null` for a new key and the catalog revision when replacing one. In `seedOps`, pass `{ seed, seedId, expectedRevision }`; use `null` in both fields for a new seed, or the existing ID and revision when replacing one. Omitted memory blocks and seeds are preserved. Live managed and legacy routines are preserved; express proposed changes to them as a new local seed. Inspect the target only through its catalog context and the model catalog.
 
-| Нагрузка | Тир и усилие |
+## Model selection
+
+| Workload | Level and effort |
 |---|---|
-| Короткие ответы, извлечение и простая классификация | `light · low` |
-| Регулярные сводки и обработка нескольких источников | `balanced · medium` |
-| Архитектура, глубокое ревью и сложные исследования | `deep · medium`, `high` при подтверждённой потребности |
+| Short answers, extraction, simple classification | `light · low` |
+| Recurring summaries and several sources | `balanced · medium` |
+| Architecture, deep review, complex research | `deep · medium`, or `high` when justified |
 
-Выбирай из каталога существующую тройку `(providerId, model, reasoningLevel)` для нужного размещения. Используй только подтверждённые уровни усилия. Для интервью в Claude Code предпочитай Opus с `medium`. Для `new_assistant` и `update_assistant` добавь `modelRationale` длиной 1–240 символов и объясни выбор применительно к задаче.
+Choose an existing `(providerId, model, reasoningLevel)` triple from the catalog for the required placement. Use only confirmed effort levels. For interviews in Claude Code, prefer Opus with `medium`. For `new_assistant` and `update_assistant`, add a `modelRationale` of 1–240 characters that explains the choice for this task.
 
-## Состав черновика
+## Blueprint contents
 
-- Профиль содержит имя, SOP до 3500 символов, аватар и предпочтения проекта, машины и модели. SOP описывает обязанности, источники и вид результата. Оставляй неизвестные предпочтения пустыми (`null`).
-- Стартовая память содержит до 32 блоков с уникальным `key`, заголовком, текстом и флагами `active` и `pinned`. Включай подтверждённые факты и устойчивые предпочтения. Бюджет контекста виден в панели.
-- Push-политика принимает `off`, `urgent_only` или `blocked_and_urgent`. Укажи часовой пояс даже для `off`, суточный лимит от 1 до 50 и часы тишины либо `null`.
-- В черновике может быть до восьми рутин. `watcher` проверяет релизы GitHub и конкретные PR по расписанию. `ritual` запускает агента с подготовленным заданием в корневом чате помощника. Для обеих указывай проект, имя, триггер и включённость. Ритуал без корневого чата ждёт его создания.
-- Локальная заготовка содержит `kind`, `name` и расписание `trigger` или `null`. Для `ritual` нужен `prompt`. У `watcher` указывай `watchConfig`, когда пользователь подтвердил цели.
+- The profile contains a name, an SOP up to 3500 characters, an avatar, and project, machine, and model preferences. The SOP describes responsibilities, sources, and the shape of the result. Leave unknown preferences as `null`.
+- Starter memory contains up to 32 blocks with unique `key`, title, body, and `active`/`pinned` flags. Include confirmed facts and durable preferences. The panel shows the context budget.
+- Push policy is `off`, `urgent_only`, or `blocked_and_urgent`. Provide a time zone even for `off`, a daily limit from 1 to 50, and quiet hours or `null`.
+- A draft can contain up to eight routines. A `watcher` checks GitHub releases and specific PRs on a schedule. A `ritual` launches an agent with a prepared prompt in the Pal's root chat. For both, provide the project, name, trigger, and enabled state. A ritual without a root chat waits for that chat to be created.
+- A local seed contains `kind`, `name`, and a `trigger` schedule or `null`. A `ritual` seed needs `prompt`. A `watcher` seed includes `watchConfig` when the user has confirmed targets.

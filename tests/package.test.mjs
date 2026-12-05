@@ -46,7 +46,7 @@ test('npm files rules include declared paths and exclude development files', t =
 
 test('both bundled skills exist with the expected names and descriptions', () => {
   for (const [skill, description] of [
-    ['assistant-architect', 'Веди интервью'],
+    ['assistant-architect', 'Conduct a BB interview'],
     ['pals-cli', 'Create and manage Pals assistants'],
   ]) {
     const text = readFileSync(new URL(`../skills/${skill}/SKILL.md`, import.meta.url), 'utf8');

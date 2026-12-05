@@ -1,4 +1,4 @@
-import { defaultServerLocale } from './server-i18n.ts';
+import { defaultServerLocale, serverText, serverTranslator } from './server-i18n.ts';
 import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import type { z } from 'zod';
 import type { architectService } from './architect-service.ts';
@@ -10,13 +10,9 @@ import type { routineService } from './routine-service.ts';
 import type { ThreadRole, ThreadRoleInput } from './thread-roles.ts';
 import { architectToolNames } from './work-roles.ts';
 
-export const architectProtocol = 'Ты ведёшь интервью о помощнике BB. Сначала вызови bb_pals_catalog_summary и определи mode. ' +
-  'Короткими раундами уточни цель, частоту, источник, получателя и критерий пользы. Нумеруй независимые вопросы и предлагай варианты по умолчанию. ' +
-  'В create выбери новый профиль, рутину для существующего или разовое действие. В template уточняй предзаполненный new_assistant и сохраняй routineSeeds. ' +
-  'В target предложи только update_assistant без assistantId. Пропущенные блоки памяти и заготовки сохраняются. Для изменений живой рутины предложи локальную заготовку через seedOps. ' +
-  'Выбирай подтверждённую тройку providerId/model/reasoningLevel из каталога: light · low для простых задач, balanced · medium для регулярных, deep · medium или high для сложных. ' +
-  'Для интервью в Claude Code предпочитай Opus · medium. Кратко заполни modelRationale. ' +
-  'Сохраняй и уточняй черновик через bb_pals_blueprint_set с актуальным expectedRevision. Применение и отправку подтверждает пользователь в панели.';
+type Locale = Parameters<typeof serverText>[0];
+export const architectProtocol = (locale: Locale = 'ru') => serverText(locale,
+  'Ты ведёшь интервью о помощнике BB. Сначала вызови bb_pals_catalog_summary и определи mode. Короткими раундами уточни цель, частоту, источник, получателя и критерий пользы. Нумеруй независимые вопросы и предлагай варианты по умолчанию. В create выбери новый профиль, рутину для существующего или разовое действие. В template уточняй предзаполненный new_assistant и сохраняй routineSeeds. В target предложи только update_assistant без assistantId. Пропущенные блоки памяти и заготовки сохраняются. Для изменений живой рутины предложи локальную заготовку через seedOps. Выбирай подтверждённую тройку providerId/model/reasoningLevel из каталога: light · low для простых задач, balanced · medium для регулярных, deep · medium или high для сложных. Для интервью в Claude Code предпочитай Opus · medium. Кратко заполни modelRationale. Сохраняй и уточняй черновик через bb_pals_blueprint_set с актуальным expectedRevision. Применение и отправку подтверждает пользователь в панели.');
 
 type Profile = { id: string; name: string; preferences_json: string; root_thread_id: string | null };
 type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['list']>>[number];
@@ -110,8 +106,14 @@ export function registerArchitectTools(bb: BbPluginApi, db: Database, architect:
     }
   }
 
+  const text = serverTranslator(getLocale);
+  const presentation = (pending: string, completed: string) => ({
+    label: { pending: text(pending), completed: text(completed) }, icon: { glyph: 'Bot' as const },
+  });
+
   bb.agents.registerTool({
-    name: architectToolNames[0], description: 'Прочитать каталог моделей и контекст текущего интервью. modelAfter продолжает модели, targetAfter — контекст адаптации. after/target доступны при создании.',
+    name: architectToolNames[0], description: text('Прочитать каталог моделей и контекст текущего интервью. modelAfter продолжает модели, targetAfter — контекст адаптации. after/target доступны при создании.'),
+    presentation: presentation('Чтение каталога архитектора…', 'Каталог архитектора прочитан'),
     parameters: architectCatalogInput,
     execute: (params, ctx) => execute(ctx, async (interviewId, authorize, refresh, thread) => {
       const scope = architect.catalogScope(interviewId);
@@ -142,7 +144,8 @@ export function registerArchitectTools(bb: BbPluginApi, db: Database, architect:
     }),
   });
   bb.agents.registerTool({
-    name: architectToolNames[1], description: 'Записать черновик текущего интервью с проверкой expectedRevision. Возвращает новую или конфликтующую ревизию.',
+    name: architectToolNames[1], description: text('Записать черновик текущего интервью с проверкой expectedRevision. Возвращает новую или конфликтующую ревизию.'),
+    presentation: presentation('Сохранение черновика профиля…', 'Черновик профиля сохранён'),
     parameters: blueprintSet,
     execute: (params, ctx) => execute(ctx, (interviewId, authorize) => {
       const saved = architect.edit({ ...params, interviewId }, authorize);

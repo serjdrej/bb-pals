@@ -1,4 +1,4 @@
-import { defaultServerLocale } from './server-i18n.ts';
+import { defaultServerLocale, serverTranslator } from './server-i18n.ts';
 import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { panelPath, type Database, type Invalidate, type Transaction } from './assistant-storage.ts';
@@ -22,6 +22,10 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
   cachedRoutine: (assistantId: string, routineId: string) => RoutineExternal | undefined = () => undefined,
   invalidate: Invalidate = tags => bb.rpc.experimental_invalidate(tags)) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_tool_writes (root TEXT NOT NULL, at INTEGER NOT NULL)');
+  const text = serverTranslator(getLocale);
+  const presentation = (pending: string, completed: string) => ({
+    label: { pending: text(pending), completed: text(completed) }, icon: { glyph: 'Bot' as const },
+  });
   const localOwner = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
   type WriteResult = { data: object; changed: boolean; tags: string[]; push?: PushItem };
   async function execute(ctx: PluginAgentToolContext, write: (owner: string, now: number) => WriteResult) {
@@ -155,12 +159,14 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
   }
 
   bb.agents.registerTool({
-    name: rootToolNames[0], description: 'Сохранить факты и рекомендацию во входящих помощника.',
+    name: rootToolNames[0], description: text('Сохранить факты и рекомендацию во входящих помощника.'),
+    presentation: presentation('Сохранение карточки во входящие…', 'Карточка сохранена во входящие'),
     parameters: z.strictObject(eventFields),
     execute: (params, ctx) => execute(ctx, (assistantId, now) => inbox({ ...params, assistantId, source: 'assistant', kind: 'event' }, now)),
   });
   bb.agents.registerTool({
-    name: rootToolNames[1], description: 'Предложить пользователю запуск самостоятельного треда по обсуждённой задаче.',
+    name: rootToolNames[1], description: text('Предложить пользователю запуск самостоятельного треда по обсуждённой задаче.'),
+    presentation: presentation('Подготовка предложения запуска…', 'Предложение запуска сохранено'),
     parameters: z.strictObject({ key: eventFields.key, title: eventFields.title, objective: eventFields.evidence,
       expectedResult: z.string().trim().min(1).max(800), sourceRef: eventFields.sourceRef }),
     execute: ({ objective, expectedResult, ...rest }, ctx) => execute(ctx, (assistantId, now) => {
@@ -170,7 +176,8 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     }),
   });
   bb.agents.registerTool({
-    name: rootToolNames[2], description: 'Предложить заметку личной памяти на проверку пользователю.',
+    name: rootToolNames[2], description: text('Предложить заметку личной памяти на проверку пользователю.'),
+    presentation: presentation('Сохранение предложения памяти…', 'Предложение памяти сохранено'),
     parameters: z.strictObject({ key: z.string().trim().min(1).max(64), title: z.string().trim().min(1).max(80),
       body: z.string().min(1).max(1000) }),
     execute: (params, ctx) => execute(ctx, assistantId => {
@@ -179,12 +186,14 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     }),
   });
   bb.agents.registerTool({
-    name: rootToolNames[3], description: 'Прочитать компактный статус помощника, его памяти и рутин.',
+    name: rootToolNames[3], description: text('Прочитать компактный статус помощника, его памяти и рутин.'),
+    presentation: presentation('Чтение статуса помощника…', 'Статус помощника прочитан'),
     parameters: z.strictObject({}),
     execute: (_params, ctx) => execute(ctx, assistantId => ({ data: selfStatus(assistantId), changed: false, tags: [] })),
   });
   bb.agents.registerTool({
-    name: rootToolNames[4], description: 'Прочитать компактный список карточек входящих помощника.',
+    name: rootToolNames[4], description: text('Прочитать компактный список карточек входящих помощника.'),
+    presentation: presentation('Чтение входящих помощника…', 'Входящие помощника прочитаны'),
     parameters: z.strictObject({
       status: z.enum(['open', 'snoozed', 'resolved']).optional(),
       kind: z.enum(['event', 'launch_proposal', 'work_result']).optional(),
@@ -193,12 +202,14 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     execute: (params, ctx) => execute(ctx, assistantId => ({ data: listInbox(assistantId, params), changed: false, tags: [] })),
   });
   bb.agents.registerTool({
-    name: rootToolNames[5], description: 'Прочитать полный результат рабочего треда помощника.',
+    name: rootToolNames[5], description: text('Прочитать полный результат рабочего треда помощника.'),
+    presentation: presentation('Чтение результата работы…', 'Результат работы прочитан'),
     parameters: z.strictObject({ itemId: z.string().trim().min(1).max(128).optional(), workThreadId: z.string().trim().min(1).max(128).optional() }),
     execute: (params, ctx) => execute(ctx, assistantId => ({ data: workResult(assistantId, params), changed: false, tags: [] })),
   });
   bb.agents.registerTool({
-    name: rootToolNames[6], description: 'Сохранить краткое состояние помощника в выделенной памяти состояния.',
+    name: rootToolNames[6], description: text('Сохранить краткое состояние помощника в выделенной памяти состояния.'),
+    presentation: presentation('Сохранение памяти состояния…', 'Память состояния сохранена'),
     parameters: z.strictObject({
       key: z.string().trim().min(1).max(64).regex(stateMemoryKeyPattern),
       title: z.string().trim().min(1).max(80), body: z.string().trim().min(1).max(maxStateMemoryChars),

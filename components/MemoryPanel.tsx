@@ -2,7 +2,7 @@ import { useLocale } from './LocaleContext.tsx';
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type MemoryBlock, type RpcInput } from '../rpc.ts';
-import type { Translate } from '../i18n.ts';
+import { pluralKey, type Translate } from '../i18n.ts';
 import { fullTime } from '../ui-logic.ts';
 import { PanelIcon } from './PanelUi.tsx';
 
@@ -248,7 +248,8 @@ export function MemoryPanel({ assistantId }: { assistantId: string }) {
         <div className="assistants-memory-summary">
           <h3 className="assistants-page-title" ref={heading} tabIndex={-1}>{t('memory')}</h3>
           {memory && <div className="assistants-item-meta" role="status">
-            <strong>{t('memoryBlocksInContext', { included: memory.includedIds.length, total: memory.includedIds.length + memory.omittedActiveCount })}</strong>
+            <strong>{t(pluralKey(locale, memory.includedIds.length, { one: 'memoryBlocksInContextOne', few: 'memoryBlocksInContextFew', many: 'memoryBlocksInContextMany' }),
+              { included: memory.includedIds.length, total: memory.includedIds.length + memory.omittedActiveCount })}</strong>
             <span>{t('memoryCharacterBudget', { used: memory.usedPromptChars.toLocaleString(locale), max: (3000).toLocaleString(locale) })}</span>
           </div>}
           <p className="assistants-hint">{t('memoryNextSession')}</p>

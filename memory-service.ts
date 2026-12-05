@@ -84,7 +84,8 @@ export function memoryService(db: Database, transaction: Transaction, profile: (
         if (previous) return { assistantId, blockId: previous.block_id, alreadyAccepted: true };
         const candidate = (JSON.parse(latest.memory_json) as Candidate[])[candidateIndex];
         if (!candidate) throw new WatchFault('CONFLICT');
-        if (byKey.get(assistantId, candidate.key)) throw new WatchFault('CONFLICT', 'Заметка с таким ключом уже есть в памяти.');
+        if (byKey.get(assistantId, candidate.key))
+          throw new WatchFault('CONFLICT', 'Заметка с таким ключом уже есть в памяти.', undefined, undefined, 'duplicate_key');
         const { block } = put({ assistantId, ...candidate, active: true, pinned: false }, 'user');
         db.prepare(`INSERT INTO assistant_memory_accepts(report_id,candidate_index,assistant_id,block_id,accepted_at)
           VALUES (?,?,?,?,?)`).run(reportId, candidateIndex, assistantId, block.id, Date.now());

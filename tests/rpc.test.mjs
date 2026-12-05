@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { RE2 } from 're2-wasm';
@@ -13,7 +13,7 @@ import { handoffEligibilityInput, handoffPrepareInput, handoffSendInput, templat
   workPrepareInput, workStartInput } from '../ui-logic.ts';
 import { builtinTemplates } from '../builtin-templates.ts';
 import { architectBlueprint, architectWatcher, assistantId, avatar, composerRequest, profileInput } from './fixtures.mjs';
-import { harness, migrate } from './server-fixture.mjs';
+import { harness, migrate, workFixture } from './server-fixture.mjs';
 import { storageMigrations } from '../storage-migrations.ts';
 import { hashDto } from '../assistant-storage.ts';
 
@@ -922,7 +922,13 @@ test('all fourteen native tool schemas compile with Ajv 2020-12 and their patter
 
   const schemas = new Map();
   const ajv = new Ajv2020({ strict: false });
-  for (const [name, { parameters }] of tools) {
+  for (const [name, tool] of tools) {
+    const { parameters, presentation } = tool;
+    assert.equal(presentation?.icon?.glyph, 'Bot', name);
+    for (const label of [presentation?.label?.pending, presentation?.label?.completed]) {
+      assert.equal(typeof label, 'string', name);
+      assert.ok(label.length >= 1 && label.length <= 80, `${name}: ${label}`);
+    }
     const schema = z.toJSONSchema(parameters, { io: 'input', target: 'draft-2020-12', unrepresentable: 'any' });
     assert.equal(schema.type, 'object', name);
     checkPatterns(schema, name);
@@ -1088,4 +1094,24 @@ test('legacy autonomySave receipts replay with non-empty allowed targets and no 
   const reply = await h.call('autonomySave', { ...legacyInput, egressScope: 'allowlist_and_children', dailyEgressLimit: 20 });
   assert.equal(reply.ok, true, JSON.stringify(reply));
   assert.deepEqual(reply.data, { ...legacyReceipt, egressScope: 'allowlist_and_children', dailyEgressLimit: 20 });
+});
+
+
+test('threadPalContext keyed RPC resolves work and architect threads and nulls unrelated rows', async t => {
+  const h = await workFixture(t);
+  await h.report({ status: 'done', summary: 'Ready' });
+  const launch = h.launch();
+  const interviewThread = 'thr_interview_test';
+  h.db.prepare(`INSERT INTO assistant_interviews(interview_id,request_id,request_hash,project_id,nonce,thread_id,state,created_at,updated_at,target_assistant_id,base_digest)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run('11111111-1111-4111-8111-111111111111', randomUUID(), 'hash', 'proj_test', 'nonce',
+    interviewThread, 'open', 1, 1, assistantId, 'base');
+  const rows = await h.call('threadPalContext', { keys: [h.thread.id, interviewThread, 'thr_unrelated'] });
+  assert.deepEqual(rows[h.thread.id], {
+    kind: 'work', assistantId, assistantName: profileInput.name,
+    itemId: launch.result_item_id, workOutcome: 'done',
+  });
+  assert.deepEqual(rows[interviewThread], {
+    kind: 'architect', assistantId, assistantName: profileInput.name, itemId: null, workOutcome: null,
+  });
+  assert.equal(rows.thr_unrelated, null);
 });

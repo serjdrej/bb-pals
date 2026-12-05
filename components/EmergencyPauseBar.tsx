@@ -2,7 +2,7 @@ import { useLocale } from './LocaleContext.tsx';
 import { useId, useState } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData, type TodaySnapshot } from '../rpc.ts';
-import type { MessageKey } from '../i18n.ts';
+import { pluralKey, type MessageKey } from '../i18n.ts';
 import { fullTime, todayInputs } from '../ui-logic.ts';
 import { PanelIcon } from './PanelUi.tsx';
 import { useTodayAction } from './use-today-action.ts';
@@ -75,7 +75,7 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
     </div>
     {paused && pausedAt !== null && <p className="assistants-hint">
       {t('pausedSince')} <time dateTime={new Date(pausedAt).toISOString()}>{fullTime(pausedAt, locale)}</time>
-      {' · '}{t('unresumedCount', { count: unresumedCount })}
+      {' · '}{t(pluralKey(locale, unresumedCount, { one: 'unresumedCountOne', few: 'unresumedCountFew', many: 'unresumedCountMany' }), { count: unresumedCount })}
     </p>}
     {paused && failed > 0 && <div className="assistants-console-line">
       <p role="status">{t('pauseRoutinesFailed', { count: failed })}</p>
@@ -98,10 +98,10 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
     {action.error && <p role="alert" className="assistants-console-error">{action.error}</p>}
     {pauseResult && pauseResult.epoch === epoch && pauseResult.paused === paused && <p role="status">
       {paused ? t('threadsStopped', { count: pauseResult.stoppedCount }) : t('pauseLifted')}
-      {!!pauseResult.stopFailures.length && t('stopUnconfirmed', { count: pauseResult.stopFailures.length })}
+      {!!pauseResult.stopFailures.length && t(pluralKey(locale, pauseResult.stopFailures.length, { one: 'stopUnconfirmedOne', few: 'stopUnconfirmedFew', many: 'stopUnconfirmedMany' }), { count: pauseResult.stopFailures.length })}
     </p>}
     {pending.length > 0 && <details className="assistants-emergency-routines">
-      <summary>{t('routinesAfterPause', { count: unresumedCount })}</summary>
+      <summary>{t(pluralKey(locale, unresumedCount, { one: 'routinesAfterPauseOne', few: 'routinesAfterPauseFew', many: 'routinesAfterPauseMany' }), { count: unresumedCount })}</summary>
       {paused && <p className="assistants-hint">{t('liftPauseBeforeResuming')}</p>}
       <ul className="assistants-console-list">
         {pending.map(row => <li key={row.routineId}>

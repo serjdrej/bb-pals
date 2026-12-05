@@ -1,4 +1,5 @@
 import { defaultServerLocale, serverTranslator } from './server-i18n.ts';
+import type { Locale } from './i18n.ts';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { hashDto, readAutonomyReceipt, writeAutonomyReceipt, type Database, type Invalidate, type Transaction } from './assistant-storage.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
@@ -21,7 +22,7 @@ type Session = {
 };
 
 export function rootConfiguration(db: Database, assistantId: string,
-  readMemory: (id: string) => { instructions: string; omittedActiveCount: number }) {
+  readMemory: (id: string, locale?: Locale) => { instructions: string; omittedActiveCount: number }) {
   const { state } = readAutonomy(db, assistantId);
   const autonomyLevel = effectiveLevel(state.level, state.trippedAt);
   const tools: string[] = rootToolNames.filter(name => autonomyLevel !== 'L0' || name !== rootToolNames[1]);
@@ -44,7 +45,7 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
   withProfileOperation: <T>(id: string, action: () => Promise<T>) => Promise<T>; now?: () => number;
 }, getLocale = defaultServerLocale) {
   const text = serverTranslator(getLocale);
-  const desired = (id: string) => rootConfiguration(db, id, readMemory);
+  const desired = (id: string) => rootConfiguration(db, id, assistantId => readMemory(assistantId, getLocale()));
   const rootOf = db.prepare('SELECT root_thread_id FROM assistant_profiles WHERE id=?');
   const ownerOf = db.prepare('SELECT id FROM assistant_profiles WHERE root_thread_id=?');
   const rootId = (id: string) => (rootOf.get(id) as { root_thread_id: string | null } | undefined)?.root_thread_id ?? null;

@@ -80,7 +80,8 @@ export type WatchErrorCode = z.infer<typeof watchErrorCode>;
 
 const message = z.string().max(300);
 const failure = { code: watchErrorCode, message };
-export const rpcFailure = z.strictObject({ ok: z.literal(false), ...failure, retryable: z.boolean(), currentRevision: z.int().nonnegative().optional() });
+export const rpcFailure = z.strictObject({ ok: z.literal(false), ...failure, retryable: z.boolean(), currentRevision: z.int().nonnegative().optional(),
+  reason: z.string().max(64).optional() });
 export type RpcFailure = z.infer<typeof rpcFailure>;
 export type Result<T> = { ok: true; data: T } | RpcFailure;
 
@@ -935,6 +936,14 @@ export const assistantsRpc = defineRpcContract({
     input: z.strictObject({ keys: z.array(entityId) }),
     keyTags: (id: string) => [handoffSourceTag(id)],
     output: z.record(entityId, z.boolean()),
+  },
+  threadPalContext: {
+    input: z.strictObject({ keys: z.array(entityId).max(200) }),
+    keyTags: () => ['inbox', 'interviews'],
+    output: z.record(z.string(), z.strictObject({
+      kind: z.enum(['work', 'architect']), assistantId: profileId.nullable(), assistantName: z.string(),
+      itemId: entityId.nullable(), workOutcome: workOutcome.nullable(),
+    }).nullable()),
   },
   handoffPreview: {
     input: z.strictObject({ source: handoffSource }),

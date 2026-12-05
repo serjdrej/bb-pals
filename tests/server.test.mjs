@@ -829,7 +829,7 @@ test('agents.configure injects current profile instructions for owned and import
   const thread = makeThread('thr_linked');
   const imported = makeThread('thr_external', { originPluginId: null, title: 'Legacy Watch' });
   const { call, configure } = harness(t, {
-    rows: [thread, imported], importedId: imported.id, metadata: new Map([[thread.id, { assistantId }]]),
+    rows: [thread, imported], importedId: imported.id, metadata: new Map([[thread.id, { assistantId }]]), locale: 'ru',
   });
   await call('save', { ...profileInput, name: 'Release "Watch"' });
   await call('list');

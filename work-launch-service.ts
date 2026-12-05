@@ -1,3 +1,4 @@
+import { defaultServerLocale, serverTranslator } from './server-i18n.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { WatchFault } from './automations-adapter.ts';
@@ -25,7 +26,9 @@ export function payloadHash(input: object) {
 }
 
 export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Transaction,
-  profile: (id: string) => StoredProfile, checkAvailable: (id: string) => Promise<void>, onAutonomousLinked: (id: string) => void) {
+  profile: (id: string) => StoredProfile, checkAvailable: (id: string) => Promise<void>, onAutonomousLinked: (id: string) => void,
+  getLocale = defaultServerLocale) {
+  const text = serverTranslator(getLocale);
   const running = new Set<string>();
   const byRequest = (id: string) => db.prepare('SELECT * FROM assistant_work_launches WHERE request_id=?').get(id) as Launch | undefined;
   const byItem = (id: string) => db.prepare(`SELECT * FROM assistant_work_launches WHERE inbox_item_id=?
@@ -38,10 +41,10 @@ export function workLaunchService(bb: BbPluginApi, db: Database, transaction: Tr
   function description(row: StoredProfile, item?: InboxItem) {
     const title = item?.title ?? row.name;
     const source = item?.sourceRef.kind === 'github' ? item.sourceRef.url : panelPath(bb.pluginId, row.id);
-    const lines = ['Цель: ' + (item?.kind === 'launch_proposal' ? item.evidence : title)];
-    if (item?.kind === 'event') lines.push('Факты: ' + item.evidence);
-    lines.push('Источник: ' + source, 'Ожидаемый результат: ' + (item?.recommendation || 'Уточните при отправке.'));
-    if (item) lines.push('Карточка: ' + panelPath(bb.pluginId, 'inbox/item/' + encodeURIComponent(item.id)));
+    const lines = [text('Цель: ') + (item?.kind === 'launch_proposal' ? item.evidence : title)];
+    if (item?.kind === 'event') lines.push(text('Факты: ') + item.evidence);
+    lines.push(text('Источник: ') + source, text('Ожидаемый результат: ') + (item?.recommendation || text('Уточните при отправке.')));
+    if (item) lines.push(text('Карточка: ') + panelPath(bb.pluginId, 'inbox/item/' + encodeURIComponent(item.id)));
     return { initialPrompt: lines.join('\n\n'), title, preferences: preferences.parse(JSON.parse(row.preferences_json)) };
   }
   function linkInTransaction(requestId: string, threadId: string) {

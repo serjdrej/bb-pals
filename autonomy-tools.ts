@@ -1,4 +1,4 @@
-import { defaultServerLocale } from './server-i18n.ts';
+import { defaultServerLocale, serverText, serverTranslator } from './server-i18n.ts';
 import type { BbPluginApi, PluginAgentToolContext } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import type { Database } from './assistant-storage.ts';
@@ -13,14 +13,13 @@ import { approvalParameters, entityId, unsafeChars } from './rpc.ts';
 import type { ThreadRole, ThreadRoleInput } from './thread-roles.ts';
 import { autonomyToolNames, type workRoles } from './work-roles.ts';
 
-const claimProtocol = 'Сначала вызови bb_pals_diagnostic_claim с билетом из первого сообщения. ' +
-  'Если назначение не выдано, остановись. После диагностики передай итог через bb_pals_work_report.';
-export const diagnosticProtocol = claimProtocol + ' Автономная диагностика в режиме только чтения. Разрешено читать и анализировать проект. ' +
-  'Не меняй файлы, Git и pull requests.';
-export const approvalProtocol = claimProtocol + ' Для любого изменения или внешнего действия сначала вызови ' +
-  'bb_pals_request_approval с точным планом и дождись решения. Выполняй только одобренный объём (scope). ' +
-  'Для git_commit укажи текущий SHA до коммита в target.headSha, для pr_create укажи репозиторий и ветку в target.repo и target.ref. ' +
-  'pr_ready и pr_merge выполняет сам плагин. После статуса uncertain запроси проверку результата у пользователя.';
+type Locale = Parameters<typeof serverText>[0];
+const claimProtocol = (locale: Locale = 'ru') => serverText(locale,
+  'Сначала вызови bb_pals_diagnostic_claim с билетом из первого сообщения. Если назначение не выдано, остановись. После диагностики передай итог через bb_pals_work_report.');
+export const diagnosticProtocol = (locale: Locale = 'ru') => claimProtocol(locale) + serverText(locale,
+  ' Автономная диагностика в режиме только чтения. Разрешено читать и анализировать проект. Не меняй файлы, Git и pull requests.');
+export const approvalProtocol = (locale: Locale = 'ru') => claimProtocol(locale) + serverText(locale,
+  ' Для любого изменения или внешнего действия сначала вызови bb_pals_request_approval с точным планом и дождись решения. Выполняй только одобренный объём (scope). Для git_commit укажи текущий SHA до коммита в target.headSha, для pr_create укажи репозиторий и ветку в target.repo и target.ref. pr_ready и pr_merge выполняет сам плагин. После статуса uncertain запроси проверку результата у пользователя.');
 
 const launchParameters = z.strictObject({
   key: eventFields.key.normalize('NFC').refine(value => !unsafeChars.test(value)),
@@ -34,6 +33,10 @@ type RoleOf = (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['plu
 
 export function registerAutonomyTools(bb: BbPluginApi, db: Database, gate: ReturnType<typeof autonomyGate>, approvals: ReturnType<typeof approvalService>,
   roles: ReturnType<typeof workRoles>, roleOf: RoleOf, now = Date.now, getLocale = defaultServerLocale) {
+  const text = serverTranslator(getLocale);
+  const presentation = (pending: string, completed: string) => ({
+    label: { pending: text(pending), completed: text(completed) }, icon: { glyph: 'Bot' as const },
+  });
   async function execute(ctx: PluginAgentToolContext, body: (scope: Awaited<ReturnType<typeof scopeOf>>) => unknown) {
     try { return JSON.stringify(await body(await scopeOf(ctx))); }
     catch (error) {
@@ -53,18 +56,21 @@ export function registerAutonomyTools(bb: BbPluginApi, db: Database, gate: Retur
     const grant = roles.grantFor(role, thread, metadata, thread.originPluginId);
     return { thread, metadata, role, grant };
   }
-  bb.agents.registerTool({ name: autonomyToolNames.launch, description: 'Запустить диагностику в отдельном worktree помощника.',
+  bb.agents.registerTool({ name: autonomyToolNames.launch, description: text('Запустить диагностику в отдельном worktree помощника.'),
+    presentation: presentation('Запуск автономной диагностики…', 'Автономная диагностика запущена'),
     parameters: launchParameters, execute: (params, ctx) => execute(ctx, ({ role, grant }) => {
       if (role.role !== 'root' || grant.role !== 'root') throw new WatchFault('FORBIDDEN');
       return gate.requestAutonomousLaunch({ ...params, assistantId: grant.assistantId }, ctx);
     }) });
-  bb.agents.registerTool({ name: autonomyToolNames.claim, description: 'Однократно получить задание после проверки worktree.',
+  bb.agents.registerTool({ name: autonomyToolNames.claim, description: text('Однократно получить задание после проверки worktree.'),
+    presentation: presentation('Получение задания диагностики…', 'Задание диагностики получено'),
     parameters: z.strictObject({ ticket: z.string().min(16).max(128) }),
     execute: ({ ticket }, ctx) => execute(ctx, ({ grant, thread, metadata }) => {
       if (grant.role !== 'work') throw new WatchFault('FORBIDDEN');
       return gate.diagnosticClaim(ticket, ctx, thread, metadata);
     }) });
-  bb.agents.registerTool({ name: autonomyToolNames.status, description: 'Прочитать уровень автономности, бюджет и паузу.',
+  bb.agents.registerTool({ name: autonomyToolNames.status, description: text('Прочитать уровень автономности, бюджет и паузу.'),
+    presentation: presentation('Чтение статуса автономности…', 'Статус автономности прочитан'),
     parameters: z.strictObject({}), execute: (_params, ctx) => execute(ctx, ({ role, grant }) => {
       if (grant.role !== 'root' && grant.role !== 'work') throw new WatchFault('FORBIDDEN');
       if (grant.role === 'root' && role.role !== 'root') throw new WatchFault('FORBIDDEN');
@@ -83,7 +89,8 @@ export function registerAutonomyTools(bb: BbPluginApi, db: Database, gate: Retur
         usedToday: usedAutonomyToday(db, grant.assistantId, localDayStartMs(at, timezone), at),
         activeSlots: activeAutonomySlots(db), maxParallel: global.maxParallel };
     }) });
-  bb.agents.registerTool({ name: autonomyToolNames.approval, description: 'Запросить одобрение пользователя на конкретное действие L3.',
+  bb.agents.registerTool({ name: autonomyToolNames.approval, description: text('Запросить одобрение пользователя на конкретное действие L3.'),
+    presentation: presentation('Запрос одобрения пользователя…', 'Одобрение пользователя запрошено'),
     parameters: approvalParameters, execute: (params, ctx) => execute(ctx, ({ role, grant }) => {
       if (role.role !== 'work' || grant.role !== 'work') throw new WatchFault('FORBIDDEN');
       return approvals.requestApproval(ctx, params);

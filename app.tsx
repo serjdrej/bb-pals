@@ -1,7 +1,8 @@
 import { LocaleProvider, LocaleSwitcher, useCurrentLocale, useLocale } from './components/LocaleContext.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
-  definePluginApp, experimental_THREAD_ACTION_GROUPS, experimental_useRpcQuery, experimental_useSidebarThreads, ThreadChat, useBbNavigate, useRpc,
+  definePluginApp, experimental_THREAD_ACTION_GROUPS, experimental_THREAD_INFO_ROW_GROUPS, experimental_useRpcQuery,
+  experimental_useSidebarThreads, ThreadChat, useBbNavigate, useRpc,
   type PluginNavPanelProps,
 } from '@get-bb/plugin-sdk/app';
 import { AssistantAvatar } from './components/AssistantAvatar.tsx';
@@ -14,6 +15,10 @@ import { FirstChat } from './components/FirstChat.tsx';
 import { HandoffOverlay, openHandoff, useThreadHandoffData } from './components/HandoffOverlay.tsx';
 import { InboxFilter, InboxItemScreen, InboxPanel } from './components/InboxPanel.tsx';
 import { MemoryPanel } from './components/MemoryPanel.tsx';
+import {
+  PalContextBanner, PalContextCardRow, PalRowMetadata, PalThreadInfoRow, PalsHomepageSection, PalsSettingsSection,
+  usePalContextVisible, usePalRowMetadataData,
+} from './components/NativeSlots.tsx';
 import { PanelIcon, PanelTooltip, StatusGlyph } from './components/PanelUi.tsx';
 import { ProfileEditor } from './components/ProfileEditor.tsx';
 import { RoutinesPanel } from './components/RoutinesPanel.tsx';
@@ -620,6 +625,26 @@ function Assistants({ subPath }: PluginNavPanelProps) {
 }
 
 export default definePluginApp(app => {
+  app.slots.homepageSection({ id: 'pals-home', title: 'Pals',
+    component: props => <LocaleProvider><PalsHomepageSection {...props} /></LocaleProvider> });
+  app.slots.settingsSection({ id: 'pals-settings', title: 'Pals',
+    component: props => <LocaleProvider><PalsSettingsSection {...props} /></LocaleProvider> });
+  app.slots.experimental_threadContextItem({
+    id: 'pal-context', title: 'Pal', group: experimental_THREAD_INFO_ROW_GROUPS.thread, order: 20,
+    banner: {
+      useVisible: usePalContextVisible,
+      summary: props => <LocaleProvider><PalContextBanner {...props} /></LocaleProvider>,
+    },
+    card: { row: props => <LocaleProvider><PalContextCardRow {...props} /></LocaleProvider> },
+  });
+  app.slots.experimental_threadInfoRow({
+    id: 'pal-owner', group: experimental_THREAD_INFO_ROW_GROUPS.thread, order: 20,
+    component: props => <LocaleProvider><PalThreadInfoRow {...props} /></LocaleProvider>,
+  });
+  app.slots.experimental_threadRowMetadata({
+    id: 'pal-badge', order: 20, useData: usePalRowMetadataData,
+    component: props => <LocaleProvider><PalRowMetadata {...props} /></LocaleProvider>,
+  });
   app.slots.pendingInteraction({ id: approvalRendererId, component: props => <LocaleProvider><ActionApprovalRenderer {...props} /></LocaleProvider> });
   app.slots.navPanel({ id: 'pals', path: 'pals', title: 'Pals', icon: 'Bot', component: props => <LocaleProvider><Assistants {...props} /></LocaleProvider>,
     experimental_useBadge: useAssistantsBadge });

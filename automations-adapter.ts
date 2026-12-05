@@ -45,19 +45,21 @@ export class WatchFault extends Error {
   readonly currentRevision?: number;
   readonly params?: Record<string, string | number>;
   readonly messageTemplate: string;
+  readonly reason?: string;
   constructor(code: WatchErrorCode, message = messages[code], currentRevision?: number,
-    params?: Record<string, string | number>) {
+    params?: Record<string, string | number>, reason?: string) {
     super(serverText('ru', message, params));
     this.code = code;
     this.currentRevision = currentRevision;
     this.params = params;
     this.messageTemplate = message;
+    this.reason = reason;
   }
 }
 export function failure(error: unknown, locale: Locale = 'en'): RpcFailure {
-  const { code, messageTemplate, currentRevision, params } = error instanceof WatchFault ? error : new WatchFault('INTERNAL');
+  const { code, messageTemplate, currentRevision, params, reason } = error instanceof WatchFault ? error : new WatchFault('INTERNAL');
   return { ok: false, code, message: serverText(locale, messageTemplate, params), retryable: ['BUSY', 'UNAVAILABLE', 'TIMEOUT', 'GITHUB', 'ROUTINE_UNCERTAIN'].includes(code),
-    ...(currentRevision === undefined ? {} : { currentRevision }) };
+    ...(currentRevision === undefined ? {} : { currentRevision }), ...(reason === undefined ? {} : { reason }) };
 }
 
 function externalFault(error: unknown, write: boolean) {

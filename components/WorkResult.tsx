@@ -2,7 +2,6 @@ import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData, type RpcInput } from '../rpc.ts';
-import { ru } from '../i18n.ts';
 import { hostOf, prChip, workOutcomeLabel, workOutcomeTone } from '../ui-logic.ts';
 import { PanelIcon, PanelLink } from './PanelUi.tsx';
 
@@ -45,9 +44,6 @@ function Artifact({ artifact }: { artifact: Report['artifacts'][number] }) {
   </>;
 }
 
-// This is the existing server message for the key conflict. Other CONFLICT responses require a fresh report.
-const duplicateKey = ru.duplicateMemoryKey;
-
 function MemoryCandidate({ candidate, input, name, assistantId, stale, onConflict, onRetry }: {
   candidate: Report['memoryCandidates'][number];
   input: RpcInput<'workMemoryAccept'>;
@@ -89,7 +85,7 @@ function MemoryCandidate({ candidate, input, name, assistantId, stale, onConflic
     try {
       const result = await rpc.call('workMemoryAccept', input);
       if (result.ok) setFeedback({ kind: 'accepted' });
-      else if (result.code === 'CONFLICT' && result.message === duplicateKey) setFeedback({ kind: 'duplicate' });
+      else if (result.code === 'CONFLICT' && result.reason === 'duplicate_key') setFeedback({ kind: 'duplicate' });
       else if (result.code === 'CONFLICT') await onConflict();
       else setFeedback({ kind: 'error', message: rpcMessage(result) });
     } catch {

@@ -467,7 +467,7 @@ export function registerAssistants(bb: BbPluginApi,
   function observeAutonomousLink(id: string) {
     void observer.reconcileThread(id);
   }
-  const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observeAutonomousLink);
+  const work = workLaunchService(bb, db, transaction, profile, async id => { await activeAssistant(id); }, observeAutonomousLink, getLocale);
   const roles = workRoles(db, bb.pluginId, message => bb.log.warn(message));
   const models = modelAdvisor(bb.sdk, getLocale);
   const gate = autonomyGate(bb, db, transaction, models, work, roles, observeAutonomousLink, options.now, getLocale);
@@ -707,7 +707,7 @@ export function registerAssistants(bb: BbPluginApi,
       if (grant.role === 'none') return { tools: [], skills: [] };
       if (grant.role === 'architect') {
         if (origin?.kind === 'fork' || !architect.configure(grant, thread.id)) return { tools: [], skills: [] };
-        return { tools: [...architectToolNames], skills: ['assistant-architect'], instructions: architectProtocol };
+        return { tools: [...architectToolNames], skills: ['assistant-architect'], instructions: architectProtocol(getLocale()) };
       }
       if (grant.role === 'work') {
         if (origin?.kind === 'fork' || (origin?.pluginId != null && origin.pluginId !== bb.pluginId)) return { tools: [], skills: [] };
@@ -717,9 +717,9 @@ export function registerAssistants(bb: BbPluginApi,
           const useApproval = approvals.canConfigure(thread, projectId, grant);
           return { tools: [...workToolNames, autonomyToolNames.claim, autonomyToolNames.status,
             ...(useApproval ? [autonomyToolNames.approval] : [])], skills: [],
-            instructions: (useApproval ? approvalProtocol : diagnosticProtocol) + '\n\n' + workProtocol(profile(grant.assistantId).name) };
+            instructions: (useApproval ? approvalProtocol(getLocale()) : diagnosticProtocol(getLocale())) + '\n\n' + workProtocol(profile(grant.assistantId).name, getLocale()) };
         }
-        return { tools: [...workToolNames], skills: [], instructions: workProtocol(profile(grant.assistantId).name) };
+        return { tools: [...workToolNames], skills: [], instructions: workProtocol(profile(grant.assistantId).name, getLocale()) };
       }
       if (role.role === 'pending') {
         if (disputedRoots.has(role.assistantId) || !bindRoot.run(thread.id, role.assistantId, role.nonce).changes)
@@ -850,6 +850,37 @@ export function registerAssistants(bb: BbPluginApi,
         for (const { threadId, allowed } of eligible) decisions.push([threadId, allowed]);
       }
       return Object.fromEntries(decisions);
+    },
+    threadPalContext({ keys }) {
+      const ids = [...new Set(keys)];
+      const rows = new Map<string, {
+        kind: 'work' | 'architect'; assistantId: string | null; assistantName: string;
+        itemId: string | null; workOutcome: 'done' | 'blocked' | 'needs_decision' | 'needs_input' | 'failed' | 'settled' | null;
+      } | null>(ids.map(id => [id, null]));
+      if (!ids.length) return Object.fromEntries(rows);
+      const marks = ids.map(() => '?').join(',');
+      const found = db.prepare(`SELECT * FROM (
+        SELECT 'work' AS kind,l.thread_id AS threadId,l.assistant_id AS assistantId,p.name AS assistantName,
+          l.result_item_id AS itemId,i.work_outcome AS workOutcome
+        FROM assistant_work_launches l JOIN assistant_profiles p ON p.id=l.assistant_id
+        LEFT JOIN assistant_inbox_items i ON i.id=l.result_item_id
+        WHERE l.thread_id IN (${marks})
+        UNION ALL
+        SELECT 'architect' AS kind,v.thread_id AS threadId,v.target_assistant_id AS assistantId,
+          coalesce(p.name,nullif(json_extract(b.blueprint_json,'$.profile.name'),''),'Pal') AS assistantName,
+          NULL AS itemId,NULL AS workOutcome
+        FROM assistant_interviews v LEFT JOIN assistant_profiles p ON p.id=v.target_assistant_id
+        LEFT JOIN assistant_blueprints b ON b.interview_id=v.interview_id
+        WHERE v.thread_id IN (${marks})
+      )`).all(...ids, ...ids) as {
+        kind: 'work' | 'architect'; threadId: string; assistantId: string | null; assistantName: string;
+        itemId: string | null; workOutcome: 'done' | 'blocked' | 'needs_decision' | 'needs_input' | 'failed' | 'settled' | null;
+      }[];
+      for (const row of found) rows.set(row.threadId, {
+        kind: row.kind, assistantId: row.assistantId, assistantName: row.assistantName,
+        itemId: row.itemId, workOutcome: row.workOutcome,
+      });
+      return Object.fromEntries(rows);
     },
     handoffPreview: input => result(() => handoff.preview(input)),
     handoffPrepare: input => result(() => handoff.prepare(input)),

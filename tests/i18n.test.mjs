@@ -6,6 +6,9 @@ import { avatarPalette, lensName, lenses } from '../avatars.ts';
 import { en, formatDay, localeStorageKey, modelRationaleText, modelReasonText, plural, resolveLocale, rpcFailureText, ru, t } from '../i18n.ts';
 import { assistantsRpc } from '../rpc.ts';
 import { serverText } from '../server-i18n.ts';
+import { architectProtocol } from '../architect-tools.ts';
+import { approvalProtocol, diagnosticProtocol } from '../autonomy-tools.ts';
+import { workProtocol } from '../work-report-tool.ts';
 import {
   attentionBadge, fullTime, profileGroupLabels, profileStatus,
   relativeTime, routineStatusLabel, routineTime, watchBadge, workOutcomeLabel,
@@ -76,6 +79,21 @@ test('UI source has no raw Cyrillic outside comments', () => {
     scan(source);
   }
   assert.deepEqual(violations, [], violations.join('\n'));
+});
+
+
+test('English backend memory, work preparation, and agent protocols contain no Cyrillic', async t => {
+  const thread = makeThread('thr_english_root');
+  const h = harness(t, { rows: [thread], metadata: new Map([[thread.id, { assistantId: profileInput.id }]]), locale: 'en' });
+  await h.call('save', { ...profileInput, name: 'Release Pal', instructions: 'Check releases and report blockers.' });
+  await h.call('list');
+  const configured = h.configure({ thread, pluginMetadata: { assistantId: profileInput.id } }).instructions;
+  const prepared = await h.call('workPrepare', { assistantId: profileInput.id });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const texts = [configured, prepared.data.initialPrompt, workProtocol('Release Pal', 'en'),
+    diagnosticProtocol('en'), approvalProtocol('en'), architectProtocol('en')];
+  for (const text of texts) assert.doesNotMatch(text, /\p{Script=Cyrillic}/u, text.slice(0, 160));
+  assert.match(prepared.data.initialPrompt, /Expected result:/);
 });
 
 test('RPC failures and model advice use localized copy without replacing custom text', () => {

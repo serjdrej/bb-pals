@@ -1520,3 +1520,71 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
   display: inline-flex;
   gap: 3px;
 }
+
+.assistants-native-link {
+  align-items: center;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  gap: 5px;
+  max-width: 100%;
+  padding: 0;
+  text-align: left;
+}
+.assistants-native-link:hover { color: var(--foreground); text-decoration: underline; }
+.assistants-native-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assistants-native-link small { color: var(--muted-foreground); }
+.assistants-thread-pal-badge {
+  color: var(--muted-foreground);
+  display: inline-block;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.assistants-home-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.assistants-home-pal {
+  align-items: center;
+  display: inline-flex;
+  gap: 7px;
+  min-width: 0;
+}
+.assistants-home-badges {
+  display: inline-flex;
+  gap: 4px;
+}
+.assistants-home-badge {
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  white-space: nowrap;
+}
+.assistants-home-badge[data-tone='critical'] { color: var(--destructive, #b42318); }
+.assistants-home-today { align-self: center; }
+.assistants-settings-section {
+  display: grid;
+  gap: 12px;
+}
+.assistants-settings-grid {
+  display: grid;
+  gap: 10px;
+  max-width: 420px;
+}
+.assistants-settings-grid label {
+  display: grid;
+  gap: 4px;
+}
+.assistants-settings-actions {
+  display: flex;
+  gap: 8px;
+}

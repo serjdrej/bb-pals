@@ -35,10 +35,10 @@ test('workPrepare for a profile returns stored preferences and omits item fields
   }
 });
 
-async function setup(t) {
+async function setup(t, options = {}) {
   const root = makeThread('thr_assistant');
   const rows = [root], metadata = new Map([[root.id, owner]]);
-  const h = harness(t, { rows, metadata, legacy: true });
+  const h = harness(t, { rows, metadata, legacy: true, ...options });
   await h.call('list');
   const ctx = { threadId: root.id, projectId: root.projectId, signal: new AbortController().signal };
   async function tool(i, params, context = ctx) {
@@ -227,7 +227,7 @@ test('rolling agent quotas, exact repeats and human/watch operations at capacity
 });
 
 test('work composer starts independent roots and preserves event decisions and profile isolation', async t => {
-  const h = await setup(t);
+  const h = await setup(t, { locale: 'ru' });
   await h.rpc('sopSave', { ...owner, expectedRevision: 0, text: 'PRIVATE SOP' });
   await h.rpc('memoryPut', { ...manual, body: 'PRIVATE MEMORY' });
   await h.call('save', { ...profileInput, id: second });
@@ -442,7 +442,7 @@ test('manual and suggested memory CRUD, protection, quotas, and CAS across two t
 
 test('SOP CAS and exact serialized UTF-16 memory budget in configure and editor', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100 });
-  const h = await setup(t);
+  const h = await setup(t, { locale: 'ru' });
   const sop = '🚜'.repeat(1750);
   const [saved, conflict] = await Promise.all([sop, 'stale'].map(text => h.call('sopSave', { ...owner, text, expectedRevision: 0 })));
   assert.deepEqual(saved.data, { instructions: sop, revision: 1, updatedAt: 100 });
@@ -515,7 +515,7 @@ test('an explicit input rejection before creation permits a corrected submission
 });
 
 test('configure handles a legacy oversized name, escaped Unicode and tied memory timestamps', async t => {
-  const h = await setup(t);
+  const h = await setup(t, { locale: 'ru' });
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const sop = '🧭'.repeat(1750);
   await h.rpc('sopSave', { ...owner, text: sop, expectedRevision: 0 });

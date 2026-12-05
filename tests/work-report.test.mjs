@@ -248,3 +248,20 @@ test('PR reads are single-flight, cached and nonfatal across invalid URL, absent
   await flush();
   assert.deepEqual((await detail()).pr, { outcome: 'absent' });
 });
+
+
+test('duplicate memory acceptance exposes a structured reason in EN and RU', async t => {
+  for (const locale of ['en', 'ru']) {
+    const h = await workFixture(t, { locale });
+    const { itemId } = await h.report({ ...done, memoryCandidates: [note] });
+    const first = await h.rpc('workResultGet', { itemId });
+    await h.rpc('memoryPut', { assistantId, ...note, pinned: false, active: true });
+    const duplicate = await h.call('workMemoryAccept', {
+      itemId, reportId: first.report.id, candidateIndex: 0, expectedItemRevision: first.item.revision,
+    });
+    assert.equal(duplicate.ok, false);
+    assert.equal(duplicate.code, 'CONFLICT');
+    assert.equal(duplicate.reason, 'duplicate_key');
+    assert.equal(/\p{Script=Cyrillic}/u.test(duplicate.message), locale === 'ru');
+  }
+});

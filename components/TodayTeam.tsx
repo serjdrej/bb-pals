@@ -1,4 +1,5 @@
 import { useLocale } from './LocaleContext.tsx';
+import { pluralKey } from '../i18n.ts';
 import type { CSSProperties } from 'react';
 import { useBbNavigate } from '@get-bb/plugin-sdk/app';
 import { avatarColorHex, resolveAvatarDisplay } from '../avatars.ts';
@@ -71,8 +72,8 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
         aria-label={t('memorySuggestionsCount', { count: att.suggestedMemory })}>
         <PanelIcon name="draft" size={11} />{att.suggestedMemory}</PanelLink>}
       {att && att.routineSeeds > 0 && <PanelLink subPath={p.id + '/routines'} onNavigate={() => onOpen(p.id + '/routines')}
-        className="today-neutral-chip" title={t('routineSeedsCount', { count: att.routineSeeds })}
-        aria-label={t('routineSeedsCount', { count: att.routineSeeds })}>
+        className="today-neutral-chip" title={t(pluralKey(locale, att.routineSeeds, { one: 'routineSeedsCountOne', few: 'routineSeedsCountFew', many: 'routineSeedsCountMany' }), { count: att.routineSeeds })}
+        aria-label={t(pluralKey(locale, att.routineSeeds, { one: 'routineSeedsCountOne', few: 'routineSeedsCountFew', many: 'routineSeedsCountMany' }), { count: att.routineSeeds })}>
         <PanelIcon name="reset" size={11} />{att.routineSeeds}</PanelLink>}
       {link(p.id + '/routines', t('palRoutineLink', { name: p.name }), 'reset')}
       {link(p.id + '/edit', t('palSettingsLink', { name: p.name }), 'gear')}</span>;
