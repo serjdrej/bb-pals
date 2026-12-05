@@ -1,6 +1,8 @@
-import { useEffect, useState, type ComponentProps, type CSSProperties, type RefObject } from 'react';
+import type { ComponentProps, ReactElement } from 'react';
 import { experimental_ThreadStatusGlyph as ThreadStatusGlyph, experimental_usePluginId, useBbNavigate } from '@get-bb/plugin-sdk/app';
 import type { profileStatus } from '../ui-logic.ts';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+export { TooltipProvider } from '@/components/ui/tooltip';
 
 const icons = {
   aperture: <><circle cx="12" cy="12" r="9" /><path d="m9 3 6 10m6-2H10M16 20l-6-10m-8 3h12m-8 6 6-10m5-5-6 11" /></>,
@@ -53,80 +55,13 @@ export function StatusGlyph({ status }: { status: ReturnType<typeof profileStatu
   );
 }
 
-export function PanelTooltip({ root }: { root: RefObject<HTMLDivElement | null> }) {
-  const [tip, setTip] = useState<{ text: string; position: CSSProperties }>();
-
-  useEffect(() => {
-    const panel = root.current;
-    if (!panel) return;
-    let timer: number | undefined;
-    let target: HTMLElement | undefined;
-    let targetDelay: number;
-    const trigger = (element: EventTarget | null) =>
-      element instanceof Element ? element.closest<HTMLElement>('[data-assistants-tip]') : null;
-
-    function hide() {
-      window.clearTimeout(timer);
-      target = undefined;
-      setTip(undefined);
-    }
-    function show(element: HTMLElement | null, delay: number) {
-      if (!element || (element === target && delay >= targetDelay)) return;
-      hide();
-      target = element;
-      targetDelay = delay;
-      timer = window.setTimeout(() => {
-        const text = element.dataset.assistantsTip;
-        if (!element.isConnected || !element.getClientRects().length || !text) return;
-        const rect = element.getBoundingClientRect();
-        const { innerWidth, innerHeight } = window;
-        const leftward = rect.left >= 228 && (element.closest('.assistants-sidebar') || rect.left + 228 > innerWidth);
-        const horizontal = leftward ? { right: innerWidth - rect.left + 4 }
-          : { left: Math.max(4, Math.min(rect.left, innerWidth - 228)) };
-        const top = leftward ? rect.top : rect.bottom + 4;
-        const vertical = top + 110 > innerHeight && rect.top > 110
-          ? { bottom: innerHeight - (leftward ? rect.bottom : rect.top - 4) }
-          : { top };
-        setTip({ text, position: { ...horizontal, ...vertical } });
-      }, delay);
-    }
-    function over(event: PointerEvent) {
-      if (event.pointerType === 'mouse') show(trigger(event.target), 420);
-    }
-    function out(event: PointerEvent) {
-      if (target && trigger(event.target) === target && trigger(event.relatedTarget) !== target) hide();
-    }
-    function focus(event: FocusEvent) {
-      show(trigger(event.target), 180);
-    }
-    function escape(event: KeyboardEvent) {
-      if (event.key === 'Escape') hide();
-    }
-
-    panel.addEventListener('pointerover', over);
-    panel.addEventListener('pointerout', out);
-    panel.addEventListener('focusin', focus);
-    panel.addEventListener('focusout', hide);
-    panel.addEventListener('click', hide);
-    panel.addEventListener('scroll', hide, true);
-    window.addEventListener('resize', hide);
-    document.addEventListener('keydown', escape);
-    return () => {
-      window.clearTimeout(timer);
-      panel.removeEventListener('pointerover', over);
-      panel.removeEventListener('pointerout', out);
-      panel.removeEventListener('focusin', focus);
-      panel.removeEventListener('focusout', hide);
-      panel.removeEventListener('click', hide);
-      panel.removeEventListener('scroll', hide, true);
-      window.removeEventListener('resize', hide);
-      document.removeEventListener('keydown', escape);
-    };
-  }, [root]);
-
-  return tip && (
-    <div role="tooltip" className="assistants-tooltip" style={tip.position}>
-      {tip.text}
-    </div>
-  );
+export function PanelTip({ label, side, children }: {
+  label: string;
+  side?: 'top' | 'right' | 'bottom' | 'left';
+  children: ReactElement;
+}) {
+  return <Tooltip>
+    <TooltipTrigger asChild>{children}</TooltipTrigger>
+    <TooltipContent side={side}>{label}</TooltipContent>
+  </Tooltip>;
 }

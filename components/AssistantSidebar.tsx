@@ -6,7 +6,7 @@ import { clampSidebarWidth, finishSidebarDrag, fullTime, groupProfiles, profileG
   sidebarDragWidth, sidebarKeyWidth, sidebarWidths, syncSidebarRail, toggleSidebarRail, watchBadge,
   type SidebarRail, type WatchBadge } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
-import { PanelIcon, StatusGlyph } from './PanelUi.tsx';
+import { PanelIcon, PanelTip, StatusGlyph } from './PanelUi.tsx';
 
 const widthKey = 'bb-pals.v04.width';
 const collapsedKey = 'bb-pals.v04.collapsed';
@@ -113,12 +113,16 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
   const chat = rootAttention(attention, locale);
   const chatText = chat ? ' · ' + chat.label : '';
   const inboxLabel = t('palInbox', { name: profile.name }) + (attention ? t('openCountSuffix', { count: attention.open }) : '');
+  const rowTip = `${profile.name} · ${status.label}${chatText}${watchText} · ${relative} (${full})`;
+  const memoryLabel = attention ? t('memorySuggestionsCount', { count: attention.suggestedMemory }) : '';
+  const seedsLabel = attention ? t(pluralKey(locale, attention.routineSeeds, {
+    one: 'routineSeedsCountOne', few: 'routineSeedsCountFew', many: 'routineSeedsCountMany',
+  }), { count: attention.routineSeeds }) : '';
 
   return (
     <div className="assistants-row" data-selected={selected}>
-      <button type="button" className="assistants-row-button" aria-current={selected && !inboxSelected ? 'page' : undefined}
+      <PanelTip label={rowTip}><button type="button" className="assistants-row-button" aria-current={selected && !inboxSelected ? 'page' : undefined}
         aria-label={`${profile.name} · ${status.accessible}${chatText}${watchText} · ${relative}`} aria-description={full}
-        data-assistants-tip={`${profile.name} · ${status.label}${chatText}${watchText} · ${relative} (${full})`}
         data-assistants-focus={'row:' + profile.id} onClick={onOpen}>
         <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={size} />
         {watch && <span className="assistants-watch-badge" data-tone={watch.tone} aria-hidden="true">{watch.glyph}</span>}
@@ -131,26 +135,24 @@ function ProfileRow({ profile, selected, status, badge, attention, inboxSelected
             <time className="assistants-row-time" aria-hidden="true" dateTime={new Date(profile.updatedAt).toISOString()}>{relative}</time>
           </span>
         </span>
-      </button>
+      </button></PanelTip>
       {attention && (attention.suggestedMemory > 0 || attention.routineSeeds > 0) && <span className="assistants-row-indicators">
-        {attention.suggestedMemory > 0 && <button type="button" className="assistants-neutral-chip"
-          aria-label={t('memorySuggestionsCount', { count: attention.suggestedMemory })}
-          data-assistants-tip={t('memorySuggestionsCount', { count: attention.suggestedMemory })}
-          onClick={() => onOpenPath(profile.id + '/memory')}><PanelIcon name="draft" size={11} />{attention.suggestedMemory}</button>}
-        {attention.routineSeeds > 0 && <button type="button" className="assistants-neutral-chip"
-          aria-label={t(pluralKey(locale, attention.routineSeeds, { one: 'routineSeedsCountOne', few: 'routineSeedsCountFew', many: 'routineSeedsCountMany' }), { count: attention.routineSeeds })}
-          data-assistants-tip={t(pluralKey(locale, attention.routineSeeds, { one: 'routineSeedsCountOne', few: 'routineSeedsCountFew', many: 'routineSeedsCountMany' }), { count: attention.routineSeeds })}
-          onClick={() => onOpenPath(profile.id + '/routines')}><PanelIcon name="reset" size={11} />{attention.routineSeeds}</button>}
+        {attention.suggestedMemory > 0 && <PanelTip label={memoryLabel}><button type="button" className="assistants-neutral-chip"
+          aria-label={memoryLabel}
+          onClick={() => onOpenPath(profile.id + '/memory')}><PanelIcon name="draft" size={11} />{attention.suggestedMemory}</button></PanelTip>}
+        {attention.routineSeeds > 0 && <PanelTip label={seedsLabel}><button type="button" className="assistants-neutral-chip"
+          aria-label={seedsLabel}
+          onClick={() => onOpenPath(profile.id + '/routines')}><PanelIcon name="reset" size={11} />{attention.routineSeeds}</button></PanelTip>}
       </span>}
-      {attention && (attention.open > 0 || attention.urgent > 0) && <button type="button" className="assistants-row-count"
-        aria-label={inboxLabel} aria-current={inboxSelected ? 'page' : undefined} data-assistants-tip={inboxLabel}
+      {attention && (attention.open > 0 || attention.urgent > 0) && <PanelTip label={inboxLabel}><button type="button" className="assistants-row-count"
+        aria-label={inboxLabel} aria-current={inboxSelected ? 'page' : undefined}
         data-assistants-focus={'inbox:' + profile.id} data-urgent={!!attention?.urgent} onClick={onInbox}>
         {attention.open > 99 ? '99+' : attention.open || '!'}
-      </button>}
-      <button type="button" className="assistants-icon assistants-row-edit" aria-label={editLabel}
-        data-assistants-tip={editLabel} data-assistants-focus={'edit:' + profile.id} onClick={onEdit}>
+      </button></PanelTip>}
+      <PanelTip label={editLabel}><button type="button" className="assistants-icon assistants-row-edit" aria-label={editLabel}
+        data-assistants-focus={'edit:' + profile.id} onClick={onEdit}>
         <PanelIcon name="settings" />
-      </button>
+      </button></PanelTip>
     </div>
   );
 }
@@ -227,30 +229,30 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
       <header className="assistants-side-head">
         <span className="assistants-side-mark text-muted-foreground"><PanelIcon name="aperture" size={20} /></span>
         <h1 className="assistants-side-title" tabIndex={-1} data-assistants-focus="sidebar-heading">Pals</h1>
-        <button type="button" className="assistants-icon assistants-collapse" aria-label={toggleLabel} aria-expanded={!collapsed}
+        <PanelTip label={toggleLabel}><button type="button" className="assistants-icon assistants-collapse" aria-label={toggleLabel} aria-expanded={!collapsed}
           data-assistants-focus="sidebar-toggle"
-          data-assistants-tip={toggleLabel} onClick={event => {
+          onClick={event => {
             if (mobile) return;
             const next = toggleSidebarRail(currentRail);
             setRail(next);
             if (next.preferredCollapsed !== currentRail.preferredCollapsed) persist(collapsedKey, next.preferredCollapsed);
             event.currentTarget.focus({ preventScroll: true });
-          }}>⇄</button>
+          }}>⇄</button></PanelTip>
       </header>
       <nav className="assistants-side-body" aria-label={t('palProfiles')} aria-busy={loading || undefined}>
-        <button type="button" className="assistants-button assistants-side-inbox"
-          aria-label={todayLabel} data-assistants-tip={todayLabel} data-assistants-focus="today" onClick={onToday}>
+        <PanelTip label={todayLabel}><button type="button" className="assistants-button assistants-side-inbox"
+          aria-label={todayLabel} data-assistants-focus="today" onClick={onToday}>
           <PanelIcon name="aperture" size={18} /><span className="assistants-inbox-label">{t('today')}</span>
           {attention?.paused ? <span className="assistants-inbox-count" data-urgent="true" aria-hidden="true">Ⅱ</span>
             : todayCount > 0 && <span className="assistants-inbox-count" data-urgent={urgent + approvals > 0}
               aria-hidden="true">{todayCount > 99 ? '99+' : todayCount}</span>}
-        </button>
-        <button type="button" className="assistants-button assistants-side-inbox" aria-current={inboxSelected ? 'page' : undefined}
-          aria-label={inboxLabel} data-assistants-tip={inboxLabel} data-assistants-focus="inbox" onClick={() => onInbox()}>
+        </button></PanelTip>
+        <PanelTip label={inboxLabel}><button type="button" className="assistants-button assistants-side-inbox" aria-current={inboxSelected ? 'page' : undefined}
+          aria-label={inboxLabel} data-assistants-focus="inbox" onClick={() => onInbox()}>
           <PanelIcon name="inbox" size={18} /><span className="assistants-inbox-label">{t('inbox')}</span>
           {inbox && (inbox.open > 0 || inbox.urgent > 0) && <span className="assistants-inbox-count" data-urgent={inbox.urgent > 0}
             aria-hidden="true">{inbox.open > 99 ? '99+' : inbox.open}</span>}
-        </button>
+        </button></PanelTip>
         {profileGroupLabels(locale).map(([key, label]) => {
           const profiles = groups[key];
           if (profiles.length === 0) return null;
@@ -259,14 +261,14 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
           return (
             <section key={key} aria-label={label}>
               {key === 'archive' ? (
-                <button type="button" className="assistants-group assistants-archive" aria-expanded={archiveOpen}
-                  aria-controls={groupId} aria-label={t('archiveCount', { count: profiles.length })} data-assistants-tip={t('archive')}
+                <PanelTip label={t('archive')}><button type="button" className="assistants-group assistants-archive" aria-expanded={archiveOpen}
+                  aria-controls={groupId} aria-label={t('archiveCount', { count: profiles.length })}
                   data-assistants-focus="sidebar-archive"
                   onClick={onArchiveToggle}>
                   <span className="assistants-archive-arrow"><PanelIcon name="chevron" size={13} /></span>
                   <span className="assistants-archive-icon"><PanelIcon name="archive" /></span>
                   <span className="assistants-group-label">{label}</span>{count}
-                </button>
+                </button></PanelTip>
               ) : (
                 <h2 className="assistants-group"><span className="assistants-group-label">{label}</span>{count}</h2>
               )}
@@ -289,18 +291,18 @@ export function AssistantSidebar({ groups, mobile, autoScope, onFocusMainHeading
         {error && (
           <div className="assistants-sidebar-error">
             <p role="alert">{t('listLoadFailed')}</p>
-            <button type="button" className="assistants-button" disabled={fetching} onClick={onRetry}
-              aria-label={t('retryList')} data-assistants-tip={t('retryList')}>
+            <PanelTip label={t('retryList')}><button type="button" className="assistants-button" disabled={fetching} onClick={onRetry}
+              aria-label={t('retryList')}>
               <PanelIcon name="reset" /><span>{t('retry')}</span>
-            </button>
+            </button></PanelTip>
           </div>
         )}
       </nav>
       <div className="assistants-side-foot">
-        <button type="button" className="assistants-button" aria-label={t('newPal')} data-assistants-tip={t('newPal')}
+        <PanelTip label={t('newPal')}><button type="button" className="assistants-button" aria-label={t('newPal')}
           data-assistants-focus="new" onClick={onNew}>
           <PanelIcon name="plus" /><span>{t('newPal')}</span>
-        </button>
+        </button></PanelTip>
       </div>
     </aside>
   );

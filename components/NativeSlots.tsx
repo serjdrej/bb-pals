@@ -12,7 +12,7 @@ import { useAttentionSummary } from '../use-assistant-attention.ts';
 import { PanelIcon } from './PanelUi.tsx';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { Icon } from '@/components/ui/icon';
-import { SettingsList, SettingsListItem, SettingsListMessage } from '@/components/ui/settings-section';
+import { SettingsList, SettingsListItem } from '@/components/ui/settings-section';
 import { useTodayAction } from './use-today-action.ts';
 
 type PalContext = {
@@ -173,26 +173,20 @@ export function PalsSettingsSection() {
     </div> : <p role="status">{t('loadingAutonomy')}</p>)}
     {current && <form className="assistants-settings-grid" onSubmit={event => void save(event)}>
       <SettingsList label={t('globalSettings')}>
-      <label>{t('parallelLaunches')}
-        <input className="assistants-control" type="number" min={1} max={10} required disabled={action.busy}
-          value={values.maxParallel} onChange={event => setDraft({ ...values, maxParallel: event.target.value })} />
-      </label>
-      <label>{t('decisionRetention')}
-        <input className="assistants-control" type="number" min={7} max={365} required disabled={action.busy}
-          value={values.decisionRetentionDays} onChange={event => setDraft({ ...values, decisionRetentionDays: event.target.value })} />
-      </label>
-      <div className="assistants-settings-actions">
-        <button className="assistants-button" type="submit" disabled={action.busy || !draft || conflict}>{t('save')}</button>
-        {conflict && <button className="assistants-button" type="button" onClick={() => setDraft(undefined)}>{t('loadCurrentValues')}</button>}
-        <button className="assistants-button assistants-quiet" type="button"
-          onClick={() => navigate.toPluginPanel('pals', { subPath: 'today' })}>{t('today')}</button>
-      </div>
-      {conflict && <p role="status">{t('globalSettingsConflict')}</p>}
-      <p role="status" className="assistants-hint">
-        {current.paused ? t('emergencyPauseOn') : t('autonomyActive')}
-
-      </p>
-      {action.error && <SettingsListMessage tone="error">{action.error}</SettingsListMessage>}
+        <SettingsListItem title={t('parallelLaunches')}
+          control={<input className="assistants-control" aria-label={t('parallelLaunches')} type="number" min={1} max={10} required disabled={action.busy}
+            value={values.maxParallel} onChange={event => setDraft({ ...values, maxParallel: event.target.value })} />} />
+        <SettingsListItem title={t('decisionRetention')}
+          control={<input className="assistants-control" aria-label={t('decisionRetention')} type="number" min={7} max={365} required disabled={action.busy}
+            value={values.decisionRetentionDays} onChange={event => setDraft({ ...values, decisionRetentionDays: event.target.value })} />} />
+        <SettingsListItem title={current.paused ? t('emergencyPauseOn') : t('autonomyActive')}
+          description={conflict ? t('globalSettingsConflict') : undefined} error={action.error || undefined}
+          control={<div className="assistants-settings-actions">
+            <button className="assistants-button" type="submit" disabled={action.busy || !draft || conflict}>{t('save')}</button>
+            {conflict && <button className="assistants-button" type="button" onClick={() => setDraft(undefined)}>{t('loadCurrentValues')}</button>}
+            <button className="assistants-button assistants-quiet" type="button"
+              onClick={() => navigate.toPluginPanel('pals', { subPath: 'today' })}>{t('today')}</button>
+          </div>} />
       </SettingsList>
     </form>}
   </div>;

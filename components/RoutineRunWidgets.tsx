@@ -1,15 +1,12 @@
 import { useLocale } from './LocaleContext.tsx';
 import { UrlLink, useBbNavigate } from '@get-bb/plugin-sdk/app';
 import { type DryReport, type RunView, type WatchTarget } from '../rpc.ts';
-import { runDuration, runOutcome, watchTime } from '../ui-logic.ts';
+import { automationUrl, runDuration, runOutcome, watchTime } from '../ui-logic.ts';
 import { PanelIcon } from './PanelUi.tsx';
 
 export function AutomationLink({ target }: { target: WatchTarget }) {
   const { t } = useLocale();
-  const navigate = useBbNavigate();
-  return <button type="button" className="assistants-watch-link" onClick={() =>
-    navigate.toPluginPanel('automations', { subPath: encodeURIComponent(target.projectId) + '/' + encodeURIComponent(target.automationId) })
-  }>{t('openInAutomations')}</button>;
+  return <a className="assistants-watch-link" href={automationUrl(target.projectId, target.automationId)}>{t('openInAutomations')}</a>;
 }
 
 type DryDisplay =

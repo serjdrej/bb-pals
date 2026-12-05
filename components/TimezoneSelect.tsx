@@ -5,13 +5,14 @@ import { browserTimezone, timezoneOptions } from '../timezone.ts';
 
 export { browserTimezone, timezoneOptions };
 
-export function TimezoneSelect({ value, onChange, disabled, required = true, className = 'assistants-control', preview = true }: {
+export function TimezoneSelect({ value, onChange, disabled, required = true, className = 'assistants-control', preview = true, ariaLabel }: {
   value: string;
   onChange(timezone: string): void;
   disabled?: boolean;
   required?: boolean;
   className?: string;
   preview?: boolean;
+  ariaLabel?: string;
 }) {
   const { locale } = useLocale();
   const zones = useMemo(timezoneOptions, []);
@@ -22,7 +23,7 @@ export function TimezoneSelect({ value, onChange, disabled, required = true, cla
     return () => window.clearInterval(timer);
   }, [preview]);
   return <>
-    <select className={className} value={value} required={required} disabled={disabled}
+    <select className={className} aria-label={ariaLabel} value={value} required={required} disabled={disabled}
       onChange={event => onChange(event.target.value)}>
       {!zones.includes(value) && <option value={value}>{value}</option>}
       {zones.map(zone => <option key={zone} value={zone}>{zone}</option>)}

@@ -6,6 +6,7 @@ import { assistantsRpc, type RpcData } from '../rpc.ts';
 import type { Translate } from '../i18n.ts';
 import { fullTime, latestSettings, minutesToTime, pushModeKeys, pushReachText, quietHoursSummary, settingsDraftReset, timeToMinutes } from '../ui-logic.ts';
 import { TimezoneSelect, browserTimezone } from './TimezoneSelect.tsx';
+import { SettingsList, SettingsListItem } from '@/components/ui/settings-section';
 
 type Settings = RpcData<'pushSettingsGet'>;
 type Delivery = Settings['recent'][number];
@@ -122,37 +123,34 @@ function DeliverySettings({ assistantId, settings, now, refetch, headingId, onDi
     onSubmit={event => void save(event)} noValidate>
     <fieldset className="assistants-push-group" disabled={busy}>
       <legend>{t('mode')}</legend>
-      {(Object.keys(pushModeKeys) as (keyof typeof pushModeKeys)[]).map(mode => <label key={mode} className="assistants-snooze-option">
-        <input type="radio" name={modeName} checked={draft.mode === mode} onChange={() => edit({ mode })} />
-        {t(pushModeKeys[mode])}
-      </label>)}
+      <SettingsList label={t('mode')}>
+        {(Object.keys(pushModeKeys) as (keyof typeof pushModeKeys)[]).map(mode => <SettingsListItem key={mode}
+          title={t(pushModeKeys[mode])}
+          control={<input type="radio" name={modeName} aria-label={t(pushModeKeys[mode])} checked={draft.mode === mode}
+            onChange={() => edit({ mode })} />} />)}
+      </SettingsList>
     </fieldset>
     <fieldset className="assistants-push-group" disabled={busy}>
       <legend>{t('quietHours')}</legend>
-      <label className="assistants-snooze-option">
-        <input type="checkbox" checked={draft.quiet} onChange={event => edit({ quiet: event.target.checked })} />
-        {t('enableQuietHours')}
-      </label>
-      <div className="assistants-push-times">
-        <label className="assistants-field">{t('startTime')}
-          <input className="assistants-control" type="time" step={300} value={draft.start} disabled={!draft.quiet}
-            onChange={event => edit({ start: event.target.value })} />
-        </label>
-        <label className="assistants-field">{t('endTime')}
-          <input className="assistants-control" type="time" step={300} value={draft.end} disabled={!draft.quiet}
-            onChange={event => edit({ end: event.target.value })} />
-        </label>
-      </div>
-      <label className="assistants-field">{t('timezone')}
-        <TimezoneSelect value={draft.timezone} preview={false} onChange={timezone => edit({ timezone })} />
-      </label>
-      <p className="assistants-hint">{quietHoursSummary(quietHours, draft.timezone, now, locale)}</p>
+      <SettingsList label={t('quietHours')}>
+        <SettingsListItem title={t('enableQuietHours')} description={quietHoursSummary(quietHours, draft.timezone, now, locale)}
+          control={<input type="checkbox" aria-label={t('enableQuietHours')} checked={draft.quiet}
+            onChange={event => edit({ quiet: event.target.checked })} />} />
+        <SettingsListItem title={t('startTime')}
+          control={<input className="assistants-control" aria-label={t('startTime')} type="time" step={300} value={draft.start}
+            disabled={!draft.quiet} onChange={event => edit({ start: event.target.value })} />} />
+        <SettingsListItem title={t('endTime')}
+          control={<input className="assistants-control" aria-label={t('endTime')} type="time" step={300} value={draft.end}
+            disabled={!draft.quiet} onChange={event => edit({ end: event.target.value })} />} />
+        <SettingsListItem title={t('timezone')}
+          control={<TimezoneSelect ariaLabel={t('timezone')} value={draft.timezone} preview={false} onChange={timezone => edit({ timezone })} />} />
+      </SettingsList>
     </fieldset>
-    <label className="assistants-field">{t('dailyLimitPerDay')}
-      <input className="assistants-control assistants-push-limit" type="number" min={1} max={50} step={1} required
-        value={draft.limit} disabled={busy} onChange={event => edit({ limit: event.target.value })} />
-    </label>
-    <p className="assistants-hint">{t('pushSentToday', { count: settings.sentToday })}</p>
+    <SettingsList label={t('dailyLimitPerDay')}>
+      <SettingsListItem title={t('dailyLimitPerDay')} description={t('pushSentToday', { count: settings.sentToday })}
+        control={<input className="assistants-control assistants-push-limit" aria-label={t('dailyLimitPerDay')} type="number" min={1}
+          max={50} step={1} required value={draft.limit} disabled={busy} onChange={event => edit({ limit: event.target.value })} />} />
+    </SettingsList>
     <div className="assistants-actions">
       <button type="submit" className="assistants-button assistants-primary" disabled={busy || conflict}>{t('save')}</button>
       {conflict && <button type="button" className="assistants-button" onClick={() => {
@@ -187,20 +185,20 @@ function PushChannels({ status }: { status: RpcData<'pushStatus'> }) {
   }
 
   return <>
-    <dl className="assistants-push-channels">
-      <dt>{t('phone')}</dt><dd>{t('pushDeviceCount', { count: mobile.devices ?? t('unknownCount'), state: channelState(mobile.enabled) })}</dd>
-      <dt>{t('web')}</dt><dd>{channelState(web.enabled)}</dd>
-      <dt>{t('desktop')}</dt><dd>{channelState(desktop.enabled)}</dd>
-    </dl>
+    <SettingsList label={t('channels')}>
+      <SettingsListItem title={t('phone')}
+        description={t('pushDeviceCount', { count: mobile.devices ?? t('unknownCount'), state: channelState(mobile.enabled) })} />
+      <SettingsListItem title={t('web')} meta={[channelState(web.enabled)]} />
+      <SettingsListItem title={t('desktop')} meta={[channelState(desktop.enabled)]} />
+      {register && <SettingsListItem title={t('copyCommand')}
+        description={<>
+          {(status.plugin === 'disabled' || status.plugin === 'missing') && <span className="block">{t('mobileDeviceUnregistered')}</span>}
+          <code className="assistants-push-command">{registrationCommand}</code>
+          {copy && <span className="block" role="status">{copy}</span>}
+        </>}
+        control={<button type="button" className="assistants-button" onClick={() => void copyCommand()}>{t('copyCommand')}</button>} />}
+    </SettingsList>
     <p className="assistants-hint">{reach}</p>
-    {register && <>
-      {(status.plugin === 'disabled' || status.plugin === 'missing') && <p className="assistants-hint">
-        {t('mobileDeviceUnregistered')}
-      </p>}
-      <code className="assistants-push-command">{registrationCommand}</code>
-      <button type="button" className="assistants-button" onClick={() => void copyCommand()}>{t('copyCommand')}</button>
-      {copy && <p role="status" className="assistants-push-status">{copy}</p>}
-    </>}
     {(register || web.enabled || desktop.enabled) && <p className="assistants-hint">
       {t('pushOpenBb')}
     </p>}

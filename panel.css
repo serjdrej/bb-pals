@@ -944,21 +944,6 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .assistants-hex-field input { padding: 6px 7px; font: 12px var(--font-mono, monospace); }
 .assistants-reset { justify-self: start; min-height: 28px; padding-inline: 4px; font-size: 11px; }
 
-.assistants-tooltip {
-  box-sizing: border-box;
-  position: fixed;
-  z-index: 100;
-  pointer-events: none;
-  max-width: min(220px, calc(100vw - 8px));
-  padding: 6px 9px;
-  border: 1px solid var(--border);
-  border-radius: var(--assistants-control-radius);
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .assistants-lens-glass { transition: transform 140ms ease-out; }
   .assistants-panel button:focus-visible .assistants-lens-glass { transform: translate(.8px, -.7px); }

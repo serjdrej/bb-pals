@@ -957,7 +957,7 @@ export function watchBadge(badge?: WatchBadge, locale: Locale = 'ru') {
   } as const;
 }
 
-export function automationUrl({ projectId, automationId }: WatchTarget) {
+export function automationUrl(projectId: string, automationId: string) {
   return `/plugins/automations/automations/${encodeURIComponent(projectId)}/${encodeURIComponent(automationId)}`;
 }
 

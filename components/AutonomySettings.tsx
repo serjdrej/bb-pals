@@ -1,11 +1,12 @@
 import { useLocale } from './LocaleContext.tsx';
 import { toast } from 'sonner';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { experimental_searchPickerOptions, experimental_useRpcQuery, experimental_useSidebarThreads, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
+import { experimental_ProviderIcon as ProviderIcon, experimental_searchPickerOptions, experimental_useProviders, experimental_useRpcQuery, experimental_useSidebarThreads, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { autonomyRanks, effectiveLevel } from '../autonomy-policy.ts';
 import { assistantsRpc, tellThreadIdPattern, type AutonomyPolicy, type RpcData } from '../rpc.ts';
 import { autonomySaveInput, latestSettings, settingsDraftReset } from '../ui-logic.ts';
 import { formatClock } from '../i18n.ts';
+import { SettingsList, SettingsListItem } from '@/components/ui/settings-section';
 
 type Settings = RpcData<'autonomyGet'>;
 type Saved = RpcData<'autonomySave'>;
@@ -65,10 +66,12 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
   const [activeThreadOption, setActiveThreadOption] = useState(0);
   const navigate = useBbNavigate();
   const sidebar = experimental_useSidebarThreads();
+  const providerCatalog = experimental_useProviders();
   const quotas = experimental_useRpcQuery({ contract: assistantsRpc, method: 'quotaList', input: { refresh: false } });
   const threadsById = useMemo(() => new Map(sidebar.threads.map(thread => [thread.id, thread])), [sidebar.threads]);
   const projectsById = useMemo(() => new Map(sidebar.projects.map(project => [project.id, project.name])), [sidebar.projects]);
   const hostsById = useMemo(() => new Map(hosts.map(host => [host.id, host.name])), [hosts]);
+  const providersById = useMemo(() => new Map(providerCatalog.providers.map(provider => [provider.id, provider])), [providerCatalog.providers]);
   const latest = latestSettings(saved, settings, saved?.autonomyRevision, settings.autonomyRevision);
   const draft = edits ?? asDraft(latest);
   const pickerThreads = sidebar.threads.filter(thread => !thread.isHidden && !draft.allowedTellThreads.includes(thread.id));
@@ -223,62 +226,61 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
     </div>}
     <fieldset className="assistants-autonomy-group" disabled={busy}>
       <legend>{t('level')}</legend>
-      {levelEntries.map(([level, description]) => <label className="assistants-snooze-option" key={level}>
-        <input type="radio" name={levelName} checked={draft.level === level} onChange={() => edit({ level, confirm: false })} />
-        <span><strong>{level}</strong> · {t(description)}</span>
-      </label>)}
-      {elevated && warning && <div className="assistants-query-error">
-        {settings.availability.projectId && <p className="assistants-hint">
-          {t('autonomyRootProject', { projectId: projectLabel })}
-        </p>}
-        <p className="assistants-hint" role="status">{warning}</p>
-        <button type="button" className="assistants-button" onClick={() => void refetch()}>{t('checkAvailability')}</button>
-      </div>}
-      {promotion && <label className="assistants-snooze-option">
-        <input type="checkbox" checked={draft.confirm} onChange={event => edit({ confirm: event.target.checked })} />
-        {t(draft.level === 'L3' ? 'confirmAutoLaunchL3' : 'confirmAutoLaunchL2', { projectId: projectLabel })}
-      </label>}
+      <SettingsList label={t('level')}>
+        {levelEntries.map(([level, description]) => {
+          const copy = `${level} · ${t(description)}`;
+          return <SettingsListItem key={level} title={<strong>{level}</strong>} description={t(description)}
+            control={<input type="radio" name={levelName} aria-label={copy} checked={draft.level === level}
+              onChange={() => edit({ level, confirm: false })} />} />;
+        })}
+        {elevated && warning && <SettingsListItem title={warning}
+          description={settings.availability.projectId ? t('autonomyRootProject', { projectId: projectLabel }) : undefined}
+          control={<button type="button" className="assistants-button" onClick={() => void refetch()}>{t('checkAvailability')}</button>} />}
+        {promotion && <SettingsListItem title={t(draft.level === 'L3' ? 'confirmAutoLaunchL3' : 'confirmAutoLaunchL2', { projectId: projectLabel })}
+          control={<input type="checkbox" aria-label={t(draft.level === 'L3' ? 'confirmAutoLaunchL3' : 'confirmAutoLaunchL2', { projectId: projectLabel })}
+            checked={draft.confirm} onChange={event => edit({ confirm: event.target.checked })} />} />}
+      </SettingsList>
     </fieldset>
     <fieldset className="assistants-autonomy-group" disabled={busy}>
       <legend>{t('allowedTargetThreads')}</legend>
       <p className="assistants-hint">{t('allowedTargetThreadsHint')}</p>
-      <label className="assistants-field">{t('egressScope')}
-        <select className="assistants-control" value={draft.egressScope}
-          onChange={event => edit({ egressScope: event.target.value as typeof egressScopes[number] })}>
-          {egressScopes.map(scope => <option key={scope} value={scope}>{t(egressScopeLabels[scope])}</option>)}
-        </select>
-      </label>
-      <p className="assistants-hint">{t('egressScopeHint')}</p>
-      <div className="assistants-autonomy-thread-add">
-        <label className="assistants-field">{t('allowedTargetThreadInput')}
-          <input className="assistants-control" value={threadInput} placeholder={t('threadPickerPlaceholder')} maxLength={128}
-            role="combobox" aria-autocomplete="list" aria-expanded={pickerOpen} aria-controls={pickerId}
-            aria-activedescendant={pickerOpen && threadOptions.length ? pickerId + '-option-' + activeOption : undefined}
-            onChange={event => {
-              setThreadInput(event.target.value);
-              setActiveThreadOption(0);
-            }}
-            onKeyDown={event => {
-              if (event.key === 'Escape') {
+      <SettingsList label={t('allowedTargetThreads')}>
+        <SettingsListItem title={t('egressScope')} description={t('egressScopeHint')}
+          control={<select className="assistants-control" aria-label={t('egressScope')} value={draft.egressScope}
+            onChange={event => edit({ egressScope: event.target.value as typeof egressScopes[number] })}>
+            {egressScopes.map(scope => <option key={scope} value={scope}>{t(egressScopeLabels[scope])}</option>)}
+          </select>} />
+        <SettingsListItem title={t('allowedTargetThreadInput')}
+          control={<div className="assistants-autonomy-thread-add">
+            <input className="assistants-control" aria-label={t('allowedTargetThreadInput')} value={threadInput}
+              placeholder={t('threadPickerPlaceholder')} maxLength={128}
+              role="combobox" aria-autocomplete="list" aria-expanded={pickerOpen} aria-controls={pickerId}
+              aria-activedescendant={pickerOpen && threadOptions.length ? pickerId + '-option-' + activeOption : undefined}
+              onChange={event => {
+                setThreadInput(event.target.value);
+                setActiveThreadOption(0);
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setThreadInput('');
+                  return;
+                }
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  if (!threadOptions.length) return;
+                  event.preventDefault();
+                  setActiveThreadOption(current => (current + (event.key === 'ArrowDown' ? 1 : threadOptions.length - 1)) % threadOptions.length);
+                  return;
+                }
+                if (event.key !== 'Enter') return;
                 event.preventDefault();
-                setThreadInput('');
-                return;
-              }
-              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                if (!threadOptions.length) return;
-                event.preventDefault();
-                setActiveThreadOption(current => (current + (event.key === 'ArrowDown' ? 1 : threadOptions.length - 1)) % threadOptions.length);
-                return;
-              }
-              if (event.key !== 'Enter') return;
-              event.preventDefault();
-              addPickerThread(activeOption);
-            }} />
-        </label>
-        <button type="button" className="assistants-button" disabled={!threadInput.trim()} onClick={() => addPickerThread(0)}>
-          {t('addAllowedThread')}
-        </button>
-      </div>
+                addPickerThread(activeOption);
+              }} />
+            <button type="button" className="assistants-button" disabled={!threadInput.trim()} onClick={() => addPickerThread(0)}>
+              {t('addAllowedThread')}
+            </button>
+          </div>} />
+      </SettingsList>
       {pickerOpen && <div className="assistants-thread-picker" role="listbox" id={pickerId} aria-label={t('allowedTargetThreads')}>
         {threadOptions.map((thread, index) => <button type="button" role="option" aria-selected={index === activeOption}
           id={pickerId + '-option-' + index} key={thread.id} onMouseEnter={() => setActiveThreadOption(index)}
@@ -288,57 +290,51 @@ function AutonomyForm({ assistantId, settings, refetch, headingId, projectName, 
         </button>)}
         {threadOptions.length === 0 && <p className="assistants-hint">{t('threadPickerNoMatches')}</p>}
       </div>}
-      {draft.allowedTellThreads.length > 0 && <ul className="assistants-autonomy-thread-list">
+      {draft.allowedTellThreads.length > 0 && <SettingsList label={t('allowedTargetThreads')}>
         {draft.allowedTellThreads.map(id => {
           const thread = threadsById.get(id);
-          return <li key={id}>
-            <span className="assistants-autonomy-thread-copy">
-              <strong>{thread?.displayTitle ?? t('unknownThread')}</strong>
-              <code>{id}</code>
-            </span>
-            <button type="button" className="assistants-button assistants-quiet" onClick={() => navigate.toThread(id, { split: true })}>
-              {t('openThreadSplit')}
-            </button>
-            <button type="button" className="assistants-button" onClick={() => removeAllowedThread(id)}>
-              {t('removeAllowedThread')}
-            </button>
-          </li>;
+          return <SettingsListItem key={id} title={thread?.displayTitle ?? t('unknownThread')} description={<code>{id}</code>}
+            control={<div className="assistants-actions">
+              <button type="button" className="assistants-button assistants-quiet" onClick={() => navigate.toThread(id, { split: true })}>
+                {t('openThreadSplit')}
+              </button>
+              <button type="button" className="assistants-button" onClick={() => removeAllowedThread(id)}>
+                {t('removeAllowedThread')}
+              </button>
+            </div>} />;
         })}
-      </ul>}
+      </SettingsList>}
     </fieldset>
     <fieldset className="assistants-autonomy-group" disabled={busy}>
       <legend>{t('launchLimits')}</legend>
-      <div className="assistants-autonomy-limits">
-        {numericFields.map(([field, label, min, max]) => <label key={field} className="assistants-field">{t(label)}
-          <input className="assistants-control" type="number" min={min} max={max} step={1} required value={draft[field]}
-            onChange={event => edit({ [field]: event.target.value })} />
-        </label>)}
-        <label className="assistants-field">{t('lowQuotaAction')}
-          <select className="assistants-control" value={draft.quotaAction} disabled={draft.quotaFloorPct === '0'}
+      <SettingsList label={t('launchLimits')}>
+        {numericFields.map(([field, label, min, max]) => <SettingsListItem key={field} title={t(label)}
+          control={<input className="assistants-control" aria-label={t(label)} type="number" min={min} max={max} step={1} required value={draft[field]}
+            onChange={event => edit({ [field]: event.target.value })} />} />)}
+        <SettingsListItem title={t('lowQuotaAction')}
+          control={<select className="assistants-control" aria-label={t('lowQuotaAction')} value={draft.quotaAction} disabled={draft.quotaFloorPct === '0'}
             onChange={event => edit({ quotaAction: event.target.value === 'reject' ? 'reject' : 'wait' })}>
             <option value="wait">{t('deferLaunch')}</option><option value="reject">{t('rejectLaunch')}</option>
-          </select>
-        </label>
-      </div>
-      <span className="assistants-quota-summary assistants-quota-strip">
-  <strong>{t('quotaSnapshot')}</strong>
-  {visibleQuotas.length === 0 && <small>{t('quotaUnavailable', { provider: '—' })}</small>}
-  {visibleQuotas.map(row => {
-    const hostName = row.hostId ? hostsById.get(row.hostId) ?? row.hostId : '';
-    const provider = row.providerId + (hostName ? ' · ' + hostName : '');
-    const low = row.remainingPct !== null && row.remainingPct <= Number(draft.quotaFloorPct || 0);
-    return <small key={row.resourceId} data-low={low || undefined}>
-      {row.remainingPct === null ? t('quotaUnavailable', { provider }) :
-        t('quotaRemaining', { provider, remaining: Math.round(row.remainingPct) })}
-      {low && ' · ' + t('quotaLow')}
-      {row.observedAt !== null && ' · ' + t('quotaObserved', { time: formatClock(locale, row.observedAt) })}
-    </small>;
-  })}
-</span>
-      <label className="assistants-snooze-option">
-        <input type="checkbox" checked={draft.respectQuiet} onChange={event => edit({ respectQuiet: event.target.checked })} />
-        {t('respectQuietHours')}
-      </label>
+          </select>} />
+        <SettingsListItem title={t('respectQuietHours')}
+          control={<input type="checkbox" aria-label={t('respectQuietHours')} checked={draft.respectQuiet}
+            onChange={event => edit({ respectQuiet: event.target.checked })} />} />
+      </SettingsList>
+      <SettingsList label={t('quotaSnapshot')} title={t('quotaSnapshot')}>
+        {visibleQuotas.length === 0 && <SettingsListItem title={t('quotaUnavailable', { provider: '—' })} />}
+        {visibleQuotas.map(row => {
+          const hostName = row.hostId ? hostsById.get(row.hostId) ?? row.hostId : '';
+          const providerInfo = providersById.get(row.providerId);
+          const providerName = providerInfo?.displayName ?? row.providerId;
+          const provider = providerName + (hostName ? ' · ' + hostName : '');
+          const low = row.remainingPct !== null && row.remainingPct <= Number(draft.quotaFloorPct || 0);
+          return <SettingsListItem key={row.resourceId} title={provider}
+            leading={<ProviderIcon providerKind="agent" provider={providerInfo ?? { id: row.providerId }} fallback="Bot" className="size-4" aria-hidden />}
+            meta={[low && t('quotaLow'), row.observedAt !== null && t('quotaObserved', { time: formatClock(locale, row.observedAt) })]}
+            description={row.remainingPct === null ? t('quotaUnavailable', { provider }) :
+              t('quotaRemaining', { provider, remaining: Math.round(row.remainingPct) })} />;
+        })}
+      </SettingsList>
     </fieldset>
     <div className="assistants-actions">
       <button type="submit" className="assistants-button assistants-primary"

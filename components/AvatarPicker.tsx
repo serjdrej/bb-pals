@@ -5,7 +5,7 @@ import {
 } from '../avatars.ts';
 import type { AssistantAvatar as Avatar } from '../rpc.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
-import { PanelIcon } from './PanelUi.tsx';
+import { PanelIcon, PanelTip } from './PanelUi.tsx';
 
 const tabs = [['preset', 'lenses'], ['emoji', 'emoji']] as const;
 type Tab = (typeof tabs)[number][0];
@@ -120,11 +120,11 @@ export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
         <div role="tabpanel" id={`${pickerId}-choices`} aria-labelledby={`${pickerId}-${tab}`}>
           <div className="assistants-choices">
             {choices.map(([value, label]) => (
-              <button type="button" key={value} className="assistants-choice" aria-label={label}
-                data-assistants-tip={label} aria-pressed={tab === display.kind && current === value} onClick={() => select(value)}>
+              <PanelTip key={value} label={label}><button type="button" className="assistants-choice" aria-label={label}
+                aria-pressed={tab === display.kind && current === value} onClick={() => select(value)}>
                 <AssistantAvatar profileId={id} avatar={choice(value)} size={34} />
                 <small className="truncate">{label}</small>
-              </button>
+              </button></PanelTip>
             ))}
           </div>
           {tab === 'emoji' && (
@@ -151,14 +151,14 @@ export function AvatarPicker({ id, name, avatar, onChange, disabled }: {
             <span id={`${pickerId}-palette`}>{t('shellColor')}</span>
             <div className="assistants-swatches" role="group" aria-labelledby={`${pickerId}-palette`}>
               {avatarPalette(locale).map(([key, label, source]) => (
-                <button type="button" key={key} className="assistants-swatch" aria-pressed={color === key}
+                <PanelTip key={key} label={`${label} · ${source}`}><button type="button" className="assistants-swatch" aria-pressed={color === key}
                   style={{ '--assistants-swatch-check': swatchInk(source) } as CSSProperties}
-                  aria-label={label} data-assistants-tip={`${label} · ${source}`} onClick={() => {
+                  aria-label={label} onClick={() => {
                     setHex(undefined);
                     recolor(key);
                   }}>
                   <span style={{ backgroundColor: source }} />
-                </button>
+                </button></PanelTip>
               ))}
             </div>
           </div>

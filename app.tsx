@@ -19,7 +19,7 @@ import {
   PalContextBanner, PalContextCardRow, PalRowMetadata, PalThreadInfoRow, PalsHomepageSection, PalsSettingsSection,
   usePalContextVisible, usePalRowMetadataData,
 } from './components/NativeSlots.tsx';
-import { PanelIcon, PanelTooltip, StatusGlyph } from './components/PanelUi.tsx';
+import { PanelIcon, PanelTip, StatusGlyph, TooltipProvider } from './components/PanelUi.tsx';
 import { ProfileEditor } from './components/ProfileEditor.tsx';
 import { RoutinesPanel } from './components/RoutinesPanel.tsx';
 import { TemplateScreen, TemplatesGallery } from './components/TemplatesGallery.tsx';
@@ -108,8 +108,8 @@ function PanelHeader({ title, profile, status, onBack, alwaysBack, onEdit, secti
               onClick={() => { closeActions(); onWork(); }}>{t('openWorkThread')}</button>}
           </div>
         </details>
-        <button type="button" className="assistants-icon" aria-label={t('profileSettings')}
-          data-assistants-tip={t('profileSettings')} data-assistants-focus="header-edit" onClick={onEdit}><PanelIcon name="gear" /></button>
+        <PanelTip label={t('profileSettings')}><button type="button" className="assistants-icon" aria-label={t('profileSettings')}
+          data-assistants-focus="header-edit" onClick={onEdit}><PanelIcon name="gear" /></button></PanelTip>
       </div>}
     </header>
   );
@@ -608,6 +608,7 @@ function Assistants({ subPath }: PluginNavPanelProps) {
   }
 
   return (
+    <TooltipProvider delayDuration={300}>
     <div ref={root} lang={locale} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute} data-container-width={viewport}>
       <main className="assistants-main" aria-label={t('workspace')} onFocusCapture={() => { mainHadFocus.current = true; }}
         onBlurCapture={event => {
@@ -625,8 +626,8 @@ function Assistants({ subPath }: PluginNavPanelProps) {
         inboxSelected={route.kind === 'inbox' && !route.id}
         assistantInboxId={route.kind === 'inbox' ? selectedId : undefined} onInbox={openInbox}
         onOpenPath={(id, section) => open(id + '/' + section, 'section:' + section)} />}
-      <PanelTooltip root={root} />
     </div>
+    </TooltipProvider>
   );
 }
 
