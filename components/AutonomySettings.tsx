@@ -25,14 +25,21 @@ const numericFields = [
   ['dailyBudget', 'dailyRuns', 1, 20],
   ['loopWindowHours', 'loopProtectionHours', 1, 72],
   ['quotaFloorPct', 'quotaFloor', 0, 95],
+  ['dailyEgressLimit', 'dailyEgressLimit', 1, 200],
 ] as const;
+const egressScopes = ['allowlist_and_children', 'project', 'any'] as const;
+const egressScopeLabels = {
+  allowlist_and_children: 'egressScopeAllowlistAndChildren',
+  project: 'egressScopeProject',
+  any: 'egressScopeAny',
+} as const;
 
 function asDraft(settings: Saved) {
-  const { autonomyRevision, level, quotaAction, respectQuiet, allowedTellThreads } = settings;
-  return { autonomyRevision, level, quotaAction, respectQuiet, confirm: false,
+  const { autonomyRevision, level, quotaAction, respectQuiet, allowedTellThreads, egressScope } = settings;
+  return { autonomyRevision, level, quotaAction, respectQuiet, confirm: false, egressScope,
     allowedTellThreads: [...allowedTellThreads],
     dailyBudget: String(settings.dailyBudget), loopWindowHours: String(settings.loopWindowHours),
-    quotaFloorPct: String(settings.quotaFloorPct) };
+    quotaFloorPct: String(settings.quotaFloorPct), dailyEgressLimit: String(settings.dailyEgressLimit) };
 }
 type Draft = ReturnType<typeof asDraft>;
 
@@ -145,7 +152,7 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
     }
     void apply({ level: draft.level, dailyBudget: Number(draft.dailyBudget), loopWindowHours: Number(draft.loopWindowHours),
       quotaFloorPct: Number(draft.quotaFloorPct), quotaAction: draft.quotaAction, respectQuiet: draft.respectQuiet,
-      allowedTellThreads });
+      allowedTellThreads, egressScope: draft.egressScope, dailyEgressLimit: Number(draft.dailyEgressLimit) });
   }
 
   return <form className="assistants-autonomy-form" aria-labelledby={headingId} aria-busy={busy} onSubmit={submit} noValidate>
@@ -174,6 +181,13 @@ function AutonomyForm({ assistantId, settings, refetch, headingId }: {
     <fieldset className="assistants-autonomy-group" disabled={busy}>
       <legend>{t('allowedTargetThreads')}</legend>
       <p className="assistants-hint">{t('allowedTargetThreadsHint')}</p>
+      <label className="assistants-field">{t('egressScope')}
+        <select className="assistants-control" value={draft.egressScope}
+          onChange={event => edit({ egressScope: event.target.value as typeof egressScopes[number] })}>
+          {egressScopes.map(scope => <option key={scope} value={scope}>{t(egressScopeLabels[scope])}</option>)}
+        </select>
+      </label>
+      <p className="assistants-hint">{t('egressScopeHint')}</p>
       <div className="assistants-autonomy-thread-add">
         <label className="assistants-field">{t('allowedTargetThreadInput')}
           <input className="assistants-control" value={threadInput} placeholder="thr_…" maxLength={128}

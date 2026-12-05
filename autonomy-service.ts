@@ -36,6 +36,7 @@ export function readAutonomy(db: Database, assistantId: string) {
     autonomy_loop_window_hours AS loopWindowHours,autonomy_quota_floor_pct AS quotaFloorPct,
     autonomy_quota_action AS quotaAction,autonomy_respect_quiet AS respectQuiet,autonomy_revision AS autonomyRevision,
     autonomy_tripped_at AS trippedAt,autonomy_tripped_reason AS trippedReason,allowed_tell_threads_json AS allowedTellThreadsJson,
+    autonomy_egress_scope AS egressScope,autonomy_daily_egress_limit AS dailyEgressLimit,
     root_thread_id,preferences_json,push_timezone,push_quiet_start,push_quiet_end FROM assistant_profiles WHERE id=?`)
     .get(assistantId) as (Omit<ProfileState, 'respectQuiet' | 'allowedTellThreads'> & Placement & {
       respectQuiet: number; allowedTellThreadsJson: string;
@@ -92,23 +93,50 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
     trippedReason: state.trippedReason === null ? null : guardText(getLocale(), state.trippedReason),
   });
   function isLegacyProfileReceipt(receipt: object) {
-    return 'level' in receipt && (receipt as { allowedTellThreads?: unknown }).allowedTellThreads === undefined;
+    if (!('level' in receipt)) return false;
+    const legacy = receipt as { allowedTellThreads?: unknown; egressScope?: unknown; dailyEgressLimit?: unknown };
+    return legacy.allowedTellThreads === undefined || legacy.egressScope === undefined || legacy.dailyEgressLimit === undefined;
   }
   function normalizeLegacyProfileReceipt<T extends object>(receipt: T): T {
-    return isLegacyProfileReceipt(receipt) ? { ...receipt, allowedTellThreads: [] } as T : receipt;
+    if (!isLegacyProfileReceipt(receipt)) return receipt;
+    const legacy = receipt as { allowedTellThreads?: unknown; egressScope?: unknown; dailyEgressLimit?: unknown };
+    return { ...receipt,
+      allowedTellThreads: legacy.allowedTellThreads ?? [],
+      egressScope: legacy.egressScope ?? 'allowlist_and_children',
+      dailyEgressLimit: legacy.dailyEgressLimit ?? 20 };
   }
-  function legacyAutonomySaveHash(input: RpcInput<'autonomySave'>) {
-    const { allowedTellThreads: _allowedTellThreads, ...legacyInput } = input;
-    return hashDto({ method: 'autonomySave', input: legacyInput });
+  // Pre-0.9.1 inputs had no egress fields; pre-0.9 inputs had no allowlist either.
+  // A retried input still at the defaults is logically identical to those legacy inputs.
+  // Each fallback hash is only valid for receipts genuinely missing the fields its
+  // input format predates: a receipt that has them under a legacy hash is corrupt.
+  function legacyAutonomySaveHashes(input: RpcInput<'autonomySave'>): { hash: string; absent: string[] }[] {
+    if (input.egressScope !== 'allowlist_and_children' || input.dailyEgressLimit !== 20) return [];
+    const { egressScope: _egressScope, dailyEgressLimit: _dailyEgressLimit, ...v090Input } = input;
+    const hashes = [{ hash: hashDto({ method: 'autonomySave', input: v090Input }), absent: ['egressScope', 'dailyEgressLimit'] }];
+    if (input.allowedTellThreads.length === 0) {
+      const { allowedTellThreads: _allowedTellThreads, ...v08Input } = v090Input;
+      hashes.push({ hash: hashDto({ method: 'autonomySave', input: v08Input }),
+        absent: ['allowedTellThreads', 'egressScope', 'dailyEgressLimit'] });
+    }
+    return hashes;
   }
-  function readAutonomySaveReceipt(requestId: string, hash: string, legacyHash: string | null) {
+  function readAutonomySaveReceipt(requestId: string, hash: string, legacyHashes: { hash: string; absent: string[] }[]) {
     try {
       return readAutonomyReceipt<ProfileState>(db, requestId, hash);
     } catch (error) {
-      if (!legacyHash || !(error instanceof WatchFault) || error.code !== 'CONFLICT') throw error;
-      const receipt = readAutonomyReceipt<ProfileState>(db, requestId, legacyHash);
-      if (!receipt || !isLegacyProfileReceipt(receipt)) throw error;
-      return receipt;
+      if (!legacyHashes.length || !(error instanceof WatchFault) || error.code !== 'CONFLICT') throw error;
+      for (const legacy of legacyHashes) {
+        try {
+          const receipt = readAutonomyReceipt<ProfileState>(db, requestId, legacy.hash);
+          if (!receipt) return undefined;
+          const content = receipt as Record<string, unknown>;
+          if (legacy.absent.some(field => content[field] !== undefined)) break;
+          return receipt;
+        } catch (legacyError) {
+          if (!(legacyError instanceof WatchFault) || legacyError.code !== 'CONFLICT') throw legacyError;
+        }
+      }
+      throw error;
     }
   }
   function saveOnce<T extends object>(requestId: string, hash: string, action: (at: number) => T,
@@ -141,8 +169,8 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
         throw new WatchFault('INVALID_CONFIG', 'Разрешённые цели отправки должны быть идентификаторами тредов вида thr_.');
       const policy = { ...rawPolicy, allowedTellThreads };
       const hash = hashDto({ method: 'autonomySave', input });
-      const legacyHash = allowedTellThreads.length === 0 ? legacyAutonomySaveHash(input) : null;
-      const readReceipt = () => readAutonomySaveReceipt(requestId, hash, legacyHash);
+      const legacyHashes = legacyAutonomySaveHashes(input);
+      const readReceipt = () => readAutonomySaveReceipt(requestId, hash, legacyHashes);
       const receipt = readReceipt();
       if (receipt) return localized(normalizeLegacyProfileReceipt(receipt));
       const placement = readAutonomy(db, assistantId);
@@ -160,9 +188,11 @@ export function autonomyService(bb: BbPluginApi, db: Database, transaction: Tran
         if (hashDto(policy) === hashDto(previousPolicy)) return current.state;
         db.prepare(`UPDATE assistant_profiles SET autonomy_level=?,autonomy_daily_budget=?,autonomy_loop_window_hours=?,
           autonomy_quota_floor_pct=?,autonomy_quota_action=?,autonomy_respect_quiet=?,allowed_tell_threads_json=?,
+          autonomy_egress_scope=?,autonomy_daily_egress_limit=?,
           autonomy_revision=autonomy_revision+1
           WHERE id=? AND autonomy_revision=?`).run(policy.level, policy.dailyBudget, policy.loopWindowHours, policy.quotaFloorPct,
-          policy.quotaAction, Number(policy.respectQuiet), JSON.stringify(policy.allowedTellThreads), assistantId, expectedRevision);
+          policy.quotaAction, Number(policy.respectQuiet), JSON.stringify(policy.allowedTellThreads), policy.egressScope,
+          policy.dailyEgressLimit, assistantId, expectedRevision);
         recordDecision(db, { epoch: readGlobalAutonomy(db).epoch, assistantId, level: policy.level, action: 'config_apply',
           policy: 'autonomy_settings', outcome: 'allowed', reason: 'Изменены настройки автономности.',
           metadata: { before: previousPolicy, after: policy } }, at);

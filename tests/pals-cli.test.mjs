@@ -482,3 +482,16 @@ test('bb pals memory set is idempotent and rejects assistant_state keys', async 
     VALUES ('mem_state',?,'state','State','{}','assistant_state',0,1,0,0,0)`).run(assistantId);
   await failed(h, ['memory', 'set', assistantId, '--key', 'state', '--title', 'State', '--body', '{}', '--json']);
 });
+
+test('bb pals delete requires --yes, removes a draft and refuses a live pal', async t => {
+  const h = fixture(t);
+  const refused = await failed(h, ['delete', assistantId]);
+  assert.match(refused.stderr, /--yes/);
+  assert.equal((parse(await h.runCli(['delete', assistantId, '--yes', '--json'], {}))).deleted, true);
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles WHERE id=?').get(assistantId).n, 0);
+  await failed(h, ['delete', assistantId, '--yes']);
+  const created = parse(await h.runCli(['create', '--name', 'CLI Pal', '--instructions', 'Review pull requests.', '--json'], {}));
+  parse(await h.runCli(['start', created.id, '--json'], {}));
+  const live = await failed(h, ['delete', created.id, '--yes']);
+  assert.match(live.stderr, /Archive the Pal first/);
+});

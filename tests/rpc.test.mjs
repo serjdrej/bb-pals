@@ -85,7 +85,7 @@ test('routine automation lastError accepts exactly 240 chars and rejects 241', (
   assert.equal(assistantsRpc.routineGet.output.safeParse({ ok: true, data: tooLong }).success, false);
 });
 
-test('migration #11 upgrades existing memory blocks and preserves twelve pinned hashes', () => {
+test('migration #12 adds egress policy columns and preserves thirteen pinned hashes', () => {
   const hashes = [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
@@ -99,6 +99,7 @@ test('migration #11 upgrades existing memory blocks and preserves twelve pinned 
     '48dffd4c088a99c9c5795e6d565fc8096eee4ba6c92a816f431a01c1871636e2',
     '7ddfd905994542008f555cb97dc73ba3ad395cccdec9470af267db66c1ef7796',
     '5e4ceafd8067d60625ea70effd1de42e6e83ea4fccac653b298642a5eac195e0',
+    '99fa95e37c2bd962ed5fdbb86d77e53ca64244ea5c43250378c9f0781c4d83b1',
   ];
   assert.deepEqual(storageMigrations.map(sql => createHash('sha256').update(sql).digest('hex')), hashes);
   const db = new DatabaseSync(':memory:');
@@ -129,6 +130,16 @@ test('migration #11 upgrades existing memory blocks and preserves twelve pinned 
     db.exec("INSERT INTO assistant_memory_blocks(id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision) VALUES ('ms','p','state/cursor','State','cursor','assistant_state',0,1,2,2,0)");
     assert.throws(() => db.exec("INSERT INTO assistant_memory_blocks(id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision) VALUES ('mx','p','x','x','x','system',0,1,2,2,0)"), /CHECK/i);
     assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='memory_profile'").get());
+    const profile = db.prepare('SELECT autonomy_egress_scope AS scope, autonomy_daily_egress_limit AS egressLimit FROM assistant_profiles WHERE id=?').get('p');
+    assert.deepEqual({ ...profile }, { scope: 'allowlist_and_children', egressLimit: 20 });
+    assert.equal(db.prepare('SELECT content_digest FROM assistant_root_sessions WHERE assistant_id=?').get('p').content_digest, null);
+    assert.throws(() => db.exec("UPDATE assistant_profiles SET autonomy_egress_scope='sometimes' WHERE id='p'"), /CHECK/i);
+    assert.throws(() => db.exec('UPDATE assistant_profiles SET autonomy_daily_egress_limit=0 WHERE id=?'.replace('?', "'p'")), /CHECK/i);
+    assert.throws(() => db.exec('UPDATE assistant_profiles SET autonomy_daily_egress_limit=201 WHERE id=?'.replace('?', "'p'")), /CHECK/i);
+    db.exec("UPDATE assistant_profiles SET autonomy_egress_scope='project',autonomy_daily_egress_limit=7 WHERE id='p'");
+    for (const index of ['idx_routine_ops_updated', 'idx_autonomy_receipts_created', 'idx_template_receipts_created',
+      'idx_watch_receipts_created', 'idx_push_deliveries_created'])
+      assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name=?").get(index), index);
     const applied = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(row => row.statement_hash);
     assert.deepEqual(applied, hashes);
   } finally { db.close(); }
@@ -174,7 +185,7 @@ test('all autonomy and decision RPC contracts have strict JSON inputs and result
   const requestId = 'a931020b-9872-45ac-a8ca-00669fa640a7';
   const expectedRevision = 0;
   const policy = { level: 'L2', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true,
-    allowedTellThreads: ['thr_orchestrator'] };
+    allowedTellThreads: ['thr_orchestrator'], egressScope: 'project', dailyEgressLimit: 7 };
   const state = { ...policy, autonomyRevision: 1, trippedAt: null, trippedReason: null };
   const global = { maxParallel: 2, decisionRetentionDays: 30, paused: false, epoch: 0, pausedAt: null, updatedAt: 0, revision: 0 };
   const decision = { id: 'decision', epoch: 0, assistantId, level: 'L2', action: 'config_apply', policy: 'autonomy_settings',
@@ -207,7 +218,8 @@ test('all autonomy and decision RPC contracts have strict JSON inputs and result
     ...[{ expectedRevision: -1 }, { requestId: 'bad' }, { dailyBudget: 21 }, { dailyBudget: 1.5 }, { loopWindowHours: 0 },
       { quotaFloorPct: 96 }, { quotaAction: 'continue' }, { level: 'L4' }, { confirm: 'true' },
       { allowedTellThreads: 'thr_orchestrator' }, { allowedTellThreads: ['thr_orchestrator', undefined] },
-      { allowedTellThreads: Array.from({ length: 21 }, (_, index) => 'thr_' + index) }]
+      { allowedTellThreads: Array.from({ length: 21 }, (_, index) => 'thr_' + index) },
+      { egressScope: 'sometimes' }, { dailyEgressLimit: 0 }, { dailyEgressLimit: 201 }, { dailyEgressLimit: 1.5 }]
       .map(patch => ['autonomySave', { ...cases[1][1], ...patch }]),
     ['autonomyResetTrip', { assistantId, requestId }],
     ['globalSettingsSave', { ...cases[4][1], maxParallel: 0 }],
@@ -230,7 +242,7 @@ test('legacy autonomyResetTrip receipts are normalized before output schema vali
   const reply = await h.call('autonomyResetTrip', input);
   assert.equal(reply.ok, true, JSON.stringify(reply));
   assert.deepEqual(assistantsRpc.autonomyResetTrip.output.parse(reply), reply);
-  assert.deepEqual(reply.data, { ...legacy, allowedTellThreads: [] });
+  assert.deepEqual(reply.data, { ...legacy, allowedTellThreads: [], egressScope: 'allowlist_and_children', dailyEgressLimit: 20 });
 });
 
 test('legacy autonomySave receipts accept replay with an empty allowed target list', async t => {
@@ -246,7 +258,7 @@ test('legacy autonomySave receipts accept replay with an empty allowed target li
   const reply = await h.call('autonomySave', input);
   assert.equal(reply.ok, true, JSON.stringify(reply));
   assert.deepEqual(assistantsRpc.autonomySave.output.parse(reply), reply);
-  assert.deepEqual(reply.data, { ...legacy, allowedTellThreads: [] });
+  assert.deepEqual(reply.data, { ...legacy, allowedTellThreads: [], egressScope: 'allowlist_and_children', dailyEgressLimit: 20 });
 });
 
 test('legacy autonomySave hash fallback rejects modern receipts and non-empty target lists', async t => {

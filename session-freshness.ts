@@ -15,6 +15,7 @@ type Mode = RpcInput<'sessionApply'>['mode'];
 type Confirmation = 'thread_start' | 'release' | 'clear' | 'idle_reaper';
 type Session = {
   root_thread_id: string; desired_digest: string | null; prepared_digest: string | null; confirmed_digest: string | null;
+  content_digest: string | null;
   status: Status['status']; prepared_at: number | null; pending_apply_at: number | null;
   confirmed_by: Confirmation | null; last_applied_mode: Mode | null; last_active_at: number | null;
 };
@@ -25,12 +26,15 @@ export function rootConfiguration(db: Database, assistantId: string,
   const autonomyLevel = effectiveLevel(state.level, state.trippedAt);
   const tools: string[] = rootToolNames.filter(name => autonomyLevel !== 'L0' || name !== rootToolNames[1]);
   tools.push(autonomyToolNames.status);
-  if (autonomyLevel >= 'L2' && !readGlobalAutonomy(db).paused) tools.push(autonomyToolNames.launch);
+  // Emergency Pause is enforced at runtime by the autonomy gate. Keeping it out of
+  // the digest prevents a pause from stranding every L2/L3 session in 'stale'.
+  if (autonomyLevel >= 'L2') tools.push(autonomyToolNames.launch);
   const memory = readMemory(assistantId);
   const skills: string[] = [];
   const configuration = { instructions: memory.instructions, tools, skills };
   return { configuration, autonomyLevel, omittedActiveCount: memory.omittedActiveCount,
-    digest: hashDto({ v: 1, ...configuration, autonomyLevel }) };
+    digest: hashDto({ v: 1, ...configuration, autonomyLevel }),
+    contentDigest: hashDto({ instructions: memory.instructions, autonomyLevel }) };
 }
 
 export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Transaction, invalidate: Invalidate, {
@@ -49,7 +53,7 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
   const state = db.prepare(`INSERT INTO assistant_root_sessions(assistant_id,root_thread_id,desired_digest,status,updated_at)
     VALUES (?,?,?,?,?) ON CONFLICT(assistant_id) DO UPDATE SET root_thread_id=excluded.root_thread_id,
     desired_digest=excluded.desired_digest,status=excluded.status,updated_at=excluded.updated_at,
-    prepared_digest=NULL,prepared_at=NULL,confirmed_digest=NULL,confirmed_by=NULL,
+    prepared_digest=NULL,prepared_at=NULL,confirmed_digest=NULL,confirmed_by=NULL,content_digest=NULL,
     pending_apply_at=NULL,last_applied_mode=NULL,last_active_at=NULL,idle_since=NULL`);
   const pendingApproval = db.prepare("SELECT 1 FROM assistant_approvals WHERE assistant_id=? AND status='pending' LIMIT 1");
   const lifetime = new AbortController();
@@ -72,31 +76,42 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
     return 'unknown';
   }
 
-  function rememberDesired(id: string, threadId: string, digest: string, changed = false) {
+  function rememberDesired(id: string, threadId: string, target: { digest: string; contentDigest: string }, changed = false) {
     const previous = session(id, threadId);
-    if (!previous) state.run(id, threadId, digest, changed ? 'stale' : 'unknown', now());
+    if (!previous) state.run(id, threadId, target.digest, changed ? 'stale' : 'unknown', now());
     else {
-      const status = statusOf(previous, digest);
-      if (previous.desired_digest !== digest || previous.status !== status)
+      // Soft protocol upgrade: a confirmed session whose digest drifted only because the
+      // plugin's internal tool list or wrapper changed stays fresh while its user-visible
+      // content (instructions and autonomy level) matches the confirmed content digest.
+      const confirmed = confirmedDigest(previous);
+      if (confirmed !== null && confirmed !== target.digest && previous.pending_apply_at === null &&
+        previous.content_digest !== null && previous.content_digest === target.contentDigest) {
+        db.prepare(`UPDATE assistant_root_sessions SET desired_digest=?,confirmed_digest=?,content_digest=?,
+          status='fresh',updated_at=? WHERE assistant_id=?`)
+          .run(target.digest, target.digest, target.contentDigest, now(), id);
+        return;
+      }
+      const status = statusOf(previous, target.digest);
+      if (previous.desired_digest !== target.digest || previous.status !== status)
         db.prepare('UPDATE assistant_root_sessions SET desired_digest=?,status=?,updated_at=? WHERE assistant_id=?')
-          .run(digest, status, now(), id);
+          .run(target.digest, status, now(), id);
     }
   }
 
   function changed(id: string) {
     const threadId = rootId(id);
-    if (threadId) rememberDesired(id, threadId, desired(id).digest, true);
+    if (threadId) rememberDesired(id, threadId, desired(id), true);
   }
 
-  function prepare(id: string, threadId: string, digest: string) {
+  function prepare(id: string, threadId: string, target: { digest: string; contentDigest: string }) {
     if (rootId(id) !== threadId) return;
     try {
       const changed = transaction(() => {
         const previous = session(id, threadId);
-        rememberDesired(id, threadId, digest);
+        rememberDesired(id, threadId, target);
         db.prepare('UPDATE assistant_root_sessions SET prepared_digest=?,prepared_at=?,updated_at=? WHERE assistant_id=?')
-          .run(digest, now(), now(), id);
-        return previous?.prepared_digest !== digest;
+          .run(target.digest, now(), now(), id);
+        return previous?.prepared_digest !== target.digest;
       });
       if (changed) notify(id);
     } catch { bb.log.warn('Не удалось записать конфигурацию корневой сессии.'); }
@@ -108,8 +123,8 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
     const id = owner.id;
     try {
       if (event !== 'other' && thread.archivedAt == null && thread.deletedAt == null) transaction(() => {
-        const at = now(), digest = desired(id).digest;
-        rememberDesired(id, thread.id, digest);
+        const at = now(), target = desired(id), digest = target.digest;
+        rememberDesired(id, thread.id, target);
         const row = session(id, thread.id)!;
         if (event === 'active') {
           activeTurns.add(thread.id);
@@ -120,9 +135,12 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
           const firstTurn = newRoots.has(thread.id) && row.confirmed_digest === null && row.pending_apply_at === null;
           const preparedAfterClear = pendingClearAt !== null && row.prepared_at !== null && row.prepared_at >= pendingClearAt;
           if (row.prepared_digest && row.prepared_at !== null && (firstTurn || preparedAfterClear)) {
-            db.prepare(`UPDATE assistant_root_sessions SET confirmed_digest=prepared_digest,confirmed_by=?,prepared_at=NULL,
-              pending_apply_at=NULL,status=?,updated_at=? WHERE assistant_id=?`)
-              .run(firstTurn ? 'thread_start' : 'clear', row.prepared_digest === digest ? 'fresh' : 'stale', at, id);
+            // The confirmed configuration is the prepared one; its content digest is only
+            // known when preparation still matches the desired configuration.
+            db.prepare(`UPDATE assistant_root_sessions SET confirmed_digest=prepared_digest,confirmed_by=?,content_digest=?,
+              prepared_at=NULL,pending_apply_at=NULL,status=?,updated_at=? WHERE assistant_id=?`)
+              .run(firstTurn ? 'thread_start' : 'clear', row.prepared_digest === digest ? target.contentDigest : null,
+                row.prepared_digest === digest ? 'fresh' : 'stale', at, id);
           } else if (event === 'idle' && pendingClearAt !== null && row.last_active_at !== null &&
             row.last_active_at >= pendingClearAt) {
             db.prepare(`UPDATE assistant_root_sessions SET pending_apply_at=NULL,confirmed_digest=NULL,confirmed_by=NULL,
@@ -211,7 +229,7 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
         if (rootId(assistantId) === root.id) {
           // Only configuration prepared after BB acknowledges the clear can confirm it.
           const appliedAt = now();
-          rememberDesired(assistantId, root.id, desired(assistantId).digest);
+          rememberDesired(assistantId, root.id, desired(assistantId));
           db.prepare(`UPDATE assistant_root_sessions SET status='applying',pending_apply_at=?,last_applied_mode='clear',
             prepared_at=NULL,updated_at=? WHERE assistant_id=?`).run(appliedAt, appliedAt, assistantId);
         }
@@ -236,9 +254,9 @@ export function sessionFreshness(bb: BbPluginApi, db: Database, transaction: Tra
       try { root = await liveRoot(assistantId); }
       catch (error) { reason = error instanceof WatchFault ? error.message : 'Не удалось проверить состояние чата.'; }
       lifetime.signal.throwIfAborted();
-      const { digest, omittedActiveCount } = desired(assistantId);
+      const { digest, contentDigest, omittedActiveCount } = desired(assistantId);
       const threadId = rootId(assistantId);
-      if (threadId) rememberDesired(assistantId, threadId, digest);
+      if (threadId) rememberDesired(assistantId, threadId, { digest, contentDigest });
       const row = session(assistantId, threadId), status = statusOf(row, digest);
       if (root) reason = blockedReason(assistantId, root, status);
       return {

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { getDecision, listDecisions, pruneDecisions, recordDecision } from '../decision-log.ts';
+import { getDecision, listDecisions, pruneDecisions, pruneOperationalTables, recordDecision } from '../decision-log.ts';
 import { assistantId, profileInput } from './fixtures.mjs';
 import { harness, makeThread } from './server-fixture.mjs';
 
 const now = Date.parse('2026-11-28T02:00:00Z');
 const day = 86_400_000;
 const policy = { level: 'L1', dailyBudget: 3, loopWindowHours: 6, quotaFloorPct: 15, quotaAction: 'wait', respectQuiet: true,
-  allowedTellThreads: [] };
+  allowedTellThreads: [], egressScope: 'allowlist_and_children', dailyEgressLimit: 20 };
 const mutation = (expectedRevision = 0) => ({ requestId: randomUUID(), expectedRevision });
 const owner = { assistantId };
 const defaults = { ...policy, autonomyRevision: 0, trippedAt: null, trippedReason: null };
@@ -266,4 +266,39 @@ test('retention honors saved settings on restart', async t => {
   await h.rpc('globalSettingsSave', { ...mutation(), maxParallel: 2, decisionRetentionDays: 7 });
   h.reload();
   assert.equal((await h.call('decisionGet', { decisionId: id })).code, 'NOT_FOUND');
+});
+
+test('operational pruning sweeps aged receipts and finished ops but never pending ones', async t => {
+  const h = fixture(t);
+  const routine = h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,state,revision,created_at,updated_at)
+    VALUES (?,?,?,'proj_test','ready',0,1,1)`);
+  routine.run('rt', assistantId, 'watcher');
+  routine.run('rt2', assistantId, 'watcher');
+  const op = h.db.prepare(`INSERT INTO assistant_routine_ops(request_id,routine_id,action,input_hash,intent_json,state,result_json,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
+  const old = now - 15 * day, recent = now - 2 * day;
+  op.run('tick/old', 'rt', 'apply', 'h', '{}', 'done', '{}', old, old);
+  op.run('tick/recent', 'rt', 'apply', 'h', '{}', 'done', '{}', recent, recent);
+  op.run('op/pending-old', 'rt', 'apply', 'h', '{}', 'pending', null, old, old);
+  op.run('op/uncertain-old', 'rt2', 'apply', 'h', '{}', 'uncertain', null, old, old);
+  const receipts = (table, prefix) => {
+    const insert = h.db.prepare(`INSERT INTO ${table}(request_id,request_hash,result_json,created_at) VALUES (?,?,?,?)`);
+    insert.run(prefix + '/old', 'h', '{}', now - 31 * day);
+    insert.run(prefix + '/recent', 'h', '{}', recent);
+  };
+  receipts('assistant_autonomy_receipts', 'ar');
+  receipts('assistant_template_receipts', 'tr');
+  h.db.prepare('INSERT INTO assistant_watch_receipts(batch_id,payload_hash,assistant_id,created_at) VALUES (?,?,?,?)').run('wr/old', 'h', assistantId, now - 31 * day);
+  h.db.prepare('INSERT INTO assistant_watch_receipts(batch_id,payload_hash,assistant_id,created_at) VALUES (?,?,?,?)').run('wr/recent', 'h', assistantId, recent);
+  pruneOperationalTables(h.db, now);
+  const opIds = h.db.prepare('SELECT request_id FROM assistant_routine_ops ORDER BY request_id').all().map(row => row.request_id);
+  assert.deepEqual(opIds, ['op/pending-old', 'op/uncertain-old', 'tick/recent']);
+  for (const [table, key] of [['assistant_autonomy_receipts', 'request_id'], ['assistant_template_receipts', 'request_id'],
+    ['assistant_watch_receipts', 'batch_id']]) {
+    const ids = h.db.prepare(`SELECT ${key} AS id FROM ${table} ORDER BY ${key}`).all().map(row => row.id);
+    assert.deepEqual(ids.map(id => id.split('/')[1]), ['recent'], table);
+  }
+  // A second pass is a no-op and aged pending work still survives.
+  pruneOperationalTables(h.db, now);
+  assert.equal(h.count('assistant_routine_ops'), 3);
 });

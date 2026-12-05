@@ -252,7 +252,7 @@ export async function autonomyFixture(t, { level = 'L2', maxParallel = 2, approv
     rows.push(thread);
     metadata.set(thread.id, input.pluginMetadata);
     if (!bypassHook) {
-      const response = h.dispatchHooks.get('message.dispatch')({ thread, attempt: 'start-turn', initiator: 'user',
+      const response = await h.dispatchHooks.get('message.dispatch')({ thread, attempt: 'start-turn', initiator: 'user',
         originPluginId: h.bb.pluginId, experimental_submission: input.pluginSubmission, environment: null,
         requestedExecution: { permissionMode: input.permissionMode }, environmentIntent: { ...input.environment, kind: 'provider' } });
       if (response.action !== 'proceed')

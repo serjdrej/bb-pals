@@ -399,8 +399,8 @@ test('retention preserves live L3 eligibility and the receipt for an observed co
   assert.equal((await h.invokeTool(tools.status, {}, thread)).effectiveLevel, 'L1');
   assert.ok(!h.configure(thread).tools.includes(tools.approval));
   assert.equal((await h.request(thread)).code, 'FORBIDDEN');
-  assert.equal(h.dispatchHooks.get('message.dispatch')({ attempt: 'start-turn', initiator: 'agent',
-    senderThreadId: thread.id, thread: h.root }).action, 'reject');
+  assert.equal((await h.dispatchHooks.get('message.dispatch')({ attempt: 'start-turn', initiator: 'agent',
+    senderThreadId: thread.id, thread: h.root })).action, 'reject');
   h.db.prepare("UPDATE assistant_work_launches SET settled_at=?,observe_state='settled_idle' WHERE thread_id=?")
     .run(h.now(), thread.id);
   pruneDecisions(h.db, h.now());

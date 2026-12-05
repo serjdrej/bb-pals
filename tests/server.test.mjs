@@ -152,6 +152,7 @@ test('migration through v11 preserves the profile and all pinned SQL hashes', as
     autonomy_level: 'L1', autonomy_daily_budget: 3, autonomy_loop_window_hours: 6, autonomy_quota_floor_pct: 15,
     autonomy_quota_action: 'wait', autonomy_respect_quiet: 1, autonomy_tripped_at: null, autonomy_tripped_reason: null,
     autonomy_revision: 0, summary: '', archived_at: null, allowed_tell_threads_json: '[]',
+    autonomy_egress_scope: 'allowlist_and_children', autonomy_daily_egress_limit: 20,
   });
   const ledger = () => db.prepare('SELECT * FROM _bb_migrations ORDER BY id').all().map(row => ({ ...row }));
   const applied064 = ledger();
@@ -163,7 +164,7 @@ test('migration through v11 preserves the profile and all pinned SQL hashes', as
   assert.deepEqual(ledger(), applied064.map(row => ({ ...row, applied_at: 123 })));
   assert.deepEqual(db.prepare('SELECT * FROM assistant_profiles').all(), profile064);
   const hashes = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(r => r.statement_hash);
-  assert.equal(hashes.length, 12);
+  assert.equal(hashes.length, 13);
   assert.deepEqual(hashes, [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
@@ -177,6 +178,7 @@ test('migration through v11 preserves the profile and all pinned SQL hashes', as
     '48dffd4c088a99c9c5795e6d565fc8096eee4ba6c92a816f431a01c1871636e2',
     '7ddfd905994542008f555cb97dc73ba3ad395cccdec9470af267db66c1ef7796',
     '5e4ceafd8067d60625ea70effd1de42e6e83ea4fccac653b298642a5eac195e0',
+    '99fa95e37c2bd962ed5fdbb86d77e53ca64244ea5c43250378c9f0781c4d83b1',
   ]);
 });
 
@@ -951,4 +953,64 @@ test('archive resolves hidden root, previews visible descendants, returns actual
   assert.equal((await h.call('archivePreview', { id })).code, 'INTERNAL');
   assert.equal((await h.call('setArchived', input)).code, 'INTERNAL');
   assert.equal(h.threads.archive.mock.callCount(), 1);
+});
+
+test('deleteProfile removes a draft profile and rejects active unarchived roots', async t => {
+  const { call, db } = harness(t, { legacy: true });
+  const draft = await call('deleteProfile', { id: assistantId, confirm: true });
+  assert.equal(draft.ok, true, JSON.stringify(draft));
+  assert.equal(draft.data.deleted, true);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 0);
+  assert.equal((await call('deleteProfile', { id: assistantId, confirm: true })).code, 'NOT_FOUND');
+});
+
+test('deleteProfile rejects a live root and accepts it once archived or deleted', async t => {
+  const rows = [];
+  const h = harness(t, { rows, legacy: true });
+  const root = makeThread('thr_live_root');
+  rows.push(root);
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run(root.id, assistantId);
+  const active = await h.call('deleteProfile', { id: assistantId, confirm: true });
+  assert.equal(active.ok, false);
+  assert.equal(active.code, 'CONFLICT');
+  root.archivedAt = 10;
+  const archived = await h.call('deleteProfile', { id: assistantId, confirm: true });
+  assert.equal(archived.ok, true, JSON.stringify(archived));
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM assistant_profiles').get().n, 0);
+});
+
+test('thread.delete_finalize detaches the root binding, pauses routines and proceeds', async t => {
+  const rows = [];
+  const h = harness(t, { rows, legacy: true });
+  const root = makeThread('thr_doomed_root');
+  rows.push(root);
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run(root.id, assistantId);
+  h.db.prepare(`INSERT INTO assistant_routines(id,assistant_id,kind,project_id,state,revision,created_at,updated_at)
+    VALUES ('rt','${assistantId}','watcher','proj_test','ready',0,1,1)`).run();
+  const hook = h.dispatchHooks.get('thread.delete_finalize');
+  const decision = await hook({ threadId: root.id, projectId: root.projectId });
+  assert.deepEqual(decision, { action: 'proceed' });
+  const row = h.db.prepare('SELECT root_thread_id,root_start_nonce FROM assistant_profiles WHERE id=?').get(assistantId);
+  assert.equal(row.root_thread_id, null);
+  assert.equal(row.root_start_nonce, null);
+  assert.equal(h.db.prepare('SELECT state FROM assistant_routines WHERE id=?').get('rt').state, 'waiting_root');
+  const again = await hook({ threadId: 'thr_unknown', projectId: 'proj_test' });
+  assert.deepEqual(again, { action: 'proceed' });
+});
+
+test('detachDeletedRoot unbinds a gone root and refuses a live one', async t => {
+  const rows = [];
+  const h = harness(t, { rows, legacy: true });
+  const root = makeThread('thr_deleted_root');
+  root.deletedAt = 5;
+  rows.push(root);
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run(root.id, assistantId);
+  const detached = await h.call('detachDeletedRoot', { id: assistantId, expectedRootId: root.id });
+  assert.equal(detached.ok, true, JSON.stringify(detached));
+  assert.equal(h.db.prepare('SELECT root_thread_id FROM assistant_profiles WHERE id=?').get(assistantId).root_thread_id, null);
+  const live = makeThread('thr_still_live');
+  rows.push(live);
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=? WHERE id=?').run(live.id, assistantId);
+  assert.equal((await h.call('detachDeletedRoot', { id: assistantId, expectedRootId: live.id })).code, 'CONFLICT');
+  assert.equal((await h.call('detachDeletedRoot', { id: assistantId, expectedRootId: 'thr_other' })).code, 'TARGET_CHANGED');
 });

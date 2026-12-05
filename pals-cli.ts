@@ -57,6 +57,7 @@ type Deps = {
   startProfile(id: string, request: NewThreadRequest): Promise<{ threadId: string }>;
   ingestWatch(signal?: AbortSignal): Promise<unknown>;
   setArchived(input: RpcInput<'setArchived'>): Promise<Result<RpcData<'setArchived'>>>;
+  deleteProfile(input: RpcInput<'deleteProfile'>): Promise<Result<RpcData<'deleteProfile'>>>;
   invalidate(tags: string[]): void;
   getLocale(): Locale;
 };
@@ -642,6 +643,24 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
         options: { json: jsonOption },
         async run({ positionals, options }) {
           return guard(async () => archiveCommand(positionals.palId, true, options.json));
+        },
+      }),
+      'delete': cliCommand({
+        summary: text('Удалить помощника безвозвратно.'),
+        positionals: [{ name: 'palId', required: true, description: text('ID помощника.') }],
+        options: {
+          yes: { type: 'boolean', description: text('Подтвердить удаление без интерактивного запроса.') },
+          json: jsonOption,
+        },
+        async run({ positionals, options }) {
+          return guard(async () => {
+            const row = existingProfile(positionals.palId);
+            if (!options.yes) throw new WatchFault('INVALID_CONFIG', text('Удаление необратимо. Повторите с флагом --yes.'));
+            const result = await deps.deleteProfile({ id: row.id, expectedProfileRevision: row.profile_revision, confirm: true });
+            if (!result.ok) throw new WatchFault(result.code, result.message, result.currentRevision);
+            return output(result.data, options.json, `${result.data.id}	deleted
+`);
+          });
         },
       }),
       'unarchive': cliCommand({

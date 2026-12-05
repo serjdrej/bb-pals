@@ -120,7 +120,7 @@ test('pause commits the epoch, cancels approvals and their forms, and stops only
   assert.equal(snapshot.get(ids.missing).pauseResult, 'missing');
   assert.equal(snapshot.get(ids.disabled).pauseResult, 'already_paused');
   assert.equal(changes.filter(change => change.id === pilot.id).length, 1);
-  assert.equal(h.dispatchHooks.get('message.dispatch')({ thread: h.root, attempt: 'start-turn', initiator: 'user' }).action, 'proceed');
+  assert.equal((await h.dispatchHooks.get('message.dispatch')({ thread: h.root, attempt: 'start-turn', initiator: 'user' })).action, 'proceed');
 
   const off = await h.rpc('pauseSet', { paused: false, expectedRevision: 1, requestId: randomUUID() });
   assert.deepEqual([off.paused, off.epoch, off.revision, off.pausedAt], [false, 1, 2, h.now()]);

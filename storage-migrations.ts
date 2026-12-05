@@ -430,4 +430,14 @@ INSERT INTO assistant_memory_blocks (id,assistant_id,key,title,body,source,pinne
   SELECT id,assistant_id,key,title,body,source,pinned,active,created_at,updated_at,revision FROM _m11_memory;
 CREATE INDEX memory_profile ON assistant_memory_blocks(assistant_id,active,pinned,updated_at,id);
 DROP TABLE _m11_memory;`,
+`ALTER TABLE assistant_profiles ADD COLUMN autonomy_egress_scope TEXT NOT NULL DEFAULT 'allowlist_and_children'
+  CHECK(autonomy_egress_scope IN ('allowlist_and_children','project','any'));
+ALTER TABLE assistant_profiles ADD COLUMN autonomy_daily_egress_limit INTEGER NOT NULL DEFAULT 20
+  CHECK(typeof(autonomy_daily_egress_limit)='integer' AND autonomy_daily_egress_limit BETWEEN 1 AND 200);
+ALTER TABLE assistant_root_sessions ADD COLUMN content_digest TEXT;
+CREATE INDEX IF NOT EXISTS idx_routine_ops_updated ON assistant_routine_ops(updated_at);
+CREATE INDEX IF NOT EXISTS idx_autonomy_receipts_created ON assistant_autonomy_receipts(created_at);
+CREATE INDEX IF NOT EXISTS idx_template_receipts_created ON assistant_template_receipts(created_at);
+CREATE INDEX IF NOT EXISTS idx_watch_receipts_created ON assistant_watch_receipts(created_at);
+CREATE INDEX IF NOT EXISTS idx_push_deliveries_created ON assistant_push_deliveries(created_at);`,
 ];

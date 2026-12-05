@@ -300,3 +300,50 @@ test('a historical root with an old session stays unknown until clear is confirm
   assert.equal((await h.status()).status, 'fresh');
   assert.equal(h.db.prepare('SELECT confirmed_by FROM assistant_root_sessions').get().confirmed_by, 'clear');
 });
+
+async function startedFreshRoot(t, options) {
+  const h = await fixture(t, options);
+  h.db.prepare('UPDATE assistant_profiles SET root_thread_id=NULL WHERE id=?').run(assistantId);
+  h.rows.splice(h.rows.indexOf(h.root), 1);
+  const { threadId } = await h.call('start', { id: assistantId, request: composerRequest });
+  const thread = h.rows.find(row => row.id === threadId);
+  h.configure({ thread, pluginMetadata: h.metadata.get(thread.id) });
+  thread.status = 'active';
+  await h.emit('thread.active', { thread });
+  return h;
+}
+
+test('emergency pause does not strand a fresh session', async t => {
+  const h = await startedFreshRoot(t);
+  const before = await h.status();
+  assert.equal(before.status, 'fresh');
+  h.db.exec('UPDATE assistant_global_state SET paused=1');
+  const paused = await h.status();
+  assert.equal(paused.status, 'fresh');
+  assert.equal(paused.desiredDigest, before.desiredDigest);
+  assert.equal(paused.confirmedDigest, before.confirmedDigest);
+});
+
+test('a soft protocol upgrade keeps a content-matching session fresh and advances its digest', async t => {
+  const h = await startedFreshRoot(t);
+  const before = await h.status();
+  assert.equal(before.status, 'fresh');
+  assert.ok(before.confirmedDigest);
+  // Simulate a plugin upgrade whose internal tool wrapper changed the digest while
+  // instructions and autonomy level stayed the same.
+  h.db.prepare('UPDATE assistant_root_sessions SET confirmed_digest=?,desired_digest=? WHERE assistant_id=?')
+    .run('legacy-plugin-digest', 'legacy-plugin-digest', assistantId);
+  const upgraded = await h.status();
+  assert.equal(upgraded.status, 'fresh');
+  assert.equal(upgraded.confirmedDigest, before.desiredDigest);
+  const row = h.db.prepare('SELECT content_digest,confirmed_digest FROM assistant_root_sessions WHERE assistant_id=?').get(assistantId);
+  assert.equal(row.confirmed_digest, before.desiredDigest);
+  assert.ok(row.content_digest);
+});
+
+test('an SOP edit still strands a session that carries a content digest', async t => {
+  const h = await startedFreshRoot(t);
+  assert.equal((await h.status()).status, 'fresh');
+  await h.edit('Обновлённый SOP');
+  assert.equal((await h.status()).status, 'stale');
+});

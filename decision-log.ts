@@ -119,3 +119,31 @@ export function pruneDecisions(db: Database, now: number): number {
   }
   return total;
 }
+
+function pruneBatched(statement: { run(...args: (string | number)[]): { changes: number | bigint } }, ...args: (string | number)[]) {
+  let total = 0;
+  while (true) {
+    const removed = Number(statement.run(...args).changes);
+    total += removed;
+    if (removed < batchSize) break;
+  }
+  return total;
+}
+
+// Operational tables accumulate receipts and finished routine operations that are
+// only useful for idempotent replay and recent diagnostics. Pending or uncertain
+// operations are never pruned: they still owe the operator an answer.
+export function pruneOperationalTables(db: Database, now: number): number {
+  const { days } = db.prepare(`SELECT decision_retention_days AS days FROM assistant_global_state WHERE id=1`).get() as { days: number };
+  let total = 0;
+  total += pruneBatched(db.prepare(`DELETE FROM assistant_routine_ops WHERE request_id IN (
+    SELECT request_id FROM assistant_routine_ops
+    WHERE (request_id LIKE 'tick/%' OR state IN ('done','failed')) AND state NOT IN ('pending','uncertain')
+      AND updated_at<? ORDER BY updated_at,request_id LIMIT ?)`), now - 14 * dayMs, batchSize);
+  for (const table of ['assistant_autonomy_receipts', 'assistant_template_receipts', 'assistant_watch_receipts'] as const)
+    total += pruneBatched(db.prepare(`DELETE FROM ${table} WHERE rowid IN (
+      SELECT rowid FROM ${table} WHERE created_at<? ORDER BY created_at LIMIT ?)`), now - 30 * dayMs, batchSize);
+  total += pruneBatched(db.prepare(`DELETE FROM assistant_push_deliveries WHERE rowid IN (
+    SELECT rowid FROM assistant_push_deliveries WHERE created_at<? ORDER BY created_at LIMIT ?)`), now - days * dayMs, batchSize);
+  return total;
+}

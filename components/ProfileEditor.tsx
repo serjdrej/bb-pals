@@ -190,6 +190,7 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [archive, setArchive] = useState<{ preview: ArchivePreview; mode?: 'script' | 'agent' }>();
   const cloneRequest = useRef<{ draftId: string; uncertain: boolean }>(undefined);
   const pending = useRef(false);
@@ -395,6 +396,20 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
     }, archived ? t('archiveFailed') : t('restoreFailed'));
   }
 
+  function deletePal() {
+    void apply(async () => {
+      const response = await rpc.call('deleteProfile', { id, expectedProfileRevision: instructionsBase.profileRevision, confirm: true });
+      if (!response.ok) {
+        if (response.code === 'CONFLICT' || response.code === 'TARGET_CHANGED') {
+          setConfirmDelete(false);
+          await onRefresh();
+        }
+        throw new ProfileActionError(rpcMessage(response));
+      }
+      await onDiscarded(response.data.id);
+    }, t('deleteProfileFailed'));
+  }
+
   return (
     <div className="assistants-main-scroll">
       <form className="assistants-form" onSubmit={save} aria-busy={busy || undefined} onKeyDown={event => {
@@ -477,6 +492,17 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
           <button type="button" className="assistants-button" disabled={busy || confirming || !!preview} onClick={clone}>
             {dirty ? t('cloneSavedProfile') : t('cloneProfile')}
           </button>
+          {!canDiscard && (profile.archived || !profile.threadId) && !confirmDelete && (
+            <button type="button" className="assistants-button assistants-quiet assistants-danger" disabled={busy || confirming || !!preview}
+              onClick={() => setConfirmDelete(true)}>{t('deletePal')}</button>
+          )}
+          {confirmDelete && (
+            <div className="assistants-confirm" role="group" aria-label={t('confirmDelete')}>
+              <span>{t('deletePalIrreversible', { name: profile.name })}</span>
+              <button type="button" className="assistants-button" disabled={busy} onClick={() => setConfirmDelete(false)}>{t('keep')}</button>
+              <button type="button" className="assistants-button assistants-danger" disabled={busy} onClick={deletePal}>{t('delete')}</button>
+            </div>
+          )}
           {profile.threadId && !preview && (profile.archived ? (
             <button ref={archiveButton} type="button" className="assistants-button" disabled={busy}
               onClick={() => setArchived(false, profile.threadId!)}>{t('restoreFromArchive')}</button>

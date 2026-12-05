@@ -68,6 +68,7 @@ Profile lifecycle:
 ```sh
 bb pals update <palId> [--name <name>] [--instructions <text> | --instructions-file <path>] [--project <id>] [--host <id>] [--provider <id> --model <name> --reasoning <level>] [--json]
 bb pals archive <palId> [--json]
+bb pals delete <palId> --yes [--json]   # irreversible; refuses active, non-archived Pals
 bb pals unarchive <palId> [--json]
 bb pals session <palId> [--clear] [--json]
 ```

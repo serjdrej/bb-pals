@@ -288,10 +288,13 @@ export const handoffSourceTag = (threadId: string) => 'handoff-source:' + thread
 const owner = { assistantId: profileId.max(128) };
 const cursor = z.string().min(1).max(2048);
 const autonomyLevel = z.enum(['L0', 'L1', 'L2', 'L3']);
+export const egressScopeValues = ['allowlist_and_children', 'project', 'any'] as const;
 const autonomyPolicy = z.strictObject({
   level: autonomyLevel, dailyBudget: z.int().min(1).max(20), loopWindowHours: z.int().min(1).max(72),
   quotaFloorPct: z.int().min(0).max(95), quotaAction: z.enum(['wait', 'reject']), respectQuiet: z.boolean(),
   allowedTellThreads: z.array(entityId).max(20),
+  egressScope: z.enum(egressScopeValues).default('allowlist_and_children'),
+  dailyEgressLimit: z.int().min(1).max(200).default(20),
 });
 export type AutonomyPolicy = z.infer<typeof autonomyPolicy>;
 const autonomyState = autonomyPolicy.extend({
@@ -1245,6 +1248,14 @@ export const assistantsRpc = defineRpcContract({
     input: z.strictObject({ ...idInput, expectedThreadId: z.string(), archived: z.boolean(), confirmCascade: z.boolean() }),
     output: resultSchema(z.strictObject({ ...idInput, archived: z.boolean(), affectedThreadIds: z.array(z.string()),
       routineFailures: z.array(z.strictObject({ routineId, code: watchErrorCode })).optional() })),
+  },
+  detachDeletedRoot: {
+    input: z.strictObject({ ...idInput, expectedRootId: entityId }),
+    output: resultSchema(z.strictObject({ ...idInput, detached: z.literal(true) })),
+  },
+  deleteProfile: {
+    input: z.strictObject({ ...idInput, expectedProfileRevision: revision.optional(), confirm: z.literal(true) }),
+    output: resultSchema(z.strictObject({ ...idInput, deleted: z.literal(true) })),
   },
 });
 
