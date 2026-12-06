@@ -2,7 +2,7 @@
 
 Pals adds persistent, named AI assistants to BB. Instead of starting from scratch in disposable chats, each Pal keeps its own hidden root conversation, standard operating procedure (SOP), curated memory, scheduled routines, and inbox.
 
-> Current release: **1.0.0** — native BB 0.51 shell, searchable Pal directory, keyboard commands, lazy UI surfaces, Studio/Pulse 2.0, compact thread-tab launching, and migration-verified controlled autonomy.
+> Current release: **1.0.1** — native BB 0.51 shell, searchable Pal directory, keyboard commands, lazy UI surfaces, Studio/Pulse 2.0, compact thread-tab launching, and migration-verified controlled autonomy.
 
 ## Today Command Center
 
