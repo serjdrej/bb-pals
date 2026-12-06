@@ -2,9 +2,11 @@
 
 Pals gives you persistent, named AI assistants in BB. Each Pal has its own chat, standard operating procedure (SOP), curated memory, and scheduled routines. Open **Today** to see what is running, what needs a decision, and what finished.
 
-![Studio on a calm day, with Pal cards and upcoming routines](docs/pals-studio-calm.png)
+![Studio in the dark BB theme, with Pal cards, an approval, routines, and results](docs/pals-studio-dark.png)
 
-> Current release: **1.0.0** — native BB 0.51 shell with a resizable Pal directory, command shortcuts, lazy UI surfaces, Studio and Pulse 2.0, compact 420px thread-tab launching, and migration-verified controlled autonomy.
+![Studio on a calm day in the light BB theme, with Pal cards and upcoming routines](docs/pals-studio-calm.png)
+
+> Current release: **1.0.1** — native BB 0.51 shell with a resizable Pal directory, command shortcuts, lazy UI surfaces, Studio and Pulse 2.0, compact 420px thread-tab launching, and migration-verified controlled autonomy.
 
 ## Install in BB
 
@@ -52,9 +54,13 @@ The CLI also supports `show`, `start`, scheduled rituals, memory blocks, and the
 - **SQLite routines and watchers.** Schedule rituals or GitHub watchers, edit release and PR targets, preview changes with a dry run, and read hourly/daily/weekday/weekly schedules in localized human form. BB Automations invokes watcher runs through `bb pals watch run`.
 - **Controlled autonomy and hardening.** Wave 5A defenses include migration-verified checkpoint compatibility, idempotent launch/approval inputs, loop and egress guards, exact concurrency revision checks, and localized server faults. L0 observes, L1 proposes, and L2 runs bounded diagnostics through a two-stage claim in an isolated `git-worktree`. On L1, a Pal may use `bb thread tell` only with target thread IDs explicitly approved under **Allowed target threads** in its autonomy settings or with direct child threads spawned by the Pal, even in a non-Git project. The `worktree-guard` tripwire detects changes outside the permitted scope. L3 uses `action-approval` for scoped Git and PR actions, including commits. Emergency Pause blocks every autonomous message while leaving manual chats available, and the Decision Journal records autonomy decisions.
 
-![Studio showing an L3 approval with a PR and head SHA, an active L2 diagnostic, and a completed result with a PR](docs/pals-studio-active.png)
+![Pulse in the dark BB theme, showing active Pals, decision counts, and a horizontal routine schedule](docs/pals-pulse-dark.png)
 
-![Pulse showing active Pals, decision counts, and a horizontal routine schedule](docs/pals-pulse-active.png)
+![Curated memory for a Pal in the dark BB theme, with pinned notes, suggestions, and memory budgets](docs/pals-memory-dark.png)
+
+![Studio in the light BB theme showing an L3 approval with a PR and head SHA, an active L2 diagnostic, and a completed result with a PR](docs/pals-studio-active.png)
+
+![Pulse in the light BB theme showing active Pals, decision counts, and a horizontal routine schedule](docs/pals-pulse-active.png)
 
 ## Requirements
 

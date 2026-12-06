@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1]
+
+### Changed
+
+- Refreshed the marketplace gallery with six authentic BB 0.51 Light and Dark screenshots rendered from the compiled Pals 1.0 UI: Studio, Pulse, calm and active operational states, and curated memory.
+- Updated release metadata and documentation for the expanded six-image marketplace listing.
+
 ## [1.0.0]
 
 ### Added
