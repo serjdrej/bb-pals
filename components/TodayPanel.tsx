@@ -11,7 +11,7 @@ import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { EmergencyPauseBar } from './EmergencyPauseBar.tsx';
 import { TodayTeam } from './TodayTeam.tsx';
 import { TodaySchedule } from './TodaySchedule.tsx';
-import { PanelIcon, PanelLink } from './PanelUi.tsx';
+import { PanelLink } from './PanelUi.tsx';
 import { useTodayAction } from './use-today-action.ts';
 
 const guardStates = {
@@ -152,11 +152,12 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
   const jobs = activeWork.filter(row => row.status !== 'waiting_approval');
   const priorityCount = approvals.length + urgent.trips.length + urgent.items.length + routinesHealth.issues.length;
   const chatAttention = todayChatAttention(profiles, attention);
-  const newPal = <button type="button" className="assistants-button" onClick={onNew}><PanelIcon name="plus" />{t('newPal')}</button>;
+  const pauseNeedsAttention = pause.paused || pause.unresumedCount > 0
+    || pause.routines.some(routine => routine.pauseResult === 'failed' || routine.pauseResult === 'missing');
   return <div className="assistants-main-scroll today-scroll">
     <div className="today-shell" data-view={view} data-paused={pause.paused}>
       <div className="today-date"><time dateTime={new Date(asOf).toISOString()}>{formatDay(locale, asOf)}</time></div>
-      {!firstRun && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
+      {!firstRun && pauseNeedsAttention && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
       <div className="today-body">
         {!firstRun && <EfficiencyActivity />}
         {error && <p role="alert">{t('staleSnapshot')} <button type="button" onClick={() => void query.refetch()}>{t('retry')}</button></p>}
@@ -207,7 +208,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxSta
           <span>{jobs.length ? t('noUrgentOrApprovals') : t('nothingActive')}</span>
         </div>)}
         <section className="today-team">
-          {!firstRun && <header className="today-section-head"><h2>{pulse ? t('pals') : t('myPals')}</h2>{!pulse && newPal}</header>}
+          {!firstRun && <header className="today-section-head"><h2>{pulse ? t('pals') : t('myPals')}</h2></header>}
           {listLoading && <p role="status">{t('loadingPals')}</p>}
           {listError && <p role="alert">{t('listRefreshFailed')} <button type="button" onClick={retryList}>{t('retry')}</button></p>}
           {firstRun && <section className="today-onboarding" data-first-run="true" aria-label={t('createFirstPal')}>

@@ -5,6 +5,7 @@
 ### Changed
 
 - Refreshed the marketplace gallery with six authentic BB 0.51 Light and Dark screenshots rendered from the compiled Pals 1.0 UI: Studio, Pulse, calm and active operational states, and curated memory.
+- Refined compact Today and results layouts: recent-result owner metadata stacks without avatar collisions, calm states omit redundant pause and New Pal chrome, Studio card footers keep Open chat aligned, and the Studio/Pulse segmented control stays clearly visible in Dark Mode.
 - Updated release metadata and documentation for the expanded six-image marketplace listing.
 
 ## [1.0.0]
