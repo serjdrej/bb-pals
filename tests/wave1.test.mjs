@@ -2058,3 +2058,28 @@ test('R5-3 routineList drops a later row deleted during re-read of an earlier ch
   assert.equal(keptFirst.check.configAligned, 'unchecked');
   assert.equal(keptFirst.check.checkDepth, 'none');
 });
+
+test('R6-1 routineList skips a routine deleted while that same routine is being re-read', async t => {
+  const h = await fixture(t, { root: true });
+  const first = unwrap(await h.create({ ...ritual, name: 'First' }));
+  const second = unwrap(await h.create({ ...ritual, name: 'Second' }));
+  h.db.prepare('UPDATE assistant_routines SET created_at=1 WHERE id=?').run(first.routineId);
+  h.db.prepare('UPDATE assistant_routines SET created_at=2 WHERE id=?').run(second.routineId);
+  let bumped = false, deleted = false, readsFirst = 0;
+  h.overrides.automations_get = (input, get) => {
+    if (!bumped && input.automationId === second.automationId) {
+      bumped = true;
+      h.db.prepare('UPDATE assistant_routines SET revision=revision+1 WHERE id=?').run(first.routineId);
+    }
+    if (input.automationId === first.automationId && ++readsFirst === 2 && bumped) {
+      deleted = true;
+      h.db.prepare('DELETE FROM assistant_routines WHERE id=?').run(first.routineId);
+    }
+    return get(input);
+  };
+  const listed = await h.call('routineList', { assistantId, detail: true });
+  assert.equal(bumped, true);
+  assert.equal(deleted, true);
+  assert.equal(listed.ok, true, JSON.stringify(listed));
+  assert.deepEqual(listed.data.map(row => row.routineId), [second.routineId]);
+});

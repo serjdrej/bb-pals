@@ -1621,8 +1621,18 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         const pendingOps = pass.pendingOps;
         const failedResults = pass.failedResults;
         const views = [];
-        for (const row of rows) views.push(await refreshView(row, detail === true, pendingOps.get(row.id) ?? null,
-          row.state === 'failed' ? failedResults.get(row.id) ?? null : undefined, false, pass));
+        const gone = (routineId: string) => {
+          const live = readRoutine(db, routineId);
+          return !live || finished(live) || live.assistant_id !== assistantId;
+        };
+        for (const row of rows) {
+          try {
+            views.push(await refreshView(row, detail === true, pendingOps.get(row.id) ?? null,
+              row.state === 'failed' ? failedResults.get(row.id) ?? null : undefined, false, pass));
+          } catch (error) {
+            if (!(error instanceof WatchFault) || error.code !== 'NOT_FOUND' || !gone(row.id)) throw error;
+          }
+        }
         const measured = new Map((db.prepare('SELECT id AS routineId, assistant_id AS assistantId, revision, state FROM assistant_routines WHERE assistant_id=?')
           .all(assistantId) as { routineId: string; assistantId: string; revision: number; state: StoredRoutine['state'] }[])
           .map(item => [item.routineId, item]));
@@ -1632,8 +1642,12 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
           if (current.revision !== item.revision || current.state !== item.state) {
             const latest = readRoutine(db, item.routineId);
             if (!latest || finished(latest) || latest.assistant_id !== assistantId) continue;
-            await refreshView(latest, detail === true, pendingOps.get(latest.id) ?? null,
-              latest.state === 'failed' ? failedResults.get(latest.id) ?? null : undefined, true, pass);
+            try {
+              await refreshView(latest, detail === true, pendingOps.get(latest.id) ?? null,
+                latest.state === 'failed' ? failedResults.get(latest.id) ?? null : undefined, true, pass);
+            } catch (error) {
+              if (!(error instanceof WatchFault) || error.code !== 'NOT_FOUND' || !gone(latest.id)) throw error;
+            }
           }
         }
         const live = new Map((db.prepare('SELECT id AS routineId, assistant_id AS assistantId, revision, state FROM assistant_routines WHERE assistant_id=?')
