@@ -3,7 +3,7 @@ import { VoiceInputGuardProvider, VoiceInputTextarea } from './VoiceInputTextare
 import { useCallback, useId, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import {
-  assistantsRpc, routineSeed, routineSpec, routineTrigger, type AssistantProfile, type Result, type RoutineSpec,
+  assistantsRpc, routineSeed, routineSpec, routineTrigger, type AssistantProfile, type Result,
   type RoutineSeedView, type RoutineView, type RpcData, type WatchConfig, type WatchTrigger,
 } from '../rpc.ts';
 import { localDateTime, routineHealthLabel, routineInputs, routineStatusLabel, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';

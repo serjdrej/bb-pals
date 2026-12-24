@@ -99,7 +99,7 @@ export function v2GraphqlQuery(group: Group) {
   const lines = [`query(${variables.join(', ')}) {`, '  repository(owner: $owner, name: $name) {'];
   if (group.releases) lines.push('    latestRelease { tagName url }');
   if (group.tags) lines.push('    refs(refPrefix: "refs/tags/", first: 5, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { nodes { name target { oid } } }');
-  group.branches.forEach((branch, index) => lines.push(
+  group.branches.forEach((_branch, index) => lines.push(
     `    branch${index}: ref(qualifiedName: $branch${index}) { target { oid ... on Commit { history(first: 5) { nodes { oid messageHeadline } } } } }`));
   group.pulls.forEach((number, index) => lines.push(`    pull${index}: pullRequest(number: ${number}) {\n      ${pullFields}\n    }`));
   if (group.repoPulls) lines.push(`    pullRequests(first: 15, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {\n      ${pullFields}\n    } }`);
@@ -210,33 +210,46 @@ export function decodeV2Repository(group: Group, payload: any): V2SnapshotMaps {
   }
   return { releases, pulls, tags, branches, repoPulls };
 }
-export async function collectV2(config: WatchConfigV2, runGh: (args: string[]) => Promise<string>): Promise<V2SnapshotMaps> {
+export async function collectV2(config: WatchConfigV2, runGh: (args: string[], signal?: AbortSignal) => Promise<string>,
+  signal?: AbortSignal): Promise<V2SnapshotMaps> {
   const result: V2SnapshotMaps = { releases: {}, pulls: {}, tags: {}, branches: {}, repoPulls: {} };
   const groups = groupV2Targets(config);
-  for (let start = 0; start < groups.length; start += 4) {
-    await Promise.all(groups.slice(start, start + 4).map(async group => {
-      let payload: any;
-      try {
-        payload = JSON.parse(await runGh(v2GraphqlArgs(group)));
-      } catch (error) {
-        if (error instanceof WatchV2Error) throw error;
-        const stdout = (error as { stdout?: unknown })?.stdout;
-        if (typeof stdout === 'string') {
-          try {
-            const parsed: unknown = JSON.parse(stdout);
-            const errors = (parsed as { errors?: unknown })?.errors;
-            if (Array.isArray(errors)) throw fail(explicitPullErrorTarget(group, errors) ?? group.firstTarget);
-          } catch (parseError) {
-            if (parseError instanceof WatchV2Error) throw parseError;
+  const stop = new AbortController();
+  const combined = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
+  const running: Promise<void>[] = [];
+  try {
+    for (let start = 0; start < groups.length; start += 4) {
+      const batch = groups.slice(start, start + 4).map(async group => {
+        combined.throwIfAborted();
+        let payload: any;
+        try {
+          payload = JSON.parse(await runGh(v2GraphqlArgs(group), combined));
+        } catch (error) {
+          if (error instanceof WatchV2Error) throw error;
+          const stdout = (error as { stdout?: unknown })?.stdout;
+          if (typeof stdout === 'string') {
+            try {
+              const parsed: unknown = JSON.parse(stdout);
+              const errors = (parsed as { errors?: unknown })?.errors;
+              if (Array.isArray(errors)) throw fail(explicitPullErrorTarget(group, errors) ?? group.firstTarget);
+            } catch (parseError) {
+              if (parseError instanceof WatchV2Error) throw parseError;
+            }
           }
+          throw fail(group.firstTarget);
         }
-        throw fail(group.firstTarget);
-      }
-      const decoded = decodeV2Repository(group, payload);
-      for (const key of ['releases', 'pulls', 'tags', 'branches', 'repoPulls'] as const) Object.assign(result[key], decoded[key]);
-    }));
+        const decoded = decodeV2Repository(group, payload);
+        for (const key of ['releases', 'pulls', 'tags', 'branches', 'repoPulls'] as const) Object.assign(result[key], decoded[key]);
+      });
+      running.push(...batch);
+      await Promise.all(batch);
+    }
+    return result;
+  } catch (error) {
+    stop.abort();
+    await Promise.allSettled(running);
+    throw error;
   }
-  return result;
 }
 
 function transitionEvidence<T extends 'MERGED' | 'CLOSED'>(before: Pull, to: T) {
@@ -258,8 +271,16 @@ export function compareRepoPulls(current: V2SnapshotMaps, previous: V2SnapshotMa
       const before = oldPulls[key];
       const object = { repo, number: Number(key), url: after.url };
       if (!before) {
-        if (after.state === 'OPEN' && after.createdAt && previousCheckedAt && Date.parse(after.createdAt) > Date.parse(previousCheckedAt))
+        if (after.state === 'OPEN' && after.createdAt && previousCheckedAt
+          && Date.parse(after.createdAt) >= Date.parse(previousCheckedAt)) {
           events.push({ kind: 'pr_opened', evidence: { head: after.head }, object });
+          const reviewIds = sortedUnique(after.changesRequested);
+          if (reviewIds.length || after.reviewDecision === 'CHANGES_REQUESTED')
+            events.push({ kind: 'changes_requested', evidence: { reviewIds }, object });
+          const failures = sortedUnique(after.failures);
+          if (failures.length)
+            events.push({ kind: 'ci_failed', evidence: { head: after.head, failures }, object });
+        }
         continue;
       }
       if (before.state !== after.state && after.state === 'MERGED')

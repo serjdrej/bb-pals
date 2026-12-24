@@ -11,14 +11,17 @@ export function EmergencyPausePill() {
   const { t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const navigate = useBbNavigate();
-  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'pauseGet', input: {} });
+  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'pauseGet', input: { detail: true } });
   const data = query.data?.ok ? query.data.data : undefined;
+  const failed = query.data?.ok === false || !!query.error;
   const paused = data?.paused === true;
   const pendingConfirm = usePendingPauseConfirm();
   const [open, setOpen] = useState(false);
   const [stopRunning, setStopRunning] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const pendingFailures = data?.pendingStopFailures ?? [];
+  const countUnavailable = data?.activeCountUnavailable === true;
 
   useEffect(() => {
     if (pendingConfirm === null || !consumePauseConfirm(pendingConfirm)) return;
@@ -44,22 +47,48 @@ export function EmergencyPausePill() {
     }
   }
 
+  async function ackFailures() {
+    if (!data || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await rpc.call('pauseAckStopFailures', { epoch: data.epoch, expectedRevision: data.revision });
+      if (!result.ok) setError(rpcMessage(result));
+      else await query.refetch();
+    } catch {
+      setError(t('operationFailed'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const label = paused ? t('emergencyPauseOn') : t('emergencyPause');
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
-      <button type="button" className="pals-header-pause" data-paused={paused} disabled={!data && !query.error}
+      <button type="button" className="pals-header-pause" data-paused={paused} disabled={!data && !failed}
         aria-label={label} title={paused ? t('manualChatsStillWork') : t('pauseDescription')}>
         <PanelIcon name={paused ? 'alert' : 'aperture'} size={14} /><span>{label}</span>
       </button>
     </PopoverTrigger>
     <PopoverContent className="pals-pause-popover assistants-overlay-tokens" align="end">
-      {!data ? <p role="status">{t('loadingAutonomy')}</p> : <>
+      {!data && !failed ? <p role="status">{t('loadingAutonomy')}</p> : !data ? <>
+        <p role="alert" className="assistants-error">{t('pauseLoadFailed')}</p>
+        <button type="button" className="assistants-button" disabled={query.isFetching}
+          onClick={() => void query.refetch()}>{t('retry')}</button>
+      </> : <>
         <strong>{paused ? t('emergencyPauseOn') : t('emergencyPause')}</strong>
         <p>{paused ? t('manualChatsStillWork') : t('pauseDescription')}</p>
         {!paused && <label className="assistants-console-check">
           <input type="checkbox" checked={stopRunning} disabled={busy} onChange={event => setStopRunning(event.target.checked)} />
-          {t('stopActiveThreads')}{` (${data.activeAutonomousCount})`}
+          {t('stopActiveThreads')}{countUnavailable ? ` (${t('activeCountUnavailable')})` : ` (${data.activeAutonomousCount})`}
         </label>}
+        {pendingFailures.length > 0 && <>
+          <p role="status">{t('pendingStopFailures', { count: pendingFailures.length })}</p>
+          <div className="assistants-actions">
+            <button type="button" className="assistants-button" disabled={busy} onClick={() => void setPaused(true)}>{t('retryStop')}</button>
+            <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={() => void ackFailures()}>{t('ackStopFailures')}</button>
+          </div>
+        </>}
         {error && <p role="alert" className="assistants-error">{error}</p>}
         <div className="assistants-actions">
           {paused ? <button type="button" className="assistants-button assistants-primary" disabled={busy} onClick={() => void setPaused(false)}>

@@ -451,4 +451,23 @@ WHERE p.watch_project_id IS NOT NULL AND p.watch_automation_id IS NOT NULL
   );
 
 UPDATE assistant_profiles SET watch_project_id=NULL,watch_automation_id=NULL;`,
+`ALTER TABLE assistant_global_state ADD COLUMN pending_stop_failures_epoch INTEGER NOT NULL DEFAULT 0
+  CHECK(typeof(pending_stop_failures_epoch)='integer' AND pending_stop_failures_epoch>=0);
+ALTER TABLE assistant_global_state ADD COLUMN pending_stop_failures_json TEXT NOT NULL DEFAULT '[]'
+  CHECK(json_valid(pending_stop_failures_json) AND json_type(pending_stop_failures_json)='array');
+ALTER TABLE assistant_pause_routines ADD COLUMN resume_intent_json TEXT
+  CHECK(resume_intent_json IS NULL OR (json_valid(resume_intent_json) AND json_type(resume_intent_json)='object'));
+CREATE TABLE assistant_routine_seed_reservations (
+  assistant_id TEXT NOT NULL REFERENCES assistant_profiles(id) ON DELETE CASCADE,
+  seed_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1),
+  request_id TEXT NOT NULL UNIQUE,
+  routine_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (assistant_id, seed_id, revision)
+);
+ALTER TABLE assistant_routines ADD COLUMN last_tick_kind TEXT
+  CHECK(last_tick_kind IS NULL OR last_tick_kind IN ('quiet','changed','stale'));
+ALTER TABLE assistant_routines ADD COLUMN last_tick_at INTEGER
+  CHECK(last_tick_at IS NULL OR (typeof(last_tick_at)='integer' AND last_tick_at>=0));`,
 ];

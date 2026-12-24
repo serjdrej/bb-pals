@@ -58,7 +58,9 @@ test('both bundled skills exist with the expected names and descriptions', () =>
   }
 });
 
-test('real build artifacts are nonempty and pack without test files', { skip: !existsSync(join(root, 'dist')) && 'Run npm run build first' }, () => {
+test('real build artifacts are nonempty and pack without test files', {
+  skip: process.env.REQUIRE_DIST !== '1' && !existsSync(join(root, 'dist')) && 'Run npm run build first',
+}, () => {
   const result = pack(root);
   assert.equal(result.filename, 'bb-plugin-bb-pals-1.0.1.tgz');
   const files = result.files.map(file => file.path);

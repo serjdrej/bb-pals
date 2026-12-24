@@ -23,6 +23,7 @@ const pinnedHashes = [
   '5e4ceafd8067d60625ea70effd1de42e6e83ea4fccac653b298642a5eac195e0',
   '99fa95e37c2bd962ed5fdbb86d77e53ca64244ea5c43250378c9f0781c4d83b1',
   '80f082f3b3234d38d0d6632936e361601313f55d6340d582e543f5f408a5c6a9',
+  '9acbb11d7f333653f2067b504ebaf72ffca1da9045705e896dde95f74ea84849',
 ];
 
 function tableColumns(db, table) {
@@ -132,18 +133,26 @@ function assertHealthy(db, profileId, expectedBaseRoutines, version) {
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   assert.equal(scalar(db, 'SELECT COUNT(*) AS n FROM assistant_profiles WHERE id=?', profileId).n, 1);
   const expectedRows = version !== 'v1' ? 1 : 0;
-  const expectedAutonomyRows = version === 'v10' || version === 'v12' ? 1 : 0;
+  const expectedAutonomyRows = version === 'v10' || version === 'v12' || version === 'v13' ? 1 : 0;
   assert.equal(scalar(db, 'SELECT COUNT(*) AS n FROM assistant_memory_blocks WHERE assistant_id=?', profileId).n, expectedRows);
   assert.equal(scalar(db, 'SELECT COUNT(*) AS n FROM assistant_inbox_items WHERE assistant_id=?', profileId).n, expectedRows);
   assert.equal(scalar(db, 'SELECT COUNT(*) AS n FROM assistant_work_launches WHERE assistant_id=?', profileId).n, expectedRows);
   assert.equal(scalar(db, 'SELECT COUNT(*) AS n FROM assistant_decisions WHERE assistant_id=?', profileId).n, expectedAutonomyRows);
   assert.equal(scalar(db, 'SELECT COUNT(*) AS n FROM assistant_approvals WHERE assistant_id=?', profileId).n, expectedAutonomyRows);
-  assert.equal(scalar(db, 'SELECT COUNT(*) AS n FROM assistant_routines WHERE assistant_id=?', profileId).n, expectedBaseRoutines + 1);
-  const legacy = scalar(db,
-    "SELECT project_id,automation_id,state,kind FROM assistant_routines WHERE assistant_id=? AND automation_id='auto_legacy'", profileId);
-  assert.deepEqual({ ...legacy }, { project_id: 'proj_legacy', automation_id: 'auto_legacy', state: 'ready', kind: 'legacy' });
-  const profile = scalar(db, 'SELECT watch_project_id,watch_automation_id,watch_revision FROM assistant_profiles WHERE id=?', profileId);
-  assert.deepEqual({ ...profile }, { watch_project_id: null, watch_automation_id: null, watch_revision: 3 });
+  if (version === 'v13') {
+    assert.equal(scalar(db, 'SELECT COUNT(*) AS n FROM assistant_routines WHERE assistant_id=?', profileId).n, 1);
+  } else {
+    assert.equal(scalar(db, 'SELECT COUNT(*) AS n FROM assistant_routines WHERE assistant_id=?', profileId).n, expectedBaseRoutines + 1);
+    const legacy = scalar(db,
+      "SELECT project_id,automation_id,state,kind FROM assistant_routines WHERE assistant_id=? AND automation_id='auto_legacy'", profileId);
+    assert.deepEqual({ ...legacy }, { project_id: 'proj_legacy', automation_id: 'auto_legacy', state: 'ready', kind: 'legacy' });
+    const profile = scalar(db, 'SELECT watch_project_id,watch_automation_id,watch_revision FROM assistant_profiles WHERE id=?', profileId);
+    assert.deepEqual({ ...profile }, { watch_project_id: null, watch_automation_id: null, watch_revision: 3 });
+  }
+  assert.equal(scalar(db, 'SELECT pending_stop_failures_json AS value FROM assistant_global_state WHERE id=1').value, '[]');
+  assert.ok(tableColumns(db, 'assistant_pause_routines').has('resume_intent_json'));
+  assert.ok(tableColumns(db, 'assistant_routine_seed_reservations').has('request_id'));
+  assert.ok(tableColumns(db, 'assistant_routines').has('last_tick_kind'));
   if (expectedAutonomyRows) {
     assert.equal(scalar(db, 'SELECT allowed_tell_threads_json AS value FROM assistant_profiles WHERE id=?', profileId).value, '["thr_ops"]');
   }
@@ -158,8 +167,8 @@ function assertHealthy(db, profileId, expectedBaseRoutines, version) {
   }
 }
 
-test('all fourteen storage migration statements keep their pinned SHA-256 hashes', () => {
-  assert.equal(storageMigrations.length, 14);
+test('all fifteen storage migration statements keep their pinned SHA-256 hashes', () => {
+  assert.equal(storageMigrations.length, 15);
   assert.deepEqual(storageMigrations.map(sql => createHash('sha256').update(sql).digest('hex')), pinnedHashes);
 });
 
@@ -168,8 +177,9 @@ for (const [version, appliedBeforeUpgrade, baseRoutines] of [
   ['v5', 7, 1],
   ['v10', 11, 1],
   ['v12', 13, 1],
+  ['v13', 14, 0],
 ]) {
-  test(`${version} checkpoint migrates to v13 schema with integrity and representative data preserved`, t => {
+  test(`${version} checkpoint migrates to v14 schema with integrity and representative data preserved`, t => {
     const directory = mkdtempDisposableSync(join(tmpdir(), `pals-${version}-`));
     t.after(() => directory.remove());
     const path = join(directory.path, 'checkpoint.db');

@@ -630,7 +630,8 @@ test('run now replays by request ID and exposes paginated, bounded history', asy
   const history = unwrap(await h.call('routineHistory', { ...key(row), cursor: 'next' }));
   assert.equal(history.runs[0].outcome, 'events');
   assert.equal(history.runs[0].count, 2);
-  assert.deepEqual(h.calls.at(-1).input, { projectId, automationId: row.automationId, limit: 50, cursor: 'next' });
+  assert.deepEqual(h.calls.filter(call => call.method === 'automations_runs').at(-1).input,
+    { projectId, automationId: row.automationId, limit: 50, cursor: 'next' });
 });
 
 test('concurrent snapshots discard a late result and replay the committed run without GitHub or side effects', async t => {

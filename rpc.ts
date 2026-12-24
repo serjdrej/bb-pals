@@ -271,14 +271,18 @@ const pauseRoutine = z.strictObject({
   routineId: entityId, assistantId: entityId, wasEnabled: z.boolean(),
   pauseResult: z.enum(['pending', 'paused', 'already_paused', 'failed', 'missing']), resumedAt: ms.nullable(),
 });
+const pauseStopFailure = z.strictObject({
+  threadId: entityId.nullable(), code: z.enum(['unavailable', 'failed', 'interrupted']),
+});
 const pauseState = globalState.pick({ paused: true, epoch: true, revision: true, pausedAt: true }).extend({
   activeAutonomousCount: revision, routines: z.array(pauseRoutine),
+  activeCountUnavailable: z.boolean().optional(),
+  pendingStopFailures: z.array(pauseStopFailure).optional(),
 });
 const pauseSetResult = pauseState.extend({
-  stoppedCount: revision, stopFailures: z.array(z.strictObject({
-    threadId: entityId.nullable(), code: z.enum(['unavailable', 'failed', 'interrupted']),
-  })),
+  stoppedCount: revision, stopFailures: z.array(pauseStopFailure),
 });
+const detailFlag = { detail: z.literal(true).optional() };
 const pauseResumeResult = z.strictObject({
   epoch: revision, items: z.array(z.strictObject({
     routineId: entityId,
@@ -626,6 +630,16 @@ export const routineView = z.strictObject({
   legacyWatch: z.literal(true).optional(),
   actions: z.array(z.enum(['open_root', 'update', 'set_enabled', 'run', 'dry_run', 'detach', 'delete', 'retry', 'sync'])),
   pendingRequestId: uuid.nullable(),
+  check: z.strictObject({
+    routineId: entityId, hasSchedule: z.boolean().nullable(), localEnabled: z.boolean().nullable(),
+    externalEnabled: z.boolean().nullable(),
+    configAligned: z.enum(['healthy', 'conflict', 'unchecked', 'unavailable']),
+    checkedAt: ms.nullable(), checkDepth: z.enum(['none', 'summary', 'full']),
+    lastOutcome: z.enum(['running', 'succeeded', 'failed', 'skipped', 'cancelled']).nullable(),
+    lastTick: z.enum(['quiet', 'changed', 'stale']).nullable(),
+    externalVersion: z.string().nullable(), changedFields: z.array(z.string()),
+    executionDrift: z.boolean().nullable(), externalPrompt: z.string().optional(),
+  }).optional(),
 });
 export type RoutineView = z.infer<typeof routineView>;
 const attentionCounts = z.strictObject({
@@ -838,11 +852,13 @@ const workPr = z.discriminatedUnion('outcome', [
 const todayOwner = { ...owner, assistantName: z.string() };
 export const approvalPushState = z.enum(['not_sent', 'sending', 'sent', 'not_delivered', 'uncertain']);
 const routineProblem = z.enum(['paused', 'failed', 'waiting_root', 'uncertain', 'unavailable']);
+const routineCheck = routineView.shape.check.unwrap();
 const todayRoutinesHealth = z.strictObject({
   healthyCount: revision, uncheckedCount: revision, checkedAt: ms.nullable(),
   issues: z.array(z.strictObject({ ...todayOwner, routineId: entityId, name: z.string(),
     problem: routineProblem,
   })),
+  checks: z.array(routineCheck).optional(),
 });
 const todaySnapshot = z.strictObject({
   asOf: ms,
@@ -992,8 +1008,8 @@ export const assistantsRpc = defineRpcContract({
       z.strictObject({ delivery: z.literal('started'), threadId: entityId }),
     ])),
   },
-  routineList: { tags: routineTags, input: z.strictObject(owner), output: resultSchema(z.array(routineView)) },
-  routineGet: { tags: routineTags, input: z.strictObject(routineKey), output: routineResult },
+  routineList: { tags: routineTags, input: z.strictObject({ ...owner, ...detailFlag }), output: resultSchema(z.array(routineView)) },
+  routineGet: { tags: routineTags, input: z.strictObject({ ...routineKey, ...detailFlag }), output: routineResult },
   routineCreate: { input: z.strictObject({ ...owner, requestId: uuid, spec: routineSpec }), output: routineResult },
   routineAttach: { input: z.strictObject({ ...owner, requestId: uuid, target: watchTarget }), output: routineResult },
   routineUpdate: { input: z.strictObject({ ...routineCas, patch: routinePatch }), output: routineResult },
@@ -1007,6 +1023,13 @@ export const assistantsRpc = defineRpcContract({
   routineDelete: { input: z.strictObject({ ...routineCas, confirm: z.literal(true) }), output: routineResult },
   routineRetry: { input: z.strictObject({ ...routineKey, requestId: uuid }), output: routineResult },
   routineSyncExecution: { input: z.strictObject(routineCas), output: routineResult },
+  routineReconcile: { input: z.strictObject({
+    ...routineCas, expectedExternalVersion: z.string().min(1).max(128),
+    action: z.enum(['accept_external', 'restore_local', 'detach_local']),
+    field: z.enum(['trigger', 'prompt', 'name', 'enabled']).optional(),
+    confirm: z.literal(true),
+  }).refine(input => input.action === 'detach_local' ? input.field === undefined : input.field !== undefined),
+    output: routineResult },
   list: { input: z.object({}), output: z.array(profile), tags: assistantTag },
   catalog: {
     input: z.object({ withModelPlacement: z.literal(true).optional() }),
@@ -1021,7 +1044,7 @@ export const assistantsRpc = defineRpcContract({
     }),
   },
   save: { input: profileInput.extend({ avatar: assistantAvatar.nullable().optional(), expectedInstructionsRevision: revision.optional(),
-    expectedProfileRevision: revision.optional() }), output: z.object({ id: profileId }) },
+    expectedProfileRevision: revision.optional(), mode: z.enum(['create', 'update']).optional() }), output: z.object({ id: profileId }) },
   discardDraft: { input: z.object({ id: profileId }), output: z.object({ discarded: z.boolean() }) },
   start: {
     input: z.object({ id: profileId, request: composerRequest }),
@@ -1029,7 +1052,8 @@ export const assistantsRpc = defineRpcContract({
   },
   inboxList: {
     tags: () => ['inbox'],
-    input: z.strictObject({ assistantId: owner.assistantId.optional(), status: inboxStatus, kind: inboxItem.shape.kind.optional(), cursor: cursor.optional(), limit: positiveInt.max(100).default(30) }),
+    input: z.strictObject({ assistantId: owner.assistantId.optional(), status: inboxStatus, kind: inboxItem.shape.kind.optional(),
+      cursor: cursor.optional(), limit: positiveInt.max(100).default(30), search: z.string().trim().max(200).optional() }),
     output: resultSchema(z.strictObject({ items: z.array(inboxItem).max(100), nextCursor: cursor.nullable(), ...wake })),
   },
   inboxGet: { tags: () => ['inbox'], input: z.strictObject(itemId), output: resultSchema(inboxItem) },
@@ -1049,8 +1073,13 @@ export const assistantsRpc = defineRpcContract({
     output: resultSchema(inboxItem),
   },
   inboxBulkResolve: {
-    input: z.strictObject({ assistantId: owner.assistantId.optional(), includeUrgent: z.literal(false).optional(),
-      limit: z.int().min(1).max(200).optional() }),
+    input: z.union([
+      z.strictObject({ assistantId: owner.assistantId.optional(), includeUrgent: z.literal(false).optional(),
+        items: z.array(z.strictObject({ itemId: entityId, expectedRevision: revision })).min(1).max(200)
+          .refine(items => new Set(items.map(item => item.itemId)).size === items.length) }),
+      z.strictObject({ assistantId: owner.assistantId.optional(), includeUrgent: z.literal(false).optional(),
+        limit: z.int().min(1).max(200).optional() }),
+    ]),
     output: resultSchema(z.strictObject({ resolvedCount: revision })),
   },
   workPrepare: {
@@ -1128,13 +1157,17 @@ export const assistantsRpc = defineRpcContract({
   globalSettingsSave: {
     input: z.strictObject({ ...globalFields, expectedRevision: revision, requestId: uuid }), output: resultSchema(globalState),
   },
-  pauseGet: { tags: () => ['pause'], input: z.strictObject({}), output: resultSchema(pauseState) },
+  pauseGet: { tags: () => ['pause'], input: z.strictObject(detailFlag), output: resultSchema(pauseState) },
+  pauseAckStopFailures: {
+    input: z.strictObject({ epoch: revision, expectedRevision: revision }),
+    output: resultSchema(z.strictObject({ acknowledged: z.literal(true) })),
+  },
   todayGet: {
     tags: () => ['today', 'pause', 'approvals', 'inbox', 'inbox-counts', 'decisions', 'quotas', 'routines',
       'autonomy-global', 'assistants', 'push'],
-    input: z.strictObject({}), output: resultSchema(todaySnapshot),
+    input: z.strictObject(detailFlag), output: resultSchema(todaySnapshot),
   },
-  todayRefreshRoutines: { input: z.strictObject({}), output: resultSchema(todayRoutinesHealth) },
+  todayRefreshRoutines: { input: z.strictObject(detailFlag), output: resultSchema(todayRoutinesHealth) },
   efficiencyGet: { tags: () => ['today', 'decisions', 'inbox', 'approvals'],
     input: z.strictObject({ days: z.int().min(1).max(30).optional() }), output: resultSchema(efficiencySummary) },
   pauseSet: {

@@ -285,7 +285,7 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
   }
 
   function evaluateAutomation(plan: Extract<PreparedMessage, { kind: 'automation' }>,
-    global: { paused: boolean; epoch: number }, at: number): EvaluatedMessage {
+    global: { paused: boolean; epoch: number }): EvaluatedMessage {
     const owned = global.paused && ((plan.originPluginId === 'automations' &&
       db.prepare('SELECT 1 FROM assistant_profiles WHERE root_thread_id=?').get(plan.threadId)) ||
       db.prepare(`SELECT 1 FROM assistant_work_launches
@@ -332,7 +332,7 @@ export function dispatchHook(bb: Pick<BbPluginApi, 'pluginId' | 'sdk' | 'events'
   function evaluateMessage(plan: PreparedMessage, global: { paused: boolean; epoch: number }, batch: BatchState, at: number): EvaluatedMessage {
     if (plan.kind === 'proceed') return { decision: proceed };
     if (plan.kind === 'reject') return { decision: reject(plan.message) };
-    if (plan.kind === 'automation') return evaluateAutomation(plan, global, at);
+    if (plan.kind === 'automation') return evaluateAutomation(plan, global);
     return evaluateEgress(plan.threadId, plan.thread, plan.senderThreadId, plan.sender, plan.projectId,
       plan.targetOwner, global, batch, at);
   }

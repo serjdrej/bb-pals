@@ -11,6 +11,8 @@ import { maxStateMemoryBlocks, maxStateMemoryChars, stateMemoryKeyPattern, type 
 import type { ThreadRoleInput, ThreadRole } from './thread-roles.ts';
 import { cachedWorkPr, lastReport, resultLaunch, type Candidate, type WorkLaunch } from './work-results.ts';
 import type { RoutineExternal } from './today-service.ts';
+import { loadHealthRows, type RoutineCheck } from './routine-health.ts';
+import { effectiveInboxStatus, effectiveOpenSql, effectiveSnoozedSql } from './inbox-status.ts';
 
 import { rootToolNames } from './work-roles.ts';
 export { toolNames } from './work-roles.ts';
@@ -20,7 +22,8 @@ type RoleOf = (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['plu
 export function registerAssistantTools(bb: BbPluginApi, db: Database, transaction: Transaction, roleOf: RoleOf,
   memory: ReturnType<typeof memoryService>, evaluate: (items: PushItem[]) => Promise<void>, getLocale = defaultServerLocale,
   cachedRoutine: (assistantId: string, routineId: string) => RoutineExternal | undefined = () => undefined,
-  invalidate: Invalidate = tags => bb.rpc.experimental_invalidate(tags)) {
+  invalidate: Invalidate = tags => bb.rpc.experimental_invalidate(tags),
+  cachedCheck: (assistantId: string, routineId: string) => RoutineCheck | undefined = () => undefined) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_tool_writes (root TEXT NOT NULL, at INTEGER NOT NULL)');
   const text = serverTranslator(getLocale);
   const presentation = (pending: string, completed: string) => ({
@@ -77,20 +80,19 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     const view = memory.list({ assistantId }, getLocale());
     const activeBlocks = view.blocks.filter(block => block.active);
     const stateBlocks = view.blocks.filter(block => block.source === 'assistant_state');
-    const routines = (db.prepare(`SELECT r.id,r.kind,r.state,json_extract(r.desired_config_json,'$.enabled') AS enabled,
-      coalesce(json_extract(r.desired_config_json,'$.name'),'bb Watch') AS name
-      FROM assistant_routines r WHERE r.assistant_id=? AND r.state NOT IN ('detached','deleted')
-      ORDER BY name,id`).all(assistantId) as {
-        id: string; kind: 'watcher' | 'ritual'; state: string; enabled: number | null; name: string;
-      }[]).map(row => {
-        const cached = cachedRoutine(assistantId, row.id);
+    const routines = loadHealthRows(db, { watch: text('Наблюдение'), routine: text('Рутина') })
+      .filter(row => row.assistantId === assistantId)
+      .map(row => {
+        const check = cachedCheck(assistantId, row.routineId);
+        const cached = cachedRoutine(assistantId, row.routineId);
         const actual = cached && cached !== 'unavailable' ? cached : null;
-        const enabled = actual?.enabled ?? row.enabled === 1;
-        const health = cached === 'unavailable' ? 'UNAVAILABLE'
+        const enabled = check?.externalEnabled ?? actual?.enabled ?? row.enabled === 1;
+        const health = check?.configAligned === 'unavailable' || cached === 'unavailable' ? 'UNAVAILABLE'
+          : check?.configAligned === 'conflict' ? 'CONFLICT'
           : row.state === 'uncertain' ? 'ROUTINE_UNCERTAIN'
           : row.state === 'failed' ? 'UNBOUND' : null;
-        return { id: row.id, kind: row.kind, name: actual?.name ?? row.name, enabled, state: row.state,
-          health, lastRunStatus: actual?.lastRunStatus ?? null };
+        return { id: row.routineId, kind: row.kind, name: actual?.name ?? row.name, enabled, state: row.state,
+          health, lastRunStatus: check?.lastOutcome ?? actual?.lastRunStatus ?? null };
       });
     return {
       assistantId, name: profile.name, autonomyLevel: autonomy.level,
@@ -108,17 +110,21 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
   }
 
   function listInbox(assistantId: string, input: { status?: InboxItem['status']; kind?: InboxItem['kind']; limit?: number }) {
-    const status = input.status ?? 'open', limit = input.limit ?? 10;
-    const clauses = ['assistant_id=?', 'status=?'];
-    const args: (string | number)[] = [assistantId, status];
+    const status = input.status ?? 'open', limit = input.limit ?? 10, now = Date.now();
+    const clauses = ['assistant_id=?'];
+    const args: (string | number)[] = [assistantId];
+    if (status === 'open') { clauses.push(effectiveOpenSql('assistant_inbox_items')); args.push(now); }
+    else if (status === 'snoozed') { clauses.push(effectiveSnoozedSql('assistant_inbox_items')); args.push(now); }
+    else { clauses.push('status=?'); args.push(status); }
     if (input.kind) { clauses.push('kind=?'); args.push(input.kind); }
     const ids = db.prepare(`SELECT id FROM assistant_inbox_items WHERE ${clauses.join(' AND ')}
       ORDER BY importance DESC,updated_at DESC,id ASC LIMIT ?`).all(...args, limit) as { id: string }[];
-    const totalOpenCount = (db.prepare(`SELECT count(*) AS count FROM assistant_inbox_items WHERE assistant_id=? AND status='open'`)
-      .get(assistantId) as { count: number }).count;
+    const totalOpenCount = (db.prepare(`SELECT count(*) AS count FROM assistant_inbox_items
+      WHERE assistant_id=? AND ${effectiveOpenSql('assistant_inbox_items')}`)
+      .get(assistantId, now) as { count: number }).count;
     return { items: ids.map(({ id }) => {
       const item = readInboxItem(db, id);
-      return { id: item.id, kind: item.kind, status: item.status, importance: item.importance, title: item.title,
+      return { id: item.id, kind: item.kind, status: effectiveInboxStatus(item, now), importance: item.importance, title: item.title,
         evidence: item.evidence, recommendation: item.recommendation, workThreadId: item.workThreadId,
         workOutcome: item.workOutcome, updatedAt: item.updatedAt, revision: item.revision };
     }), totalOpenCount };

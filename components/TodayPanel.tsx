@@ -105,12 +105,12 @@ function EfficiencyActivity() {
   </details>;
 }
 
-export function TodayPanel({ profiles, statusOf, attention, inboxCount, inboxStale, retryInbox, listLoading, listError, retryList,
-  onNew, onInbox, onAssistantInbox, onOpen, onItem }: {
+export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInbox, listLoading, listError, retryList,
+  onNew, onAssistantInbox, onOpen, onItem }: {
   profiles: AssistantProfile[]; statusOf(profile: AssistantProfile): ReturnType<typeof profileStatus>;
-  attention?: AttentionSummary; inboxCount?: number;
+  attention?: AttentionSummary;
   inboxStale: boolean; retryInbox(): void; listLoading: boolean; listError: boolean; retryList(): void;
-  onNew(): void; onInbox(): void; onAssistantInbox(id: string): void; onOpen(path: string): void; onItem(id: string): void;
+  onNew(): void; onAssistantInbox(id: string): void; onOpen(path: string): void; onItem(id: string): void;
 }) {
   const { locale, t } = useLocale();
   const [view] = useTodayView();

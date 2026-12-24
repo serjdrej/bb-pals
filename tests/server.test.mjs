@@ -188,7 +188,7 @@ test('migration through v13 preserves the profile and all pinned SQL hashes', as
   assert.deepEqual(ledger(), applied064.map(row => ({ ...row, applied_at: 123 })));
   assert.deepEqual(db.prepare('SELECT * FROM assistant_profiles').all(), profile064);
   const hashes = db.prepare('SELECT statement_hash FROM _bb_migrations ORDER BY id').all().map(r => r.statement_hash);
-  assert.equal(hashes.length, 14);
+  assert.equal(hashes.length, 15);
   assert.deepEqual(hashes, [
     '532bcc7f9b0a3bccb9e6c5cdd18db24e31041ceb1edfc3e925a3b0b93a656de6',
     '1ea8019e701716bca4907a3cc5ce4a30357fa1bb2e818d876771e9e00c54e968',
@@ -204,6 +204,7 @@ test('migration through v13 preserves the profile and all pinned SQL hashes', as
     '5e4ceafd8067d60625ea70effd1de42e6e83ea4fccac653b298642a5eac195e0',
     '99fa95e37c2bd962ed5fdbb86d77e53ca64244ea5c43250378c9f0781c4d83b1',
     '80f082f3b3234d38d0d6632936e361601313f55d6340d582e543f5f408a5c6a9',
+    '9acbb11d7f333653f2067b504ebaf72ffca1da9045705e896dde95f74ea84849',
   ]);
 });
 

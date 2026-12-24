@@ -396,10 +396,10 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
     </>;
   } else if (route.kind === 'today' || route.kind === 'root') {
     body = <>
-      <TodayPanel profiles={ordered} statusOf={statusOf} inboxCount={inboxCounts.data?.open}
+      <TodayPanel profiles={ordered} statusOf={statusOf}
         attention={attention.data} onAssistantInbox={id => openInbox(id)}
         inboxStale={inboxCounts.error} retryInbox={inboxCounts.refetch}
-        listLoading={loading} listError={!!list.error} retryList={retry} onNew={openNew} onInbox={() => openInbox()} onOpen={path => {
+        listLoading={loading} listError={!!list.error} retryList={retry} onNew={openNew} onOpen={path => {
         if (path.endsWith('/edit')) editorOpener.current = { path: 'today', focus: 'heading' };
         open(path, path.endsWith('/edit') ? 'editor-name' : 'heading');
       }} onItem={openItem} />

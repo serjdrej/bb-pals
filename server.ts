@@ -17,7 +17,7 @@ import { mentionProvider } from './mention-provider.ts';
 import { spawnInputRejected, workLaunchService } from './work-launch-service.ts';
 import { classifyThreadRole, type ThreadRoleInput } from './thread-roles.ts';
 import type { NewThreadRequest } from '@get-bb/plugin-sdk/app';
-import { assistantAvatar, assistantsRpc, handoffSourceTag, localeState, preferences, sessionTag, type AssistantAvatar, type AssistantPreferences, type Result, type WatchTarget } from './rpc.ts';
+import { assistantAvatar, assistantsRpc, handoffSourceTag, localeState, preferences, sessionTag, type AssistantAvatar, type AssistantPreferences, type Result } from './rpc.ts';
 import { defaultLocaleState, localeStorageKey, type Locale } from './i18n.ts';
 import { serverTranslator } from './server-i18n.ts';
 import { automaticAvatar, resolveAvatarDisplay } from './avatars.ts';
@@ -39,6 +39,7 @@ import { pauseService } from './pause-service.ts';
 import { quotaService } from './quota-service.ts';
 import { readEfficiency } from './efficiency-service.ts';
 import { todayService } from './today-service.ts';
+import { profileLifecycle } from './profile-lifecycle.ts';
 import { sessionFreshness } from './session-freshness.ts';
 import { registerPalsCli, type PalsCliProfile } from './pals-cli.ts';
 import type { runWatchGh } from './github-cli.ts';
@@ -98,8 +99,7 @@ export function registerAssistants(bb: BbPluginApi,
   const db = bb.storage.database();
   db.exec('PRAGMA foreign_keys = ON');
   bb.storage.migrate(db, storageMigrations);
-  // Until startup has checked a linked root, keep it out of mention context.
-  db.exec('UPDATE assistant_profiles SET archived_at=0 WHERE root_thread_id IS NOT NULL AND archived_at IS NULL');
+  const lifecycle = profileLifecycle(db);
 
   const readProfile = db.prepare('SELECT * FROM assistant_profiles WHERE id = ?');
   const readProfiles = db.prepare('SELECT * FROM assistant_profiles ORDER BY created_at, id');
@@ -340,7 +340,10 @@ export function registerAssistants(bb: BbPluginApi,
   // Concurrent readers share a complete scan, never a partially collected page.
   let scanning: ReturnType<typeof scanThreads> | undefined;
   function scan() {
-    return scanning ??= scanThreads().finally(() => { scanning = undefined; mentionRootChanges = undefined; });
+    return scanning ??= scanThreads().then(result => {
+      lifecycle.markVerifiedAll(result.threads.keys());
+      return result;
+    }).finally(() => { scanning = undefined; mentionRootChanges = undefined; });
   }
   async function linkedThreads() { return (await scan()).threads; }
 
@@ -434,10 +437,11 @@ export function registerAssistants(bb: BbPluginApi,
   }
   const attention = attentionService(bb, db, inbox, invalidate, confirmedRoots, options.now);
   const memory = memoryService(db, transaction, profile, invalidateConfiguration);
-  bb.ui.registerMentionProvider(mentionProvider(db, memory.context, getLocale));
+  bb.ui.registerMentionProvider(mentionProvider(db, memory.context, getLocale, id => lifecycle.isUnverified(id)));
   async function activeAssistant(id: string) {
     const { threads, conflicts } = await scan();
     const row = profile(id);
+    if (lifecycle.isUnverified(id)) throw new WatchFault('UNAVAILABLE', 'Исходный чат недоступен.');
     if (conflicts.has(id) || row.root_start_nonce) throw new WatchFault('CONFLICT');
     const thread = threads.get(id);
     if (row.root_thread_id && !thread) throw new WatchFault('UNAVAILABLE', 'Исходный чат недоступен.');
@@ -461,13 +465,26 @@ export function registerAssistants(bb: BbPluginApi,
   });
   const quotas = quotaService(bb, db, transaction, invalidate, options.now);
   const today = todayService(db, { approvals, pause, quotas, adapter, invalidate, now: options.now,
-    isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived }, getLocale);
+    isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived,
+    executionDrift: (row, a) => routines.executionDrift(row.assistantId, row.routineId, a) }, getLocale);
   let warmupDisposed = false;
-  bb.onDispose(() => { warmupDisposed = true; });
+  let scanRetry: ReturnType<typeof setTimeout> | undefined;
+  bb.onDispose(() => {
+    warmupDisposed = true;
+    if (scanRetry) clearTimeout(scanRetry);
+  });
+  function retryStartupScan() {
+    if (warmupDisposed || scanRetry) return;
+    scanRetry = setTimeout(() => {
+      scanRetry = undefined;
+      void scan().catch(retryStartupScan);
+    }, 30_000);
+    scanRetry.unref?.();
+  }
   void startupScan.then(() => {
     if (!warmupDisposed)
       void today.refreshRoutines().catch(() => bb.log.warn('Не удалось проверить рутины при старте.'));
-  }, () => {});
+  }, retryStartupScan);
   const saveBlueprintProfile = (id: string, { name, instructions, preferences, avatar }: Parameters<
     Parameters<typeof architectService>[4]['saveProfile']>[1]) =>
     writeProfile(id, name, instructions, preferences, avatar === null ? null : JSON.stringify(avatar));
@@ -656,7 +673,8 @@ export function registerAssistants(bb: BbPluginApi,
     start: (id, request) => launchRoot(id, request, true),
   }, getLocale);
   registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate, getLocale,
-    (assistantId, routineId) => today.cachedRoutine(assistantId, routineId), invalidateConfiguration);
+    (assistantId, routineId) => today.cachedRoutine(assistantId, routineId), invalidateConfiguration,
+    (assistantId, routineId) => today.cachedCheck(assistantId, routineId));
   registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, prRefresh, push.evaluate, guard, getLocale);
   registerAutonomyTools(bb, db, gate, approvals, roles, roleOf, options.now, getLocale);
   registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, getLocale);
@@ -865,6 +883,7 @@ export function registerAssistants(bb: BbPluginApi,
     routineAttach: input => result(() => routines.attach(input)),
     routineUpdate: input => result(() => routines.update(input)),
     routineSyncExecution: input => result(() => routines.syncExecution(input)),
+    routineReconcile: input => result(() => routines.reconcile(input)),
     routineSetEnabled: input => result(() => routines.setEnabled(input)),
     routineRunNow: input => result(() => routines.runNow(input)),
     routineHistory: input => result(() => routines.history(input)),
@@ -893,9 +912,13 @@ export function registerAssistants(bb: BbPluginApi,
       if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
       return autonomy.globalSave(input);
     }),
-    pauseGet: () => result(pause.get),
-    todayGet: () => result(today.get),
-    todayRefreshRoutines: () => result(today.refreshRoutines),
+    pauseGet: input => result(() => pause.get(input)),
+    pauseAckStopFailures: (input, { experimental_caller }) => result(() => {
+      if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
+      return pause.ackStopFailures(input);
+    }),
+    todayGet: input => result(() => today.get(input)),
+    todayRefreshRoutines: input => result(() => today.refreshRoutines(input)),
     efficiencyGet: input => result(() => readEfficiency(db, input, options.now?.())),
     pauseSet: (input, { experimental_caller }) => result(() => {
       if (experimental_caller.kind !== 'client') throw new WatchFault('FORBIDDEN');
@@ -971,8 +994,10 @@ export function registerAssistants(bb: BbPluginApi,
       };
     },
     save: input => localizeFault(async () => {
-      const { id, avatar, ...rest } = input;
+      const { id, avatar, mode, ...rest } = input;
       const row = readProfile.get(id) as ProfileRow | undefined;
+      lifecycle.assertSave(row, { mode, expectedProfileRevision: rest.expectedProfileRevision,
+        expectedInstructionsRevision: rest.expectedInstructionsRevision });
       return updateProfile({
         id, ...rest,
         avatarJson: avatar === undefined ? (row?.avatar_json ?? null) : avatar === null ? null : JSON.stringify(avatar),

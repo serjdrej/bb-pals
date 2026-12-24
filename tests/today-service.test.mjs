@@ -136,7 +136,7 @@ test('todayGet joins pending approvals, urgent cards, active work, recent result
   assert.equal(snapshot.pause.unresumedCount, 1);
   assert.equal(snapshot.pause.activeAutonomousCount, 1);
   assert.equal(snapshot.pause.routines[0].name, 'Routine 2');
-  assert.equal(snapshot.routinesHealth.healthyCount, 1);
+  assert.equal(snapshot.routinesHealth.healthyCount, 0);
   assert.deepEqual(Object.fromEntries(snapshot.routinesHealth.issues.map(row => [row.routineId, row.problem])), {
     [failing]: 'failed', [waiting]: 'waiting_root', [uncertainRoutine]: 'uncertain',
   });
@@ -233,8 +233,9 @@ test('todayGet and approvals remain available during a stalled quota refresh and
   const snapshot = await h.rpc('todayGet');
   assert.equal(snapshot.approvals.length, 0);
   assert.deepEqual(snapshot.upcomingRoutines.map(row => [row.name, row.scheduleState, row.nextRunAt, row.problem]),
-    [['Externally paused', 'unscheduled', null, 'paused']]);
-  assert.deepEqual(snapshot.routinesHealth.issues.map(row => [row.name, row.problem]), []);
+    [['Externally paused', 'unscheduled', null, 'uncertain']]);
+  assert.deepEqual(snapshot.routinesHealth.issues.map(row => [row.name, row.problem]),
+    [['Externally paused', 'uncertain']]);
   assert.ok(h.invalidate.mock.calls.some(call => call.arguments[0].includes('today')));
 });
 

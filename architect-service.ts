@@ -1,7 +1,7 @@
 import { defaultServerLocale, serverTranslator } from './server-i18n.ts';
 import { randomUUID } from 'node:crypto';
 import type { BbPluginApi } from '@get-bb/plugin-sdk';
-import { hashDto, insertRoutineSeed, readRoutine, type Database, type Invalidate, type StoredProfile, type Transaction } from './assistant-storage.ts';
+import { insertRoutineSeed, readRoutine, type Database, type Invalidate, type StoredProfile, type Transaction } from './assistant-storage.ts';
 import { architectTarget } from './architect-target.ts';
 import { failure, WatchFault } from './automations-adapter.ts';
 import { previewMemory } from './memory-context.ts';

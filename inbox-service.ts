@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { redactSecrets, WatchFault } from './automations-adapter.ts';
 import type { Database, Invalidate, Transaction } from './assistant-storage.ts';
 import { sourceRef, workOutcome, type InboxItem, type RpcInput } from './rpc.ts';
+import { escapeLike, registerUnicodeLower } from './inbox-status.ts';
 
 export const eventFields = {
   key: z.string().trim().min(1).max(160), title: z.string().trim().min(1).max(120),
@@ -64,6 +65,10 @@ const columns = `id, assistant_id AS assistantId, source, kind, dedupe_key AS de
   source_ref_json AS sourceJson, recommendation, importance, status, snoozed_until AS snoozedUntil,
   work_thread_id AS workThreadId, work_outcome AS workOutcome, created_at AS createdAt, updated_at AS updatedAt,
   last_seen_at AS lastSeenAt, revision`;
+const listedColumns = `i.id, i.assistant_id AS assistantId, i.source, i.kind, i.dedupe_key AS dedupeKey, i.title, i.evidence,
+  i.source_ref_json AS sourceJson, i.recommendation, i.importance, i.status, i.snoozed_until AS snoozedUntil,
+  i.work_thread_id AS workThreadId, i.work_outcome AS workOutcome, i.created_at AS createdAt, i.updated_at AS updatedAt,
+  i.last_seen_at AS lastSeenAt, i.revision`;
 function decode(row: unknown): InboxItem {
   if (!row) throw new WatchFault('NOT_FOUND');
   const { sourceJson, ...fields } = row as Omit<InboxItem, 'sourceRef'> & { sourceJson: string };
@@ -108,19 +113,26 @@ export function writeInboxItem(db: Database, input: InboxWrite, now: number, onW
 
 const position = z.strictObject({ assistantId: z.string().nullable(), status: z.enum(['open','snoozed','resolved']),
   kind: z.enum(['event','launch_proposal','work_result']).nullish(),
-  importance: z.enum(['normal','urgent']), updatedAt: z.int().nonnegative(), id: z.string().min(1).max(128) });
-type InboxFilter = { assistantId: string | null; status: string; kind: string | null };
+  importance: z.enum(['normal','urgent']), updatedAt: z.int().nonnegative(), id: z.string().min(1).max(128),
+  search: z.string().max(200).optional() });
+type InboxFilter = { assistantId: string | null; status: string; kind: string | null; search: string };
 function parseCursor(cursor: string, filter: InboxFilter) {
   try {
     const bytes = Buffer.from(cursor, 'base64url');
     if (bytes.toString('base64url') !== cursor) throw Error();
     const pos = position.parse(JSON.parse(bytes.toString('utf8')));
-    if (pos.assistantId === filter.assistantId && pos.status === filter.status && (pos.kind ?? null) === filter.kind) return pos;
+    const cursorSearch = pos.search ?? '';
+    if (pos.assistantId === filter.assistantId && pos.status === filter.status && (pos.kind ?? null) === filter.kind
+      && (cursorSearch === filter.search || (cursorSearch === '' && filter.search === ''))) return pos;
+    if (!filter.search && pos.search === undefined
+      && pos.assistantId === filter.assistantId && pos.status === filter.status && (pos.kind ?? null) === filter.kind)
+      return pos;
   } catch { /* Return the same error for malformed or mismatched cursors. */ }
   throw new WatchFault('INVALID_CONFIG', 'Курсор не соответствует выборке.');
 }
 
 export function inboxService(db: Database, transaction: Transaction, invalidate: Invalidate) {
+  registerUnicodeLower(db);
   const refresh = () => invalidate(inboxTags);
   function wake() {
     const now = Date.now();
@@ -139,20 +151,28 @@ export function inboxService(db: Database, transaction: Transaction, invalidate:
   }
   return {
     groupedCounts,
-    list({ assistantId, status, kind, cursor, limit }: RpcInput<'inboxList'>) {
+    list({ assistantId, status, kind, cursor, limit, search }: RpcInput<'inboxList'>) {
       const serverNow = wake();
-      const filter = { assistantId: assistantId ?? null, status, kind: kind ?? null };
+      const normalized = (search ?? '').trim().toLocaleLowerCase();
+      const filter = { assistantId: assistantId ?? null, status, kind: kind ?? null, search: normalized };
       const pos = cursor && parseCursor(cursor, filter);
-      const where = ['status=?'];
+      const where = ['i.status=?'];
       const args: (string | number)[] = [status];
-      if (assistantId) { where.push('assistant_id=?'); args.push(assistantId); }
-      if (kind) { where.push('kind=?'); args.push(kind); }
+      if (assistantId) { where.push('i.assistant_id=?'); args.push(assistantId); }
+      if (kind) { where.push('i.kind=?'); args.push(kind); }
+      if (normalized) {
+        const needle = '%' + escapeLike(normalized) + '%';
+        where.push(`(unicode_lower(i.title) LIKE ? ESCAPE '\\' OR unicode_lower(i.evidence) LIKE ? ESCAPE '\\'
+          OR unicode_lower(coalesce(i.recommendation,'')) LIKE ? ESCAPE '\\' OR unicode_lower(p.name) LIKE ? ESCAPE '\\')`);
+        args.push(needle, needle, needle, needle);
+      }
       if (pos) {
-        where.push('(importance<? OR (importance=? AND (updated_at<? OR (updated_at=? AND id>?))))');
+        where.push('(i.importance<? OR (i.importance=? AND (i.updated_at<? OR (i.updated_at=? AND i.id>?))))');
         args.push(pos.importance, pos.importance, pos.updatedAt, pos.updatedAt, pos.id);
       }
-      const items = db.prepare(`SELECT ${columns} FROM assistant_inbox_items WHERE ${where.join(' AND ')}
-        ORDER BY importance DESC, updated_at DESC, id ASC LIMIT ?`).all(...args, limit + 1).map(decode);
+      const items = db.prepare(`SELECT ${listedColumns} FROM assistant_inbox_items i
+        JOIN assistant_profiles p ON p.id=i.assistant_id WHERE ${where.join(' AND ')}
+        ORDER BY i.importance DESC, i.updated_at DESC, i.id ASC LIMIT ?`).all(...args, limit + 1).map(decode);
       let nextCursor = null;
       if (items.length > limit) {
         items.pop();
@@ -178,19 +198,26 @@ export function inboxService(db: Database, transaction: Transaction, invalidate:
       }
       return { open, urgent, byAssistant, serverNow, nextWakeAt };
     },
-    bulkResolve({ assistantId, limit = 200 }: RpcInput<'inboxBulkResolve'>) {
+    bulkResolve(input: RpcInput<'inboxBulkResolve'>) {
+      if (!('items' in input) || !input.items) {
+        throw new WatchFault('SELECTION_MISMATCH', 'Нужно подтвердить точный состав карточек.', undefined, undefined, 'selection_required');
+      }
       const now = wake();
       const resolvedCount = transaction(() => {
-        const where = ["status='open'", "importance<>'urgent'"];
-        const args: (string | number)[] = [];
-        if (assistantId) { where.push('assistant_id=?'); args.push(assistantId); }
-        const rows = db.prepare(`SELECT id FROM assistant_inbox_items WHERE ${where.join(' AND ')}
-          ORDER BY updated_at DESC,id LIMIT ?`).all(...args, limit) as { id: string }[];
-        if (!rows.length) return 0;
+        const read = db.prepare(`SELECT id,assistant_id AS assistantId,status,importance,revision
+          FROM assistant_inbox_items WHERE id=?`);
+        for (const item of input.items) {
+          const row = read.get(item.itemId) as { id: string; assistantId: string; status: string; importance: string; revision: number } | undefined;
+          if (!row || (input.assistantId && row.assistantId !== input.assistantId) || row.status !== 'open'
+            || row.importance === 'urgent' || row.revision !== item.expectedRevision)
+            throw new WatchFault('SELECTION_MISMATCH', 'Состав карточек изменился.', undefined, undefined, 'selection_changed');
+        }
         const update = db.prepare(`UPDATE assistant_inbox_items SET status='resolved',snoozed_until=NULL,
-          updated_at=?,revision=revision+1 WHERE id=? AND status='open' AND importance<>'urgent'`);
+          updated_at=?,revision=revision+1 WHERE id=? AND status='open' AND importance<>'urgent' AND revision=?`);
         let count = 0;
-        for (const row of rows) count += update.run(now, row.id).changes;
+        for (const item of input.items) count += update.run(now, item.itemId, item.expectedRevision).changes;
+        if (count !== input.items.length)
+          throw new WatchFault('SELECTION_MISMATCH', 'Состав карточек изменился.', undefined, undefined, 'selection_changed');
         return count;
       });
       if (resolvedCount) refresh();

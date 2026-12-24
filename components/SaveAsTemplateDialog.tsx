@@ -1,13 +1,12 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useState, type FormEvent } from 'react';
 import { useRpc } from '@get-bb/plugin-sdk/app';
-import { assistantsRpc, templateContent, type AssistantProfile, type RpcData, type RpcInput } from '../rpc.ts';
+import { assistantsRpc, templateContent, type AssistantProfile, type RpcData } from '../rpc.ts';
 import { templateExportSelection } from '../ui-logic.ts';
 import { useRoutineAction } from './RoutinesPanel.tsx';
 import { TemplateTextPreview } from './TemplateTextPreview.tsx';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 
-type Selection = RpcInput<'templateSavePreview'>;
 type Preview = RpcData<'templateSavePreview'>;
 
 export function SaveAsTemplateDialog({ profile, onClose }: { profile: AssistantProfile; onClose(): void }) {

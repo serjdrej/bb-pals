@@ -337,8 +337,11 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
       try {
         await rpc.call('save', omitUndefined({
           id, name, instructions, preferences, avatar,
-          expectedInstructionsRevision: instructionsBase.revision,
-          expectedProfileRevision: instructionsBase.profileRevision,
+          mode: profile ? 'update' : 'create',
+          ...(profile ? {
+            expectedInstructionsRevision: instructionsBase.revision,
+            expectedProfileRevision: instructionsBase.profileRevision,
+          } : {}),
         }));
       } catch (cause) {
         // The legacy save RPC returns its success shape directly. Confirm conflicts by reading the saved revision.

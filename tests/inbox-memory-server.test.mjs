@@ -736,15 +736,24 @@ test('inboxBulkResolve closes only open non-urgent items and respects assistant 
   const resolved = write(assistantId, 'bulk-resolved');
   h.db.prepare("UPDATE assistant_inbox_items SET status='resolved' WHERE id=?").run(resolved.id);
 
-  const scoped = await h.rpc('inboxBulkResolve', { assistantId, includeUrgent: false, limit: 200 });
+  const legacy = await h.call('inboxBulkResolve', { assistantId, includeUrgent: false, limit: 200 });
+  assert.equal(legacy.ok, false);
+  assert.equal(legacy.code, 'SELECTION_MISMATCH');
+  assert.equal(legacy.reason, 'selection_required');
+  assert.equal((await h.item(first.id)).status, 'open');
+
+  const scoped = await h.rpc('inboxBulkResolve', { assistantId, includeUrgent: false,
+    items: [{ itemId: first.id, expectedRevision: first.revision }] });
   assert.deepEqual(scoped, { resolvedCount: 1 });
   assert.equal((await h.item(first.id)).status, 'resolved');
   assert.equal((await h.item(urgent.id)).status, 'open');
   assert.equal((await h.item(other.id)).status, 'open');
 
-  const rest = await h.rpc('inboxBulkResolve', { limit: 200 });
+  const rest = await h.rpc('inboxBulkResolve', { items: [{ itemId: other.id, expectedRevision: other.revision }] });
   assert.equal(rest.resolvedCount, 1);
   assert.equal((await h.item(other.id)).status, 'resolved');
   assert.equal((await h.item(urgent.id)).status, 'open');
-  assert.deepEqual(await h.rpc('inboxBulkResolve', {}), { resolvedCount: 0 });
+  const empty = await h.call('inboxBulkResolve', {});
+  assert.equal(empty.code, 'SELECTION_MISMATCH');
+  assert.equal(empty.reason, 'selection_required');
 });

@@ -137,11 +137,13 @@ export async function collect(config: WatchConfig, runGh: DryRunDependencies['ru
     }
   }
   if (config.version === 2) {
-    const runner = async (args: string[]) => {
+    const startedAt = now().toISOString();
+    const runner = async (args: string[], runSignal?: AbortSignal) => {
+      const active = runSignal ?? combined;
       try {
-        combined.throwIfAborted();
-        const output = await runGh(args, { signal: combined, timeoutMs: Math.min(timeoutMs, 25_000) });
-        combined.throwIfAborted();
+        active.throwIfAborted();
+        const output = await runGh(args, { signal: active, timeoutMs: Math.min(timeoutMs, 25_000) });
+        active.throwIfAborted();
         return output;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException)?.code;
@@ -151,12 +153,13 @@ export async function collect(config: WatchConfig, runGh: DryRunDependencies['ru
       }
     };
     try {
-      const maps = await collectV2(config, runner);
-      return { schemaVersion: 2, checkedAt: now().toISOString(), lastAlertAt: null,
+      const maps = await collectV2(config, runner, combined);
+      return { schemaVersion: 2, checkedAt: startedAt, lastAlertAt: null,
         releases: maps.releases, tags: maps.tags, branches: maps.branches,
         pulls: maps.pulls, repoPulls: maps.repoPulls,
       };
     } catch (error) {
+      stop.abort();
       if (error instanceof WatchV2Error) {
         if (error.code === 'TIMEOUT') throw new WatchFault('TIMEOUT');
         throw githubTargetFault(error.target ?? 'repository');

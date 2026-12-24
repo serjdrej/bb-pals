@@ -276,8 +276,9 @@ test('operational pruning sweeps aged receipts and finished ops but never pendin
   routine.run('rt2', assistantId, 'watcher');
   const op = h.db.prepare(`INSERT INTO assistant_routine_ops(request_id,routine_id,action,input_hash,intent_json,state,result_json,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,?)`);
-  const old = now - 15 * day, recent = now - 2 * day;
+  const old = now - 15 * day, recent = now - 2 * day, expired = now - 31 * day;
   op.run('tick/old', 'rt', 'apply', 'h', '{}', 'done', '{}', old, old);
+  op.run('tick/expired', 'rt', 'apply', 'h', '{}', 'done', '{}', expired, expired);
   op.run('tick/recent', 'rt', 'apply', 'h', '{}', 'done', '{}', recent, recent);
   op.run('op/pending-old', 'rt', 'apply', 'h', '{}', 'pending', null, old, old);
   op.run('op/uncertain-old', 'rt2', 'apply', 'h', '{}', 'uncertain', null, old, old);
@@ -298,7 +299,7 @@ test('operational pruning sweeps aged receipts and finished ops but never pendin
   delivery.run(1, assistantId, recent, recent);
   pruneOperationalTables(h.db, now);
   const opIds = h.db.prepare('SELECT request_id FROM assistant_routine_ops ORDER BY request_id').all().map(row => row.request_id);
-  assert.deepEqual(opIds, ['op/pending-old', 'op/uncertain-old', 'tick/recent']);
+  assert.deepEqual(opIds, ['op/pending-old', 'op/uncertain-old', 'tick/old', 'tick/recent']);
   for (const [table, key] of [['assistant_autonomy_receipts', 'request_id'], ['assistant_template_receipts', 'request_id'],
     ['assistant_watch_receipts', 'batch_id']]) {
     const ids = h.db.prepare(`SELECT ${key} AS id FROM ${table} ORDER BY ${key}`).all().map(row => row.id);
@@ -307,6 +308,6 @@ test('operational pruning sweeps aged receipts and finished ops but never pendin
   assert.deepEqual(h.db.prepare('SELECT created_at FROM assistant_push_deliveries ORDER BY created_at').all().map(row => row.created_at), [recent]);
   // A second pass is a no-op and aged pending work still survives.
   pruneOperationalTables(h.db, now);
-  assert.equal(h.count('assistant_routine_ops'), 3);
+  assert.equal(h.count('assistant_routine_ops'), 4);
   assert.equal(h.count('assistant_push_deliveries'), 1);
 });

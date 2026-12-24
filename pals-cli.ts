@@ -1015,13 +1015,16 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           status: { type: 'enum', values: ['open', 'snoozed', 'resolved'], description: 'Статус карточек.' },
           kind: { type: 'enum', values: ['event', 'launch_proposal', 'work_result'], description: 'Тип карточек.' },
           limit: { type: 'integer', min: 1, max: 100, description: 'Максимальное число карточек.' },
+          cursor: { type: 'string', description: 'Курсор следующей страницы.' },
+          search: { type: 'string', description: 'Поиск по карточкам.' },
           json: jsonOption,
         },
         async run({ positionals, options }) {
           return guard(async () => {
             if (positionals.palId) existingProfile(positionals.palId);
             const limit = options.limit ?? 30;
-            const page = deps.inbox.list({ assistantId: positionals.palId, status: options.status ?? 'open', kind: options.kind, limit });
+            const page = deps.inbox.list({ assistantId: positionals.palId, status: options.status ?? 'open', kind: options.kind, limit,
+              ...(options.cursor ? { cursor: options.cursor } : {}), ...(options.search ? { search: options.search } : {}) });
             const human = page.items.map((item: any) => `${item.id}\t${item.assistantId}\t${item.kind}\t${item.status}\t${item.title}`).join('\n') + (page.items.length ? '\n' : '');
             return output(page, options.json, human);
           });
