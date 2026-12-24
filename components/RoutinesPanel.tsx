@@ -424,8 +424,10 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange, selected }:
 
   const detailFailed = selected === true && (detail.data?.ok === false || !!detail.error);
   const detailRow = selected === true && detail.data?.ok === true ? detail.data.data : undefined;
-  const freshDetail = !!detailRow && detailRow.routineId === row.routineId && detailRow.assistantId === profile.id;
-  const awaitingDetail = selected === true && !freshDetail && !detailFailed;
+  const freshDetail = !!detailRow && !detail.isFetching && !detailFailed
+    && detailRow.routineId === row.routineId && detailRow.assistantId === profile.id
+    && detailRow.revision >= row.revision;
+  const awaitingDetail = selected === true && (detail.isFetching || (!freshDetail && !detailFailed));
   const liveBase = freshDetail && detailRow ? detailRow : row;
   const live = detailFailed || awaitingDetail
     ? { ...liveBase, check: liveBase.check ? { ...liveBase.check, externalPrompt: undefined } : liveBase.check }

@@ -194,7 +194,6 @@ function emitDismissed() {
 
 export function dismissDecidedApproval(approvalId: string) {
   if (!approvalId) return;
-  finishedApprovals.delete(approvalId);
   decidedApprovals = decidedApprovals.filter(id => id !== approvalId);
   try { localStorage.setItem(decidedKey(), JSON.stringify(decidedApprovals)); } catch { /* Keep the in-memory list. */ }
   emitDecided();
@@ -217,6 +216,10 @@ export function useDismissedApprovals() {
     dismissedListeners.add(listener);
     return () => { dismissedListeners.delete(listener); };
   }, () => dismissedApprovals, () => [] as string[]);
+}
+
+export function isKnownFinishedApproval(approvalId: string) {
+  return finishedApprovals.has(approvalId);
 }
 
 export function capFinishedApprovals(finishedIds: readonly string[]) {

@@ -278,23 +278,50 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
     if (!saved) return;
     setTodayView(saved.view);
     let attempts = 0;
+    let cancelled = false;
+    let restoreFrame: number | undefined;
+    const findOrigin = (id: string) => root.current?.querySelector<HTMLElement>(`[data-today-origin="${CSS.escape(id)}"]`);
+    const routineIdFromOrigin = (id: string) => {
+      if (id.startsWith('cluster-item:')) return id.slice('cluster-item:'.length);
+      if (id.startsWith('cluster-trigger:')) return id.slice('cluster-trigger:'.length).split(':').find(Boolean) ?? '';
+      const split = id.indexOf(':');
+      return split >= 0 ? id.slice(split + 1) : '';
+    };
     const restore = () => {
+      if (cancelled) return;
+      const active = document.activeElement;
+      if (attempts > 0 && active && active !== document.body) {
+        takeTodayReturn();
+        return;
+      }
       const scroller = root.current?.querySelector<HTMLElement>('.today-scroll');
-      if (!scroller && attempts++ < 12) {
-        focusFrame.current = window.requestAnimationFrame(restore);
+      if (scroller) scroller.scrollTop = saved.scrollTop;
+      const exact = findOrigin(saved.originId);
+      if (exact) {
+        takeTodayReturn();
+        if (scroller) scroller.scrollTop = saved.scrollTop;
+        exact.focus({ preventScroll: true });
+        return;
+      }
+      if (attempts++ < 15) {
+        restoreFrame = window.requestAnimationFrame(restore);
+        focusFrame.current = restoreFrame;
         return;
       }
       takeTodayReturn();
       if (scroller) scroller.scrollTop = saved.scrollTop;
-      const findOrigin = (id: string) => root.current?.querySelector<HTMLElement>(`[data-today-origin="${CSS.escape(id)}"]`);
-      const clusterItem = saved.originId.startsWith('cluster-item:') ? saved.originId.slice('cluster-item:'.length) : '';
-      const origin = findOrigin(saved.originId)
-        ?? (saved.fallbackOrigin ? findOrigin(saved.fallbackOrigin) : undefined)
-        ?? (clusterItem ? Array.from(root.current?.querySelectorAll<HTMLElement>('[data-today-origin^="cluster-trigger:"]') ?? [])
-          .find(node => (node.dataset.todayOrigin ?? '').split(':').includes(clusterItem)) : undefined);
+      const routineId = routineIdFromOrigin(saved.originId);
+      const origin = (saved.fallbackOrigin ? findOrigin(saved.fallbackOrigin) : undefined)
+        ?? (routineId ? Array.from(root.current?.querySelectorAll<HTMLElement>('[data-today-origin^="cluster-trigger:"]') ?? [])
+          .find(node => (node.dataset.todayOrigin ?? '').split(':').includes(routineId)) : undefined)
+        ?? (routineId ? findOrigin('run:' + routineId) : undefined);
       origin?.focus({ preventScroll: true });
     };
     restore();
+    return () => {
+      cancelled = true;
+      if (restoreFrame !== undefined) window.cancelAnimationFrame(restoreFrame);
+    };
   }, [route.kind, subPath]);
 
   function statusOf(profile: AssistantProfile) {

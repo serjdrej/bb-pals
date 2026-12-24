@@ -218,6 +218,7 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
   const bulkTrigger = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const listHeading = useRef<HTMLHeadingElement>(null);
+  const pendingReturnFocus = useRef(false);
   const [bulkStatus, setBulkStatus] = useState('');
 
   const filtersReady = useRef(false);
@@ -254,6 +255,7 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
       } else {
         if (resultBulk.code === 'SELECTION_MISMATCH') {
           setBulkStatus(t('listChangedNothingClosed'));
+          pendingReturnFocus.current = true;
           setConfirmingBulk(false);
           setBulkItems(null);
           await result.refetch();
@@ -289,6 +291,14 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
     }
     listHeading.current?.focus();
   }
+
+  useEffect(() => {
+    if (!pendingReturnFocus.current || confirmingBulk || bulkBusy) return;
+    pendingReturnFocus.current = false;
+    const trigger = bulkTrigger.current;
+    if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+    else listHeading.current?.focus();
+  }, [confirmingBulk, bulkBusy, canBulk]);
 
   function goToPage(next: readonly (string | undefined)[]) {
     activeTab.current?.focus();
@@ -326,7 +336,7 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
           {countsError && <p role="alert">{t('bulkCloseUnavailableCounts')}
             <button type="button" className="assistants-button" onClick={() => void retryCounts()}>{t('retry')}</button></p>}
         </div>
-        <Dialog open={confirmingBulk} onOpenChange={open => { if (!open && !bulkBusy) setConfirmingBulk(false); }}>
+        <Dialog open={confirmingBulk} onOpenChange={open => { if (!open && !bulkBusy) { pendingReturnFocus.current = true; setConfirmingBulk(false); } }}>
           <DialogContent className="assistants-overlay-tokens" onOpenAutoFocus={event => {
             event.preventDefault();
             cancelButton.current?.focus();

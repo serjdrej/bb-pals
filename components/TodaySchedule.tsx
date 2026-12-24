@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { formatClock, formatDay } from '../i18n.ts';
 import type { TodaySnapshot } from '../rpc.ts';
 import { aggregateCheckDepth, clusterScheduleMarkers, displayTimezone, lastOutcomeLabel, lastTickLabel, routinePath, routineTimeLabel,
-  schedulePauseKind, uniqueHealthCounts } from '../ui-logic.ts';
+  scheduleAxisInsetPct, scheduleMarkerPosition, schedulePauseKind, uniqueHealthCounts } from '../ui-logic.ts';
 import { PanelLink } from './PanelUi.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
@@ -37,7 +37,8 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
     return () => observer.disconnect();
   }, [pulse, marks.length]);
   const clusters = clusterScheduleMarkers(marks.filter(row => row.nextRunAt !== null) as (typeof rows[number] & { nextRunAt: number })[], left, span, axisWidth);
-  const percent = (ms: number) => (100 * (ms - left) / span) + '%';
+  const insetPct = scheduleAxisInsetPct(axisWidth);
+  const percent = (ms: number) => scheduleMarkerPosition(ms, left, span, axisWidth) + '%';
   const healthOf = (items: typeof marks) => items.some(row => row.problem === 'failed' || row.problem === 'uncertain' || row.problem === 'unavailable') ? 'error'
     : items.some(row => row.problem === 'paused') ? 'paused'
     : items.some(row => row.problem === 'waiting_root') ? 'muted' : 'healthy';
@@ -75,9 +76,11 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
     const item = checkById.get(row.routineId);
     return item ? t('latestOutcome') + ': ' + lastOutcomeLabel(item.lastOutcome, locale) + ' · ' + lastTickLabel(item.lastTick, locale) : '';
   }
+  function runTime(row: typeof rows[number]) {
+    return row.nextRunAt !== null ? formatDay(locale, row.nextRunAt) + ' ' + clock(row.nextRunAt) + ' · ' + displayTimezone(locale) : timeText(row);
+  }
   function fullLabel(row: typeof rows[number]) {
-    return [row.nextRunAt !== null ? formatDay(locale, row.nextRunAt) + ' ' + clock(row.nextRunAt) + ' · ' + displayTimezone(locale) : timeText(row),
-      row.assistantName, row.name, statusText(row), outcomeText(row)].filter(Boolean).join(' · ');
+    return [runTime(row), row.assistantName, row.name, statusText(row), outcomeText(row)].filter(Boolean).join(' · ');
   }
   function link(row: typeof rows[number], origin: string, fallback?: string) {
     const path = pathOf(row);
@@ -101,7 +104,7 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
     </p> : <p className="assistants-hint">{t('healthUnknown')}</p>}
     {error && <p role="alert">{error}</p>}
     {marks.length > 0 && <div className="today-ruler" aria-label={t('upcomingTimeline')}>
-      <div className="today-hours">{Array.from({ length: 7 }, (_, i) => <time key={i}>{clock(left + hour * i)}</time>)}</div>
+      <div className="today-hours" style={{ paddingInline: insetPct + '%' }}>{Array.from({ length: 7 }, (_, i) => <time key={i}>{clock(left + hour * i)}</time>)}</div>
       <div className="today-axis" ref={axisRef}><span className="today-now" style={{ left: percent(asOf) }} title={t('now')}>{clock(asOf)}</span>
         {clusters.map(cluster => {
           const ids = cluster.items.map(row => row.routineId).join(':');
@@ -112,7 +115,9 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
             <i data-health={healthOf(cluster.items)} /><b>×{cluster.count}</b>
           </button></PopoverTrigger><PopoverContent className="today-popover assistants-overlay-tokens" align="start" mobileTitle={t('upcomingRuns')}>
             <ul>{cluster.items.map(row => <li key={row.routineId}><span className="today-run-health" data-health={healthOf([row])} aria-hidden="true" />
-              {fullLabel(row).replace(row.name, '')}{link(row, 'cluster-item:' + row.routineId, triggerOrigin)}</li>)}</ul>
+              {runTime(row)}{' · '}{row.assistantName}{' · '}{link(row, 'cluster-item:' + row.routineId, triggerOrigin)}
+              {statusText(row) ? ' · ' + statusText(row) : ''}
+              {outcomeText(row) ? ' · ' + outcomeText(row) : ''}</li>)}</ul>
           </PopoverContent></Popover> : <PanelLink subPath={pathOf(cluster.items[0])} data-today-origin={'cluster:' + cluster.items[0].routineId}
             aria-label={fullLabel(cluster.items[0])} title={fullLabel(cluster.items[0])}
             onNavigate={() => onOpen(pathOf(cluster.items[0]))}>

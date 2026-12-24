@@ -6,7 +6,7 @@ import { assistantsRpc, type AssistantProfile, type AttentionSummary, type Effic
 import { formatClock, formatDay, type MessageKey } from '../i18n.ts';
 import { approvalOutcomeKey, compactPanel, fullTime, inboxOtherOpen, inboxPath, l1OnlyTeam, prChip, routinePath,
   todayChatAttention, todayInputs, workOutcomeLabel, workOutcomeTone, type profileStatus } from '../ui-logic.ts';
-import { capFinishedApprovals, dismissDecidedApproval, rememberDecidedApproval, setTodayView, useDecidedApprovals, useDismissedApprovals, usePanelWidth, useTodayView } from '../today-view-store.ts';
+import { capFinishedApprovals, dismissDecidedApproval, isKnownFinishedApproval, rememberDecidedApproval, setTodayView, useDecidedApprovals, useDismissedApprovals, usePanelWidth, useTodayView } from '../today-view-store.ts';
 import { useInboxCounts } from '../use-assistant-attention.ts';
 import { useInboxWakeup } from '../use-visible-polling.ts';
 import { ActionApprovalCard, ActionApprovalTarget } from './ActionApprovalCard.tsx';
@@ -216,7 +216,9 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
     routinesHealth: healthOverride,
     upcomingRoutines: data.upcomingRoutines.map(row => {
       const check = healthOverride.checks?.find(item => item.routineId === row.routineId);
-      if (!check || (check.externalEnabled !== false && check.hasSchedule !== false)) return row;
+      if (!check) return row;
+      if (check.changedFields?.includes('trigger')) return { ...row, nextRunAt: null, scheduleState: 'unknown' as const };
+      if (check.externalEnabled !== false && check.hasSchedule !== false) return row;
       return { ...row, nextRunAt: null, scheduleState: check.hasSchedule === false ? 'unscheduled' as const : row.scheduleState };
     }),
   } : data;
@@ -241,6 +243,18 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
   ];
   const pendingFollowUps = [...new Set([...decided, ...listedIds])]
     .filter(id => !approvals.some(row => row.approvalId === id));
+  const followUpStatus = new Map<string, string>();
+  for (const query of [listed, listedApproved, listedExecuting]) {
+    if (!query.data?.ok) continue;
+    for (const item of query.data.data.items) followUpStatus.set(item.approvalId, item.status);
+  }
+  const finishedFollowUp = (id: string) => {
+    const status = followUpStatus.get(id);
+    if (status === 'approved' || status === 'executing') return false;
+    if (status && ['executed', 'failed', 'uncertain', 'denied', 'expired', 'cancelled'].includes(status)) return true;
+    return isKnownFinishedApproval(id);
+  };
+  const visibleFollowUps = pendingFollowUps.filter(id => !(dismissed.includes(id) && finishedFollowUp(id)));
   return <div className="assistants-main-scroll today-scroll">
     <div className="today-shell" data-view={view} data-paused={pause.paused}>
       <div className="today-date"><time dateTime={new Date(asOf).toISOString()}>{formatDay(locale, asOf)}</time></div>
@@ -258,11 +272,11 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
           [t('working'), jobs.length], [t('results24hShort'), recentResults.length],
           [t('healthyRoutines'), routinesHealth.healthyCount],
         ].map(([label, n]) => <div key={label}><b data-empty={label === t('l3Approvals') && n === 0}>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
-        {!firstRun && counts && counts.open > 0 && priorityCount === 0 && pendingFollowUps.length === 0 && <p className="today-inbox-breakdown">
+        {!firstRun && counts && counts.open > 0 && priorityCount === 0 && visibleFollowUps.length === 0 && <p className="today-inbox-breakdown">
           <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>{t('allOpenInbox')}</PanelLink>
           {' · '}{t('urgentInbox')}: {counts.urgent} · {t('otherOpenInbox')}: {inboxOtherOpen(counts)}
         </p>}
-        {!firstRun && (priorityCount > 0 || pendingFollowUps.length > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
+        {!firstRun && (priorityCount > 0 || visibleFollowUps.length > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
           <h2>{t('needsAttention')}</h2>
           {counts && counts.open > 0 && <p className="today-inbox-breakdown">
             <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>{t('allOpenInbox')}</PanelLink>
@@ -272,8 +286,8 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
             {approvals.map(row => <TodayApproval key={row.approvalId} row={row} blocked={pause.paused || !!error}
               refetch={query.refetch} onDecision={setNotice} />)}
           </ul>}
-          {pendingFollowUps.length > 0 && <ul className="assistants-console-list">
-            {pendingFollowUps.map(id => <ApprovalFollowUp key={id} approvalId={id} dismissed={dismissed.includes(id)} />)}
+          {visibleFollowUps.length > 0 && <ul className="assistants-console-list">
+            {visibleFollowUps.map(id => <ApprovalFollowUp key={id} approvalId={id} dismissed={dismissed.includes(id)} />)}
           </ul>}
           {urgent.trips.length > 0 && <ul className="assistants-console-list">
             {urgent.trips.map(row => <li className="assistants-console-trip" key={row.assistantId}>

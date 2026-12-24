@@ -1197,17 +1197,32 @@ export function routineFailureGuidance(code: string | null | undefined): Message
   return routineConflictReason(code);
 }
 
-function clusterPass<T extends ScheduleMarkerBase>(rows: readonly T[], left: number, span: number, thresholdPercent: number): ScheduleMarkerCluster<T>[] {
+export function scheduleAxisInsetPct(axisWidth = 320) {
+  return Math.min(20, (22 / Math.max(axisWidth, 160)) * 100);
+}
+
+export function scheduleMarkerPosition(nextRunAt: number, left: number, span: number, axisWidth = 320) {
+  const insetPct = scheduleAxisInsetPct(axisWidth);
+  const ratio = Math.max(0, Math.min(1, span === 0 ? 0 : (nextRunAt - left) / span));
+  return insetPct + ratio * (100 - 2 * insetPct);
+}
+
+function clusterCentroid<T extends ScheduleMarkerBase>(items: readonly T[], left: number, span: number, axisWidth: number) {
+  return items.reduce((sum, item) => sum + scheduleMarkerPosition(item.nextRunAt, left, span, axisWidth), 0) / items.length;
+}
+
+function clusterPass<T extends ScheduleMarkerBase>(rows: readonly T[], left: number, span: number, thresholdPercent: number,
+  axisWidth: number): ScheduleMarkerCluster<T>[] {
   const sorted = [...rows].sort((a, b) => a.nextRunAt - b.nextRunAt);
   const clusters: ScheduleMarkerCluster<T>[] = [];
   for (const row of sorted) {
-    const position = 100 * (row.nextRunAt - left) / span;
+    const position = scheduleMarkerPosition(row.nextRunAt, left, span, axisWidth);
     const last = clusters[clusters.length - 1];
     if (last && position - last.position < thresholdPercent) {
       last.items.push(row);
       last.count = last.items.length;
       last.at = last.items[0].nextRunAt;
-      last.position = 100 * (last.items.reduce((sum, item) => sum + item.nextRunAt, 0) / last.items.length - left) / span;
+      last.position = clusterCentroid(last.items, left, span, axisWidth);
     } else {
       clusters.push({ at: row.nextRunAt, position, count: 1, items: [row] });
     }
@@ -1219,7 +1234,7 @@ function clusterPass<T extends ScheduleMarkerBase>(rows: readonly T[], left: num
 export function clusterScheduleMarkers<T extends ScheduleMarkerBase>(rows: readonly T[], left: number, span: number,
   axisWidth = 320, minSpacingPx = 44): ScheduleMarkerCluster<T>[] {
   const thresholdPercent = Math.max(4, (minSpacingPx / Math.max(axisWidth, 160)) * 100);
-  let clusters = clusterPass(rows, left, span, thresholdPercent);
+  let clusters = clusterPass(rows, left, span, thresholdPercent, axisWidth);
   let merged = true;
   while (merged) {
     merged = false;
@@ -1230,7 +1245,7 @@ export function clusterScheduleMarkers<T extends ScheduleMarkerBase>(rows: reado
         last.items.push(...cluster.items);
         last.count = last.items.length;
         last.at = last.items[0].nextRunAt;
-        last.position = 100 * (last.items.reduce((sum, item) => sum + item.nextRunAt, 0) / last.items.length - left) / span;
+        last.position = clusterCentroid(last.items, left, span, axisWidth);
         merged = true;
       } else next.push({ ...cluster, items: [...cluster.items] });
     }
