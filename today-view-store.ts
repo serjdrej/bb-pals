@@ -126,11 +126,15 @@ export function usePanelWidth() {
   return useSyncExternalStore(subscribePanelWidth, () => panelWidth, () => 0);
 }
 
-export type TodayReturn = { view: TodayViewMode; scrollTop: number; focus: string };
+export type TodayReturn = { view: TodayViewMode; scrollTop: number; originId: string };
 let todayReturn: TodayReturn | undefined;
 
 export function rememberTodayReturn(next: TodayReturn) {
   todayReturn = next;
+}
+
+export function peekTodayReturn() {
+  return todayReturn;
 }
 
 export function takeTodayReturn() {
@@ -146,7 +150,7 @@ function readDecided() {
   try {
     const raw = localStorage.getItem(decidedKey());
     const parsed = raw ? JSON.parse(raw) as unknown : [];
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string').slice(-20) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
   } catch { return []; }
 }
 
@@ -159,13 +163,27 @@ function emitDecided() {
 
 export function rememberDecidedApproval(approvalId: string) {
   if (!approvalId || decidedApprovals.includes(approvalId)) return;
-  decidedApprovals = [...decidedApprovals, approvalId].slice(-20);
+  decidedApprovals = [...decidedApprovals, approvalId];
   try { localStorage.setItem(decidedKey(), JSON.stringify(decidedApprovals)); } catch { /* Keep the in-memory list. */ }
   emitDecided();
 }
 
+const finishedApprovals = new Set<string>();
+
 export function dismissDecidedApproval(approvalId: string) {
+  finishedApprovals.delete(approvalId);
   decidedApprovals = decidedApprovals.filter(id => id !== approvalId);
+  try { localStorage.setItem(decidedKey(), JSON.stringify(decidedApprovals)); } catch { /* Keep the in-memory list. */ }
+  emitDecided();
+}
+
+export function capFinishedApprovals(finishedIds: readonly string[]) {
+  for (const id of finishedIds) finishedApprovals.add(id);
+  const unfinished = decidedApprovals.filter(id => !finishedApprovals.has(id));
+  const keptFinished = decidedApprovals.filter(id => finishedApprovals.has(id)).slice(-20);
+  const next = [...unfinished, ...keptFinished];
+  if (next.join() === decidedApprovals.join()) return;
+  decidedApprovals = next;
   try { localStorage.setItem(decidedKey(), JSON.stringify(decidedApprovals)); } catch { /* Keep the in-memory list. */ }
   emitDecided();
 }

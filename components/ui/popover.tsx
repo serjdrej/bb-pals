@@ -114,7 +114,7 @@ const PopoverContent = React.forwardRef<
   HTMLDivElement,
   React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content> & {
     dismissOnOutsideInteraction?: boolean;
-    mobileTitle?: string;
+    mobileTitle: string;
     mobileClassName?: string;
     onMobileContentAnimationEnd?: (open: boolean) => void;
     autoFocusRef?: React.RefObject<HTMLElement | null>;
@@ -159,7 +159,7 @@ const PopoverContent = React.forwardRef<
         <ResponsiveDrawerShell
           open={open}
           onOpenChange={onOpenChange}
-          srLabel={mobileTitle ?? ""}
+          srLabel={mobileTitle}
           closeOnBackdropClick={dismissOnOutsideInteraction}
           contentClassName={mobileClassName}
           onContentAnimationEnd={onMobileContentAnimationEnd}

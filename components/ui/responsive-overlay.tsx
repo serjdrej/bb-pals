@@ -279,11 +279,15 @@ interface DrawerDismissalHandlers {
   onInteractOutside?: (event: DrawerPointerDownOutsideEvent) => void;
 }
 
+type OverlayFocusEvent = { preventDefault(): void };
+
 interface ResponsiveDrawerShellProps extends DrawerDismissalHandlers {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   closeOnBackdropClick?: boolean;
   onAfterCloseAutoFocus?: () => void;
+  onOpenAutoFocus?: (event: OverlayFocusEvent) => void;
+  onCloseAutoFocus?: (event: OverlayFocusEvent) => void;
   srLabel?: string;
   labelledBy?: string;
   describedBy?: string;
@@ -345,6 +349,8 @@ export function ResponsiveDrawerShell({
   open,
   onOpenChange,
   onAfterCloseAutoFocus,
+  onOpenAutoFocus,
+  onCloseAutoFocus,
   closeOnBackdropClick = true,
   srLabel,
   labelledBy,
@@ -367,6 +373,8 @@ export function ResponsiveDrawerShell({
       open={open}
       onOpenChange={onOpenChange}
       onAfterCloseAutoFocus={onAfterCloseAutoFocus}
+      onOpenAutoFocus={onOpenAutoFocus}
+      onCloseAutoFocus={onCloseAutoFocus}
       closeOnBackdropClick={closeOnBackdropClick}
       srLabel={srLabel}
       labelledBy={labelledBy}
@@ -395,6 +403,8 @@ interface PersistentResponsiveDrawerShellProps extends DrawerDismissalHandlers {
   onOpenChange: (open: boolean) => void;
   closeOnBackdropClick?: boolean;
   onAfterCloseAutoFocus?: () => void;
+  onOpenAutoFocus?: (event: OverlayFocusEvent) => void;
+  onCloseAutoFocus?: (event: OverlayFocusEvent) => void;
   srLabel?: string;
   labelledBy?: string;
   describedBy?: string;
@@ -563,6 +573,8 @@ function registerOpenDrawer(
 interface UsePersistentOverlayFocusArgs {
   onAfterCloseAutoFocus?: () => void;
   onBeforeCloseAutoFocus?: () => void;
+  onOpenAutoFocus?: (event: OverlayFocusEvent) => void;
+  onCloseAutoFocus?: (event: OverlayFocusEvent) => void;
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
   open: boolean;
   panelRef: React.RefObject<HTMLElement | null>;
@@ -572,6 +584,8 @@ interface UsePersistentOverlayFocusArgs {
 export function usePersistentOverlayFocus({
   onAfterCloseAutoFocus,
   onBeforeCloseAutoFocus,
+  onOpenAutoFocus,
+  onCloseAutoFocus,
   onEscapeKeyDown,
   open,
   panelRef,
@@ -601,15 +615,25 @@ export function usePersistentOverlayFocus({
         if (!event.defaultPrevented) requestClose();
       },
     });
-    panel.focus({ preventScroll: true });
+    const openEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    onOpenAutoFocus?.(openEvent);
+    if (!openEvent.defaultPrevented) panel.focus({ preventScroll: true });
     return unregister;
-  }, [open, panelRef, requestClose]);
+  }, [onOpenAutoFocus, open, panelRef, requestClose]);
 
   const previousOpenRef = React.useRef(open);
   React.useLayoutEffect(() => {
     let cancelDeferredFocus: (() => void) | undefined;
     if (previousOpenRef.current && !open) {
       onBeforeCloseAutoFocus?.();
+      const closeEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+      onCloseAutoFocus?.(closeEvent);
+      if (closeEvent.defaultPrevented) {
+        returnFocusRef.current = null;
+        onAfterCloseAutoFocus?.();
+        previousOpenRef.current = open;
+        return;
+      }
       const returnFocus = returnFocusRef.current;
       if (
         returnFocus?.isConnected &&
@@ -639,7 +663,7 @@ export function usePersistentOverlayFocus({
     }
     previousOpenRef.current = open;
     return cancelDeferredFocus;
-  }, [onAfterCloseAutoFocus, onBeforeCloseAutoFocus, open]);
+  }, [onAfterCloseAutoFocus, onBeforeCloseAutoFocus, onCloseAutoFocus, open]);
 }
 
 type PersistentDrawerDrag = {
@@ -655,6 +679,8 @@ export function PersistentResponsiveDrawerShell({
   open,
   onOpenChange,
   onAfterCloseAutoFocus,
+  onOpenAutoFocus,
+  onCloseAutoFocus,
   closeOnBackdropClick = true,
   srLabel,
   labelledBy,
@@ -693,6 +719,8 @@ export function PersistentResponsiveDrawerShell({
   usePersistentOverlayFocus({
     onAfterCloseAutoFocus,
     onBeforeCloseAutoFocus: prepareCloseAutoFocus,
+    onOpenAutoFocus,
+    onCloseAutoFocus,
     onEscapeKeyDown,
     open,
     panelRef,

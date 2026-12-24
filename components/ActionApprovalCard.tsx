@@ -17,7 +17,7 @@ export function ActionApprovalTarget({ payload }: { payload: ApprovalParameters 
   const destination = approvalTargetDetails(payload, locale);
   const sha = payload.target?.headSha;
   return <div className="assistants-approval-target" aria-label={t('target')}>
-    {t(labels[payload.kind])}{destination && ' · ' + destination}
+    {t(labels[payload.kind])}{' · ' + destination}
     {sha && ' · '}{sha && <code className="assistants-sha" title={sha}>{shortSha(sha)}</code>}
     {sha && <button type="button" className="assistants-copy" title={sha} aria-label={t('copy')} onClick={() => {
       void experimental_copyToClipboard({ text: sha }).then(copied => copied ? toast.success(t('copied')) : toast.error(t('copyFailed')));
@@ -76,6 +76,8 @@ function ApprovalForm({ payload, submit, cancel }: Pick<PluginPendingInteraction
   const submitting = useRef(false);
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'approvalGet', input: { approvalId: payload.approvalId } });
   const data = query.data?.ok ? query.data.data : null;
+  const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
+  const initiator = data ? list.data?.find(profile => profile.id === data.assistantId)?.name : undefined;
   async function respond(choice: RpcInput<'approvalDecide'>['choice'] | 'cancel') {
     if (submitting.current) return;
     submitting.current = true;
@@ -89,16 +91,20 @@ function ApprovalForm({ payload, submit, cancel }: Pick<PluginPendingInteraction
       setBusy(false);
     }
   }
-  const closed = data !== null && data.status !== 'pending';
+  const loaded = data !== null;
+  const expired = (data?.expiresAt ?? payload.expiresAt) <= Date.now();
+  const pending = data?.status === 'pending';
+  const closed = loaded && (!pending || expired);
   return <ActionApprovalCard payload={payload} expiresAt={payload.expiresAt}>
+    {initiator && <p>{t('initiator')}: {initiator}</p>}
     <label>{t('decisionNote')}
-      <VoiceInputTextarea value={note} maxLength={1000} rows={2} disabled={busy || closed} onValueChange={setNote} />
+      <VoiceInputTextarea value={note} maxLength={1000} rows={2} disabled={busy || closed || !loaded} onValueChange={setNote} />
     </label>
     {data?.status === 'pending' && !data.canApprove && <p role="status">{t('approvalUnavailable')}</p>}
     {error && <p role="alert">{t('approvalReplyFailed')}</p>}
     <div className="assistants-approval-actions">
-      <button type="button" disabled={busy || !data?.canApprove} onClick={() => void respond('approve')}>{t('approve')}</button>
-      <button type="button" disabled={busy || closed} onClick={() => void respond('deny')}>{t('deny')}</button>
+      <button type="button" disabled={busy || !loaded || !pending || expired || !data?.canApprove} onClick={() => void respond('approve')}>{t('approve')}</button>
+      <button type="button" disabled={busy || !loaded || !pending || expired} onClick={() => void respond('deny')}>{t('deny')}</button>
       <button type="button" disabled={busy} onClick={() => void respond('cancel')}>{t('cancel')}</button>
     </div>
   </ActionApprovalCard>;

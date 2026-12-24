@@ -2,9 +2,9 @@ import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { experimental_useRpcQuery, UrlLink, useBbNavigate, useRpc, type PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type InboxItem, type RpcData, type RpcInput } from '../rpc.ts';
-import { bulkCloseEnabled, freezeBulkItems, fullTime, inboxTabLabels, relativeTime, snoozeOptions, workOutcomeLabel,
+import { bulkCloseEnabled, confirmCloseScopeText, freezeBulkItems, fullTime, inboxTabLabels, relativeTime, snoozeOptions, workOutcomeLabel,
   workThreadStatus, type InboxKindFilter } from '../ui-logic.ts';
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useInboxWakeup, useVisiblePolling } from '../use-visible-polling.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { PanelIcon, PanelLink } from './PanelUi.tsx';
@@ -19,23 +19,6 @@ type CardListProps = {
   onItem(itemId: string): void;
   onWork(itemId: string): void;
 };
-
-export function InboxFilter({ profiles, assistantId, onFilter }: {
-  profiles: readonly AssistantProfile[];
-  assistantId?: string;
-  onFilter(id?: string): void;
-}) {
-  const { t } = useLocale();
-  return (
-    <select className="assistants-control assistants-inbox-filter" aria-label={t('filterByPal')} data-assistants-focus="inbox-filter"
-      value={assistantId ?? ''} onChange={event => onFilter(event.target.value || undefined)}>
-      <option value="">{t('allPals')}</option>
-      {profiles.map(profile => (
-        <option key={profile.id} value={profile.id}>{profile.name}{profile.archived ? t('archivedSuffix') : ''}</option>
-      ))}
-    </select>
-  );
-}
 
 function LinkedWork({ itemId, threadId, thread, onResult }: {
   itemId: string;
@@ -224,6 +207,7 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
   const error = result.data?.ok === false ? rpcMessage(result.data) : result.error ? t('inboxLoadFailed') : undefined;
   useInboxWakeup(result.refetch, page);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const bulkSubmitting = useRef(false);
   const [confirmingBulk, setConfirmingBulk] = useState(false);
   const [bulkItems, setBulkItems] = useState<{ itemId: string; expectedRevision: number }[] | null>(null);
   const [bulkScope, setBulkScope] = useState('');
@@ -250,7 +234,12 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
   }, [trimmedSearch, status, assistantId, kind]);
 
   async function closeNonUrgent() {
-    if (!bulkItems?.length || bulkBusy || !confirmingBulk || bulkScope !== scopeKey) return;
+    if (bulkSubmitting.current || !bulkItems?.length || bulkBusy || !confirmingBulk || bulkScope !== scopeKey) return;
+    if (countsError || counts === undefined) {
+      setBulkStatus(t('bulkCloseUnavailableCounts'));
+      return;
+    }
+    bulkSubmitting.current = true;
     setBulkBusy(true);
     try {
       const resultBulk = await rpcBulk.call('inboxBulkResolve', {
@@ -274,6 +263,7 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
       await result.refetch();
       setBulkStatus(t('itemStateChangeFailed'));
     } finally {
+      bulkSubmitting.current = false;
       setBulkBusy(false);
     }
   }
@@ -309,8 +299,8 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
               setBulkScope('');
               onPage([undefined], next.trim());
             }} />
-          {canBulk && !confirmingBulk && <button type="button" className="assistants-button" ref={bulkTrigger}
-            disabled={bulkBusy} onClick={() => { setBulkItems(pageNonUrgent); setConfirmingBulk(true); setBulkScope(scopeKey); }}>{t('closeNonUrgentOnPage')}</button>}
+          {canBulk && <button type="button" className="assistants-button" ref={bulkTrigger}
+            disabled={bulkBusy || confirmingBulk} onClick={() => { setBulkItems(pageNonUrgent); setConfirmingBulk(true); setBulkScope(scopeKey); setBulkStatus(''); }}>{t('closeNonUrgentOnPage')}</button>}
           {countsError && <p role="alert">{t('bulkCloseUnavailableCounts')}
             <button type="button" className="assistants-button" onClick={() => void retryCounts()}>{t('retry')}</button></p>}
         </div>
@@ -323,16 +313,18 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
             (bulkTrigger.current ?? listHeading.current)?.focus();
           }}>
             <DialogTitle>{t('closeNonUrgentOnPage')}</DialogTitle>
-            <p>{t('confirmCloseScope', { count: bulkItems?.length ?? 0, scope: assistantId ?? t('allPals') })}</p>
+            <DialogDescription>{confirmCloseScopeText(locale, bulkItems?.length ?? 0,
+              assistantId ? (profiles.find(profile => profile.id === assistantId)?.name ?? t('pal')) : t('allPals'))}</DialogDescription>
+            {bulkStatus && confirmingBulk && <p role="alert">{bulkStatus}</p>}
             <div className="assistants-actions">
               <button type="button" className="assistants-button assistants-quiet" ref={cancelButton} disabled={bulkBusy}
                 onClick={() => setConfirmingBulk(false)}>{t('cancel')}</button>
-              <button type="button" className="assistants-button assistants-danger" disabled={bulkBusy || !bulkItems?.length}
+              <button type="button" className="assistants-button assistants-danger" disabled={bulkBusy || !bulkItems?.length || countsError || counts === undefined}
                 onClick={() => void closeNonUrgent()}>{t('confirm')}</button>
             </div>
           </DialogContent>
         </Dialog>
-        {bulkStatus && <p role="status">{bulkStatus}</p>}
+        {bulkStatus && !confirmingBulk && <p role="status">{bulkStatus}</p>}
         {countsError && !error && <InboxReadState error={t('inboxCountsRefreshFailed')}
           fetching={false} retry={retryCounts} />}
         {(!page || error) && <InboxReadState error={error} fetching={result.isFetching} retry={result.refetch} />}

@@ -1,4 +1,4 @@
-import { formatDate, rpcFailureCodeText, t, type Locale, type MessageKey } from './i18n.ts';
+import { formatDate, pluralKey, rpcFailureCodeText, t, type Locale, type MessageKey } from './i18n.ts';
 import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { fitsCodePoints, handoffComment, handoffLimits } from './handoff-text.ts';
 import { type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type AttentionSummary, type InboxItem, type RoutineSpec,
@@ -32,10 +32,15 @@ export function latestSettings<Saved, Current>(saved: Saved | undefined, current
   return saved !== undefined && savedRevision !== undefined && savedRevision > currentRevision ? saved : current;
 }
 
-export function approvalTargetDetails({ kind, target }: ApprovalParameters, locale: Locale = 'ru') {
-  return [target?.repo, target?.prNumber === undefined ? null : '#' + target.prNumber, target?.ref,
+export function approvalTargetDetails({ kind, target, files }: ApprovalParameters, locale: Locale = 'ru') {
+  const parts = [target?.repo, target?.prNumber === undefined ? null : '#' + target.prNumber, target?.ref,
     kind === 'pr_merge' ? target?.mergeMethod ?? 'squash' : kind === 'pr_ready' ? t(locale, 'withoutMerging') : null]
-    .filter(Boolean).join(' · ');
+    .filter(Boolean);
+  if (files?.length) {
+    parts.push(files[0]);
+    if (files.length > 1) parts.push(t(locale, 'moreFiles', { count: files.length - 1 }));
+  }
+  return parts.length ? parts.join(' · ') : t(locale, 'targetNotSpecified');
 }
 
 export function approvalFormSubmission({ approvalId, nonce, hash }: ApprovalFormPayload,
@@ -1045,6 +1050,10 @@ export function compactPanel(width: number) {
   return width > 0 && width <= 430;
 }
 
+export function profileBodyNav(width: number) {
+  return width > 0 && width <= 920;
+}
+
 export type SidebarPauseKind = 'checking' | 'unknown' | 'active' | 'paused';
 
 export function sidebarPauseState(query: {
@@ -1052,7 +1061,10 @@ export function sidebarPauseState(query: {
   error?: unknown;
 }): { kind: SidebarPauseKind; pending: number; paused: boolean } {
   if (!query.data && !query.error) return { kind: 'checking', pending: 0, paused: false };
-  if (!query.data || query.data.ok !== true) return { kind: 'unknown', pending: 0, paused: false };
+  if (query.error || !query.data || query.data.ok !== true) {
+    const pending = query.data?.ok === true ? (query.data.data.pendingStopFailures?.length ?? 0) : 0;
+    return { kind: 'unknown', pending, paused: false };
+  }
   const pending = query.data.data.pendingStopFailures?.length ?? 0;
   return { kind: query.data.data.paused ? 'paused' : 'active', pending, paused: query.data.data.paused };
 }
@@ -1087,8 +1099,9 @@ export function schedulePauseKind(check: HealthCheck | undefined, globallyPaused
 export function lastTickLabel(tick: HealthCheck['lastTick'], locale: Locale = 'ru') {
   if (tick === 'quiet') return t(locale, 'noChanges');
   if (tick === 'stale') return t(locale, 'staleData');
+  if (tick === 'changed') return t(locale, 'tickChanged');
   if (tick === null || tick === undefined) return t(locale, 'noData');
-  return tick;
+  return t(locale, 'noData');
 }
 
 export function lastOutcomeLabel(outcome: HealthCheck['lastOutcome'], locale: Locale = 'ru') {
@@ -1107,8 +1120,30 @@ export function checkDepthLabel(depth: HealthCheck['checkDepth'] | undefined, lo
   return t(locale, 'noData');
 }
 
-export function l1OnlyTeam(team: TodaySnapshot['team'], approvals: readonly unknown[]) {
-  return approvals.length === 0 && !team.some(row => row.effectiveLevel === 'L2' || row.effectiveLevel === 'L3');
+export function aggregateCheckDepth(checks: readonly Pick<HealthCheck, 'checkDepth'>[] | undefined, locale: Locale = 'ru') {
+  if (!checks?.length) return t(locale, 'noData');
+  const full = checks.filter(row => row.checkDepth === 'full').length;
+  if (full === checks.length) return t(locale, 'checkDepthFull');
+  if (checks.every(row => row.checkDepth === 'none')) return t(locale, 'checkDepthNone');
+  if (checks.every(row => row.checkDepth === 'summary')) return t(locale, 'checkDepthSummary');
+  return t(locale, 'checkDepthPartial', { checked: full, total: checks.length });
+}
+
+export function l1OnlyTeam(levels: readonly ('L0' | 'L1' | 'L2' | 'L3')[], approvals: readonly unknown[]) {
+  return approvals.length === 0 && !levels.some(level => level === 'L2' || level === 'L3');
+}
+
+export function confirmCloseScopeText(locale: Locale, count: number, scope: string) {
+  return t(locale, pluralKey(locale, count, {
+    one: 'confirmCloseScopeOne', few: 'confirmCloseScopeFew', many: 'confirmCloseScopeMany',
+  }), { count, scope });
+}
+
+export function stopFailureLabel(failure: { threadId: string | null; code: 'unavailable' | 'failed' | 'interrupted' }, locale: Locale = 'ru') {
+  const thread = failure.threadId ?? t(locale, 'threadListUnavailable');
+  const reason = failure.code === 'interrupted' ? t(locale, 'stopInterrupted')
+    : failure.code === 'unavailable' ? t(locale, 'stopUnavailableReason') : t(locale, 'stopFailedReason');
+  return thread + ' · ' + reason;
 }
 
 export function inboxOtherOpen(counts: { open: number; urgent: number }) {

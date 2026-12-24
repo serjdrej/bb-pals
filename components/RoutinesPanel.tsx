@@ -238,32 +238,35 @@ function RoutineHistory({ row, timezone }: { row: RoutineView; timezone: string 
 }
 
 type ReconcileField = 'name' | 'trigger' | 'enabled' | 'prompt';
-type ReconcileDraft = { action: 'accept_external' | 'restore_local' | 'detach_local' | 'sync'; field?: ReconcileField };
+type ReconcileDraft = {
+  assistantId: string; routineId: string; expectedRevision: number; expectedExternalVersion: string;
+  action: 'accept_external' | 'restore_local' | 'detach_local' | 'sync'; field?: ReconcileField;
+  savedValue: string; activeValue: string; hadExternalPrompt: boolean; externalPromptSnapshot?: string; requestId: string;
+};
 
-function fieldText(value: unknown, locale: Parameters<typeof watchSchedule>[1]) {
-  if (value === undefined || value === null) return '—';
-  if (typeof value === 'boolean') return value ? 'on' : 'off';
-  if (typeof value === 'object' && value && 'triggerType' in (value as WatchTrigger))
-    return watchSchedule(value as WatchTrigger, locale);
-  return String(value);
+function enabledText(value: boolean | null | undefined, t: ReturnType<typeof useLocale>['t']) {
+  if (value == null) return '—';
+  return value ? t('routineEnabled') : t('routinePaused');
 }
 
-function RoutineConflict({ row, profile, onChange }: { row: RoutineView; profile: AssistantProfile; onChange(): void }) {
-  const { locale, t } = useLocale();
+function RoutineConflict({ row, profile, action, detailFailed, draft, draftNotice, onDraft, onNotice }: {
+  row: RoutineView; profile: AssistantProfile; action: ReturnType<typeof useRoutineAction>;
+  detailFailed: boolean; draft?: ReconcileDraft; draftNotice: string;
+  onDraft(next?: ReconcileDraft): void; onNotice(text: string): void;
+}) {
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
-  const action = useRoutineAction(onChange);
-  const [draft, setDraft] = useState<ReconcileDraft>();
   const [expanded, setExpanded] = useState(false);
   const check = row.check;
   const spec = row.spec;
   const automation = row.automation;
   const recipientUnconfirmed = row.health === 'UNBOUND' || row.health === 'NO_THREAD' || !profile.threadId;
-  const promptVisible = row.kind === 'ritual' && check?.externalPrompt !== undefined && !recipientUnconfirmed;
+  const promptVisible = !detailFailed && row.kind === 'ritual' && check?.externalPrompt !== undefined && !recipientUnconfirmed;
   const fields: { field: ReconcileField; saved: string; active: string }[] = [
     { field: 'name', saved: spec?.name ?? '—', active: automation?.name ?? '—' },
     { field: 'trigger', saved: spec?.trigger ? watchSchedule(spec.trigger, locale) : '—',
       active: automation?.trigger ? watchSchedule(automation.trigger, locale) : '—' },
-    { field: 'enabled', saved: spec ? String(spec.enabled) : '—', active: check?.externalEnabled == null ? '—' : String(check.externalEnabled) },
+    { field: 'enabled', saved: enabledText(spec?.enabled, t), active: enabledText(check?.externalEnabled, t) },
     ...(promptVisible ? [{ field: 'prompt' as const, saved: spec?.kind === 'ritual' ? spec.prompt : '—', active: check!.externalPrompt! }] : []),
   ];
   const changed = new Set(check?.changedFields ?? []);
@@ -271,60 +274,90 @@ function RoutineConflict({ row, profile, onChange }: { row: RoutineView; profile
   const conflict = check?.configAligned === 'conflict' || row.health === 'CONFLICT';
   const reason = routineConflictReason(row.health);
 
-  async function confirmDraft() {
-    if (!draft || !version || action.busy) return;
-    const reconcileAction = draft.action;
-    const field = draft.field;
-    if (reconcileAction === 'sync') {
-      const synced = await action.run(['sync', row.revision, version], id => rpc.call('routineSyncExecution', routineInputs.syncExecution(row, id)),
-        () => setDraft(undefined));
-      if (synced && !synced.ok && synced.code === 'CONFLICT') setDraft(undefined);
-      return;
-    }
-    const response = await action.run(['reconcile', reconcileAction, field, row.revision, version], id =>
-      rpc.call('routineReconcile', routineInputs.reconcile(row, id, reconcileAction, version, field)),
-      () => setDraft(undefined));
-    if (response && !response.ok && response.code === 'CONFLICT') setDraft(undefined);
+  function openDraft(nextAction: ReconcileDraft['action'], field?: ReconcileField) {
+    if (!version || detailFailed) return;
+    const savedValue = field === 'name' ? spec?.name ?? '—' : field === 'trigger' ? (spec?.trigger ? watchSchedule(spec.trigger, locale) : '—')
+      : field === 'enabled' ? enabledText(spec?.enabled, t) : field === 'prompt' ? (spec?.kind === 'ritual' ? spec.prompt : '—') : '';
+    const activeValue = field === 'name' ? automation?.name ?? '—' : field === 'trigger' ? (automation?.trigger ? watchSchedule(automation.trigger, locale) : '—')
+      : field === 'enabled' ? enabledText(check?.externalEnabled, t) : field === 'prompt' ? (check?.externalPrompt ?? '—') : '';
+    onNotice('');
+    onDraft({
+      assistantId: profile.id, routineId: row.routineId, expectedRevision: row.revision, expectedExternalVersion: version,
+      action: nextAction, field, savedValue, activeValue, hadExternalPrompt: check?.externalPrompt !== undefined,
+      externalPromptSnapshot: check?.externalPrompt, requestId: crypto.randomUUID(),
+    });
   }
 
-  if (!check && !conflict && !reason) return null;
+  async function confirmDraft() {
+    if (!draft || action.busy || detailFailed) return;
+    if (profile.id !== draft.assistantId || row.routineId !== draft.routineId || row.revision !== draft.expectedRevision
+      || check?.externalVersion !== draft.expectedExternalVersion
+      || (check?.externalPrompt ?? undefined) !== draft.externalPromptSnapshot) {
+      onDraft(undefined);
+      onNotice(t('reconcileDraftStale'));
+      return;
+    }
+    const frozen = { ...row, revision: draft.expectedRevision };
+    const reconcileAction = draft.action;
+    if (reconcileAction === 'sync') {
+      const synced = await action.run(['sync', draft.expectedRevision, draft.expectedExternalVersion, draft.requestId],
+        () => rpc.call('routineSyncExecution', routineInputs.syncExecution(frozen, draft.requestId)),
+        () => onDraft(undefined));
+      if (synced && !synced.ok && synced.code === 'CONFLICT') {
+        onDraft(undefined);
+        onNotice(t('reconcileDraftStale'));
+      }
+      return;
+    }
+    const response = await action.run(['reconcile', reconcileAction, draft.field, draft.expectedRevision, draft.expectedExternalVersion, draft.requestId],
+      () => rpc.call('routineReconcile', routineInputs.reconcile(frozen, draft.requestId, reconcileAction, draft.expectedExternalVersion, draft.field)),
+      () => onDraft(undefined));
+    if (response && !response.ok && response.code === 'CONFLICT') {
+      onDraft(undefined);
+      onNotice(t('reconcileDraftStale'));
+    } else if (response && !response.ok) {
+      onNotice(rpcMessage(response));
+    }
+  }
+
+  if (!check && !conflict && !reason && !draftNotice) return null;
   return <section className="assistants-routine-diff" aria-label={t('savedInPals')}>
     {check && <p className="assistants-hint">
       {check.checkedAt != null ? t('checkedAtLabel', { time: watchTime(check.checkedAt, 'UTC', locale) }) : t('noData')}
       {' · '}{checkDepthLabel(check.checkDepth, locale)}
-      {check.configAligned === 'conflict' ? ' · ' + t('bindingMismatch') : ''}
     </p>}
     {reason && <p role="alert">{t(reason)}</p>}
+    {detailFailed && <p role="alert">{t('routineReasonUnavailable')}</p>}
     {check?.configAligned === 'conflict' && changed.size === 0 && <p>{t('bindingMismatch')}</p>}
     {check?.executionDrift === true && <p>{t('executionDriftSeparate')}</p>}
+    {draftNotice && <p role="alert">{draftNotice}</p>}
     {fields.map(item => {
       const long = item.field === 'prompt' && (item.saved.length > 240 || item.active.length > 240);
       const saved = long && !expanded ? item.saved.slice(0, 240) : item.saved;
       const active = long && !expanded ? item.active.slice(0, 240) : item.active;
       return <div className="assistants-routine-diff-field" key={item.field} data-changed={changed.has(item.field)}>
-        <strong>{item.field === 'name' ? t('name') : item.field === 'trigger' ? t('schedule') : item.field === 'enabled' ? t('active') : t('prompt')}</strong>
+        <strong>{item.field === 'name' ? t('name') : item.field === 'trigger' ? t('schedule') : item.field === 'enabled' ? t('routineStatusField') : t('prompt')}</strong>
         <span>{changed.has(item.field) ? t('fieldChanged') : t('fieldUnchanged')}</span>
         <p><small>{t('savedInPals')}</small> {saved}</p>
         <p><small>{t('activeInAutomations')}</small> {active}</p>
-        {conflict && version && changed.has(item.field) && !profile.archived && <>
+        {conflict && version && changed.has(item.field) && !profile.archived && !detailFailed && <>
           <button type="button" className="assistants-button" disabled={action.busy}
-            onClick={() => setDraft({ action: 'accept_external', field: item.field })}>{t('useAutomationsValue')}</button>
+            onClick={() => openDraft('accept_external', item.field)}>{t('useAutomationsValue')}</button>
           <button type="button" className="assistants-button" disabled={action.busy || (item.field === 'prompt' && !promptVisible)}
-            onClick={() => setDraft({ action: 'restore_local', field: item.field })}>{t('restorePalsValue')}</button>
+            onClick={() => openDraft('restore_local', item.field)}>{t('restorePalsValue')}</button>
         </>}
         {long && <button type="button" className="assistants-button assistants-quiet" onClick={() => setExpanded(open => !open)}>
           {expanded ? t('hideFullText') : t('showFullText')}</button>}
       </div>;
     })}
     <div className="assistants-actions">
-      {row.actions.includes('sync') && version && <button type="button" className="assistants-button" disabled={action.busy}
-        onClick={() => setDraft({ action: 'sync' })}>{t('syncExecutionSettings')}</button>}
-      {conflict && version && <button type="button" className="assistants-button" disabled={action.busy}
-        onClick={() => setDraft({ action: 'detach_local' })}>{t('unlinkFromPals')}</button>}
+      {row.actions.includes('sync') && version && !detailFailed && <button type="button" className="assistants-button" disabled={action.busy}
+        onClick={() => openDraft('sync')}>{t('syncExecutionSettings')}</button>}
+      {conflict && version && !detailFailed && <button type="button" className="assistants-button" disabled={action.busy}
+        onClick={() => openDraft('detach_local')}>{t('unlinkFromPals')}</button>}
     </div>
-    {check && <p>{t('latestOutcome')}: {lastOutcomeLabel(check.lastOutcome, locale)} · {lastTickLabel(check.lastTick, locale)}</p>}
-    {action.error && <p role="alert" className="assistants-error">{action.error}</p>}
-    <Dialog open={!!draft} onOpenChange={open => { if (!open && !action.busy) setDraft(undefined); }}>
+    {action.error && !draft && <p role="alert" className="assistants-error">{action.error}</p>}
+    <Dialog open={!!draft} onOpenChange={open => { if (!open && !action.busy) onDraft(undefined); }}>
       <DialogContent className="assistants-overlay-tokens">
         <DialogTitle>{draft?.action === 'accept_external' ? t('useAutomationsValue')
           : draft?.action === 'restore_local' ? t('restorePalsValue')
@@ -335,14 +368,13 @@ function RoutineConflict({ row, profile, onChange }: { row: RoutineView; profile
         {draft?.action === 'sync' && <p>{t('confirmSyncExecution')}</p>}
         {draft?.action === 'detach_local' && <p>{t('confirmUnlink')}</p>}
         {draft?.field && <>
-          <p>{t('savedInPals')}: {fieldText(draft.field === 'name' ? spec?.name : draft.field === 'trigger' ? spec?.trigger
-            : draft.field === 'enabled' ? spec?.enabled : spec?.kind === 'ritual' ? spec.prompt : undefined, locale)}</p>
-          <p>{t('activeInAutomations')}: {fieldText(draft.field === 'name' ? automation?.name : draft.field === 'trigger' ? automation?.trigger
-            : draft.field === 'enabled' ? check?.externalEnabled : check?.externalPrompt, locale)}</p>
+          <p>{t('savedInPals')}: {draft.savedValue}</p>
+          <p>{t('activeInAutomations')}: {draft.field === 'prompt' && !promptVisible ? '—' : draft.activeValue}</p>
         </>}
+        {(action.error || draftNotice) && <p role="alert" className="assistants-error">{action.error || draftNotice}</p>}
         <div className="assistants-actions">
-          <button type="button" className="assistants-button assistants-quiet" disabled={action.busy} onClick={() => setDraft(undefined)}>{t('cancel')}</button>
-          <button type="button" className="assistants-button assistants-primary" disabled={action.busy || !version}
+          <button type="button" className="assistants-button assistants-quiet" disabled={action.busy} onClick={() => onDraft(undefined)}>{t('cancel')}</button>
+          <button type="button" className="assistants-button assistants-primary" disabled={action.busy || detailFailed || !draft}
             onClick={() => void confirmDraft()}>{t('confirm')}</button>
         </div>
       </DialogContent>
@@ -356,7 +388,10 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange, selected }:
 }) {
   const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
-  const action = useRoutineAction(onChange);
+  const detail = experimental_useRpcQuery({ contract: assistantsRpc, method: 'routineGet',
+    input: routineInputs.get(profile.id, row.routineId), enabled: selected === true });
+  const refreshCard = () => { onChange(); void detail.refetch(); };
+  const action = useRoutineAction(refreshCard);
   const [editing, setEditing] = useState<RoutineView>();
   const [history, setHistory] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -364,15 +399,9 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange, selected }:
   const [dryId, setDryId] = useState<string>();
   const [dry, setDry] = useState<RpcData<'routineDryGet'>>();
   const [dryPollError, setDryPollError] = useState(false);
+  const [draft, setDraft] = useState<ReconcileDraft>();
+  const [draftNotice, setDraftNotice] = useState('');
   const reportId = useId();
-  const name = row.automation?.name ?? row.spec?.name ?? t(kinds[row.kind]);
-  const trigger: WatchTrigger | undefined = row.automation?.trigger ?? row.spec?.trigger;
-  const timezone = trigger?.triggerType === 'schedule' ? trigger.timezone : browserTimezone;
-  const target = row.projectId && row.automationId ? { projectId: row.projectId, automationId: row.automationId } : null;
-  const enabled = row.automation?.enabled ?? row.spec?.enabled;
-  const has = (item: RoutineView['actions'][number]) => row.actions.includes(item);
-  const state = row.health === 'ROUTINE_UNCERTAIN' ? routineStatusLabel('uncertain', locale) : row.health ? routineStatusLabel('failed', locale)
-    : row.state === 'ready' && !enabled ? t('paused') : routineStatusLabel(row.state, locale);
 
   useVisiblePolling({
     enabled: !!dryId && dry?.state === 'running', interval: 1000, refreshKey: dryId ?? '',
@@ -389,66 +418,95 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange, selected }:
     },
   });
 
-  const detail = experimental_useRpcQuery({ contract: assistantsRpc, method: 'routineGet',
-    input: routineInputs.get(profile.id, row.routineId), enabled: selected === true });
-  const live = detail.data?.ok && detail.data.data.routineId === row.routineId ? detail.data.data : row;
+  const detailFailed = selected === true && (detail.data?.ok === false || !!detail.error);
+  const liveBase = detail.data?.ok && detail.data.data.routineId === row.routineId ? detail.data.data : row;
+  const live = detailFailed ? { ...liveBase, check: liveBase.check ? { ...liveBase.check, externalPrompt: undefined } : liveBase.check } : liveBase;
+  const name = live.automation?.name ?? live.spec?.name ?? t(kinds[live.kind]);
+  const trigger: WatchTrigger | undefined = live.automation?.trigger ?? live.spec?.trigger;
+  const timezone = trigger?.triggerType === 'schedule' ? trigger.timezone : browserTimezone;
+  const target = live.projectId && live.automationId ? { projectId: live.projectId, automationId: live.automationId } : null;
+  const enabled = live.automation?.enabled ?? live.spec?.enabled;
+  const has = (item: RoutineView['actions'][number]) => live.actions.includes(item);
+  const state = live.health === 'ROUTINE_UNCERTAIN' ? routineStatusLabel('uncertain', locale) : live.health ? routineStatusLabel('failed', locale)
+    : live.state === 'ready' && !enabled ? t('paused') : routineStatusLabel(live.state, locale);
   const card = useRef<HTMLElement>(null);
-  const refreshCard = () => { onChange(); void detail.refetch(); };
   useEffect(() => {
     if (selected) card.current?.focus();
   }, [selected, row.routineId]);
+  useEffect(() => {
+    if (!draft) return;
+    if (detailFailed) {
+      setDraft(undefined);
+      setDraftNotice(t('routineReasonUnavailable'));
+      return;
+    }
+    if (live.routineId !== draft.routineId || live.revision !== draft.expectedRevision
+      || live.check?.externalVersion !== draft.expectedExternalVersion
+      || (live.check?.externalPrompt ?? undefined) !== draft.externalPromptSnapshot
+      || (draft.hadExternalPrompt && live.check?.externalPrompt === undefined)) {
+      setDraft(undefined);
+      setDraftNotice(t('reconcileDraftStale'));
+    }
+  }, [detailFailed, draft, live, t]);
 
   return <article ref={card} tabIndex={selected ? -1 : undefined} data-routine-id={row.routineId}
     className="assistants-watch-section assistants-routine-card" data-selected={selected || undefined}>
     <div className="assistants-routine-heading">
-      <h3><span className="assistants-status-dot" data-tone={row.health || row.state === 'failed' || row.state === 'uncertain' ? 'error' : !enabled ? 'paused' : row.state === 'ready' ? 'ready' : 'muted'} aria-hidden="true" />{profile.name} · {name}</h3><span className="assistants-hint">{t(kinds[row.kind])} · {state}</span>
+      <h3><span className="assistants-status-dot" data-tone={live.health || live.state === 'failed' || live.state === 'uncertain' ? 'error' : !enabled ? 'paused' : live.state === 'ready' ? 'ready' : 'muted'} aria-hidden="true" />{profile.name} · {name}</h3><span className="assistants-hint">{t(kinds[live.kind])} · {state}</span>
     </div>
-    <RoutineConflict row={live} profile={profile} onChange={refreshCard} />
+    <RoutineConflict row={live} profile={profile} action={action} detailFailed={detailFailed} draft={draft} draftNotice={draftNotice}
+      onDraft={setDraft} onNotice={setDraftNotice} />
     <dl className="assistants-watch-meta">
       <div><dt>{t('schedule')}</dt><dd>{trigger ? watchSchedule(trigger, locale) : t('unlinked')}</dd></div>
-      {row.projectId && <div><dt>{t('project')}</dt><dd>{projects.find(p => p.id === row.projectId)?.name ?? row.projectId}</dd></div>}
-      {row.automation?.nextRunAt != null && <div><dt>{t('nextRun')}</dt><dd>{watchTime(row.automation.nextRunAt, timezone, locale)}</dd></div>}
-      <div><dt>{t('latestOutcome')}</dt><dd>{row.automation?.lastRunStatus ? t(runStatuses[row.automation.lastRunStatus]) : t('noRunsYet')}</dd></div>
+      {live.projectId && <div><dt>{t('project')}</dt><dd>{projects.find(p => p.id === live.projectId)?.name ?? live.projectId}</dd></div>}
+      {live.automation?.nextRunAt != null && <div><dt>{t('nextRun')}</dt><dd>{watchTime(live.automation.nextRunAt, timezone, locale)}</dd></div>}
     </dl>
-    {row.health && <p className="assistants-hint">{row.health === 'INVALID_AUTOMATION' && row.state === 'waiting_root'
-      ? t('oneOffRunDateExpired') : routineHealthLabel(row.health, locale)}</p>}
-    {row.state === 'waiting_root' && <p className="assistants-hint">{profile.threadId
+    {live.health && <p className="assistants-hint">{live.health === 'INVALID_AUTOMATION' && live.state === 'waiting_root'
+      ? t('oneOffRunDateExpired') : routineHealthLabel(live.health, locale)}</p>}
+    {live.state === 'waiting_root' && <p className="assistants-hint">{profile.threadId
       ? t('ritualWaitingForSettings') : t('openChatForRitualSchedule')}</p>}
     {run && <p role="status">{t('manualRunOutcome', { outcome: runOutcome(run, locale) })}</p>}
-    {action.error && <p className="assistants-error" role="alert">{action.error}</p>}
+    {action.error && !draft && <p className="assistants-error" role="alert">{action.error}</p>}
     <div className="assistants-actions">
       {!profile.archived && has('run') && <button type="button" className="assistants-button assistants-primary" disabled={action.busy}
-        onClick={() => void action.run(['run', row.revision], id => rpc.call('routineRunNow', routineInputs.runNow(row, id)),
+        onClick={() => void action.run(['run', live.revision], id => rpc.call('routineRunNow', routineInputs.runNow(live, id)),
           value => setRun(value.run))}>{t('runNow')}</button>}
       {has('set_enabled') && (!profile.archived || enabled) && <button type="button" className="assistants-button" disabled={action.busy}
-        onClick={() => void action.run(['enabled', row.revision, !enabled], id =>
-          rpc.call('routineSetEnabled', routineInputs.setEnabled(row, id, !enabled)))}>{enabled ? t('pauseAction') : t('resumeAction')}</button>}
-      {!profile.archived && has('retry') && (row.health === 'ROUTINE_UNCERTAIN' || row.state === 'failed' || row.state === 'uncertain') &&
+        onClick={() => void action.run(['enabled', live.revision, !enabled], id =>
+          rpc.call('routineSetEnabled', routineInputs.setEnabled(live, id, !enabled)))}>{enabled ? t('pauseAction') : t('resumeAction')}</button>}
+      {!profile.archived && has('retry') && (live.health === 'ROUTINE_UNCERTAIN' || live.state === 'failed' || live.state === 'uncertain') &&
         <button type="button" className="assistants-button" disabled={action.busy}
-          onClick={() => void action.run(['retry', row.revision, row.pendingRequestId], id =>
-            rpc.call('routineRetry', routineInputs.retry(row, id)))}>{row.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
+          onClick={() => void action.run(['retry', live.revision, live.pendingRequestId], id =>
+            rpc.call('routineRetry', routineInputs.retry(live, id)))}>{live.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
       <Popover>
         <PopoverTrigger asChild><button type="button" className="assistants-button assistants-quiet" aria-label={t('moreActions')}>…</button></PopoverTrigger>
         <PopoverContent className="assistants-routine-menu assistants-overlay-tokens" mobileTitle={t('moreActions')}>
           {has('open_root') && <button type="button" className="assistants-button assistants-quiet" onClick={onOpenRoot}>
             {profile.threadId ? t('openChat') : t('openFirstChat')}</button>}
           {!profile.archived && has('update') && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy || !!editing}
-            onClick={() => setEditing(row)}>{t('editAction')}</button>}
+            onClick={() => setEditing(live)}>{t('editAction')}</button>}
           {!profile.archived && has('dry_run') && <button type="button" className="assistants-button assistants-quiet"
-            disabled={action.busy || dry?.state === 'running'} onClick={() => void action.run(['dry', row.revision],
-              id => rpc.call('routineDryStart', routineInputs.dryStart(row, id)), value => {
+            disabled={action.busy || dry?.state === 'running'} onClick={() => void action.run(['dry', live.revision],
+              id => rpc.call('routineDryStart', routineInputs.dryStart(live, id)), value => {
                 setDryId(value.jobId); setDryPollError(false); setDry({ state: 'running' });
               })}>{t('dryRun')}</button>}
-          {!profile.archived && has('retry') && !(row.health === 'ROUTINE_UNCERTAIN' || row.state === 'failed' || row.state === 'uncertain') &&
+          {!profile.archived && has('retry') && !(live.health === 'ROUTINE_UNCERTAIN' || live.state === 'failed' || live.state === 'uncertain') &&
             <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
-              onClick={() => void action.run(['retry', row.revision, row.pendingRequestId], id =>
-                rpc.call('routineRetry', routineInputs.retry(row, id)))}>{row.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
-          {!profile.archived && has('sync') && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
-            onClick={() => void action.run(['sync', row.revision], id =>
-              rpc.call('routineSyncExecution', routineInputs.syncExecution(row, id)))}>{t('syncExecution')}</button>}
-          {has('detach') && target && row.health !== 'CONFLICT' && live.check?.configAligned !== 'conflict' &&
+              onClick={() => void action.run(['retry', live.revision, live.pendingRequestId], id =>
+                rpc.call('routineRetry', routineInputs.retry(live, id)))}>{live.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
+          {!profile.archived && has('sync') && live.check?.externalVersion && !detailFailed && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
+            onClick={() => {
+              const version = live.check!.externalVersion!;
+              setDraftNotice('');
+              setDraft({
+                assistantId: profile.id, routineId: live.routineId, expectedRevision: live.revision, expectedExternalVersion: version,
+                action: 'sync', savedValue: '', activeValue: '', hadExternalPrompt: live.check?.externalPrompt !== undefined,
+                externalPromptSnapshot: live.check?.externalPrompt, requestId: crypto.randomUUID(),
+              });
+            }}>{t('syncExecution')}</button>}
+          {has('detach') && target && live.health !== 'CONFLICT' && live.check?.configAligned !== 'conflict' &&
             <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
-            onClick={() => void action.run(['detach', row.revision], id => rpc.call('routineDetach', routineInputs.detach(row, id)))}>{t('unlink')}</button>}
+            onClick={() => void action.run(['detach', live.revision], id => rpc.call('routineDetach', routineInputs.detach(live, id)))}>{t('unlink')}</button>}
           {target && <AutomationLink target={target} />}
           {has('delete') && <button type="button" className="assistants-button assistants-quiet assistants-danger" disabled={action.busy || confirm}
             onClick={() => setConfirm(true)}>{t('delete')}</button>}
@@ -460,7 +518,7 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange, selected }:
       <div className="assistants-actions">
         <button type="button" className="assistants-button" disabled={action.busy} onClick={() => setConfirm(false)}>{t('cancel')}</button>
         <button type="button" className="assistants-button assistants-danger" disabled={action.busy}
-          onClick={() => void action.run(['delete', row.revision], id => rpc.call('routineDelete', routineInputs.delete(row, id)),
+          onClick={() => void action.run(['delete', live.revision], id => rpc.call('routineDelete', routineInputs.delete(live, id)),
             () => setConfirm(false))}>{t('deleteRoutine')}</button>
       </div>
     </div>}
@@ -468,9 +526,11 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange, selected }:
       onChange={onChange} onClose={() => setEditing(undefined)} />}
     <DryRunReport id={reportId} timezone={timezone}
       dry={dry?.state === 'running' ? { ...dry, pollError: dryPollError } : dry} />
+    <p>{t('latestOutcome')}: {live.check ? lastOutcomeLabel(live.check.lastOutcome, locale) + ' · ' + lastTickLabel(live.check.lastTick, locale)
+      : live.automation?.lastRunStatus ? t(runStatuses[live.automation.lastRunStatus]) : t('noRunsYet')}</p>
     {target && <details open={history} onToggle={event => setHistory(event.currentTarget.open)}>
       <summary>{t('runHistory')}</summary>
-      {history && <RoutineHistory row={row} timezone={timezone} />}
+      {history && <RoutineHistory row={live} timezone={timezone} />}
     </details>}
   </article>;
 }

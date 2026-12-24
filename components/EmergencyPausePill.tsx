@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { experimental_useRpcQuery, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData } from '../rpc.ts';
-import { pauseAckInput, todayInputs } from '../ui-logic.ts';
+import { pauseAckInput, stopFailureLabel, todayInputs } from '../ui-logic.ts';
 import { consumePauseConfirm, usePendingPauseConfirm } from '../today-view-store.ts';
 import { useLocale } from './LocaleContext.tsx';
 import { PanelIcon } from './PanelUi.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 export function EmergencyPausePill() {
-  const { t, rpcMessage } = useLocale();
+  const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const navigate = useBbNavigate();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'pauseGet', input: { detail: true } });
@@ -88,11 +88,15 @@ export function EmergencyPausePill() {
     }
   }
 
-  const label = paused ? t('emergencyPauseOn') : t('stop');
+  const label = failed ? t('pauseStatusUnknown') : paused ? t('emergencyPauseOn') : t('stop');
+  const aria = [
+    failed ? t('pauseStatusUnknown') : paused ? t('emergencyPauseOn') : t('emergencyPause'),
+    pendingFailures.length > 0 ? t('pausePendingFailures', { count: pendingFailures.length }) : '',
+  ].filter(Boolean).join(' · ');
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <button type="button" className="pals-header-pause" data-paused={paused} disabled={!data && !failed}
-        aria-label={paused ? t('emergencyPauseOn') : t('emergencyPause')} title={paused ? t('manualChatsStillWork') : t('pauseDescription')}>
+        aria-label={aria} title={paused ? t('manualChatsStillWork') : t('pauseDescription')}>
         <PanelIcon name={paused || pendingFailures.length > 0 ? 'alert' : 'aperture'} size={14} /><span>{label}</span>
         {pendingFailures.length > 0 && <span className="assistants-hint">{pendingFailures.length}</span>}
       </button>
@@ -113,6 +117,9 @@ export function EmergencyPausePill() {
         {paused && <p>{t('newLaunchesPaused')}</p>}
         {pendingFailures.length > 0 && <>
           <p role="status">{t('unconfirmedThreadStops')} · {pendingFailures.length}</p>
+          <ul className="assistants-console-list">
+            {pendingFailures.map((failure, index) => <li key={(failure.threadId ?? 'none') + ':' + index}>{stopFailureLabel(failure, locale)}</li>)}
+          </ul>
           <div className="assistants-actions">
             {paused && <button type="button" className="assistants-button" disabled={busy} onClick={() => void retryStop()}>{t('retryStop')}</button>}
             <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={() => void ackFailures()}>{t('ackStopFailures')}</button>

@@ -9,9 +9,9 @@ import * as rpc from '../rpc.ts';
 import { assistantsRpc, efficiencySummary } from '../rpc.ts';
 import * as uiLogic from '../ui-logic.ts';
 import {
-  assistantRoute, bulkCloseEnabled, compactPanel, displayTimezone, freezeBulkItems, inboxFilterOf, inboxOtherOpen, inboxPath,
-  l1OnlyTeam, lastOutcomeLabel, lastTickLabel, pauseAckInput, routinePath, routineTimeLabel, schedulePauseKind, sidebarPauseState,
-  uniqueHealthCounts,
+  aggregateCheckDepth, approvalTargetDetails, assistantRoute, bulkCloseEnabled, compactPanel, confirmCloseScopeText,
+  displayTimezone, freezeBulkItems, inboxFilterOf, inboxOtherOpen, inboxPath, l1OnlyTeam, lastOutcomeLabel, lastTickLabel,
+  pauseAckInput, profileBodyNav, routinePath, routineTimeLabel, schedulePauseKind, sidebarPauseState, uniqueHealthCounts,
 } from '../ui-logic.ts';
 import { assistantId, profileInput } from './fixtures.mjs';
 import { harness } from './server-fixture.mjs';
@@ -111,6 +111,10 @@ const pauseSnapshot = {
 test('S2-1 sidebar pause states stay honest and helpers keep unique health counts', () => {
   assert.deepEqual(sidebarPauseState({}), { kind: 'checking', pending: 0, paused: false });
   assert.deepEqual(sidebarPauseState({ error: new Error('offline') }), { kind: 'unknown', pending: 0, paused: false });
+  assert.deepEqual(sidebarPauseState({
+    data: { ok: true, data: { ...pauseSnapshot, paused: false, pendingStopFailures: [{ threadId: 't', code: 'failed' }] } },
+    error: new Error('offline'),
+  }), { kind: 'unknown', pending: 1, paused: false });
   assert.equal(sidebarPauseState({ data: { ok: true, data: { ...pauseSnapshot, paused: false } } }).kind, 'active');
   assert.equal(sidebarPauseState({ data: { ok: true, data: { ...pauseSnapshot, paused: true, pendingStopFailures: [{ threadId: 't' }] } } }).pending, 1);
   assert.equal(pauseAckInput({ epoch: 1, revision: 3 }), undefined);
@@ -119,6 +123,18 @@ test('S2-1 sidebar pause states stay honest and helpers keep unique health count
   assert.equal(compactPanel(320), true);
   assert.equal(compactPanel(430), true);
   assert.equal(compactPanel(431), false);
+  assert.equal(profileBodyNav(768), true);
+  assert.equal(profileBodyNav(920), true);
+  assert.equal(profileBodyNav(921), false);
+  assert.equal(lastTickLabel('changed', 'ru'), 'Есть изменения');
+  assert.equal(lastTickLabel('changed', 'en'), 'Changes detected');
+  assert.equal(aggregateCheckDepth([{ checkDepth: 'full' }, { checkDepth: 'none' }], 'en'), 'Partial check (1 of 2)');
+  assert.equal(aggregateCheckDepth([{ checkDepth: 'none' }, { checkDepth: 'full' }], 'ru'), 'Частичная сверка (1 из 2)');
+  assert.match(approvalTargetDetails({ kind: 'file_edit', title: 'Edit', plan: ['x'], risk: 'x', files: ['config/example.json', 'b.ts'] }, 'en'), /config\/example\.json/);
+  assert.equal(approvalTargetDetails({ kind: 'command', title: 'Run', plan: ['x'], risk: 'x' }, 'en'), 'Target not specified');
+  assert.equal(confirmCloseScopeText('ru', 1, 'Pal'), 'Закрыть 1 несрочную открытую карточку для Pal на этой странице.');
+  assert.equal(confirmCloseScopeText('ru', 2, 'все помощники'), 'Закрыть 2 несрочные открытые карточки для все помощники на этой странице.');
+  assert.equal(confirmCloseScopeText('ru', 5, 'все помощники'), 'Закрыть 5 несрочных открытых карточек для все помощники на этой странице.');
   const checks = [
     { routineId: routineA, configAligned: 'conflict', localEnabled: false, externalEnabled: true },
     { routineId: routineA, configAligned: 'conflict', localEnabled: false, externalEnabled: true },
@@ -137,9 +153,11 @@ test('S2-1 sidebar pause states stay honest and helpers keep unique health count
   assert.match(displayTimezone('en'), /\S/);
   assert.match(routineTimeLabel({ nextRunAt: Date.parse('2026-12-24T10:00:00Z'), scheduleState: 'scheduled' }, Date.parse('2026-12-24T09:00:00Z'), 'en'), /·/);
   assert.equal(inboxOtherOpen({ open: 5, urgent: 2 }), 3);
-  assert.equal(l1OnlyTeam([{ effectiveLevel: 'L1' }], []), true);
-  assert.equal(l1OnlyTeam([{ effectiveLevel: 'L1' }], [{ approvalId: 'a' }]), false);
-  assert.equal(l1OnlyTeam([{ effectiveLevel: 'L3' }], []), false);
+  assert.equal(l1OnlyTeam(['L1'], []), true);
+  assert.equal(l1OnlyTeam(['L0', 'L1'], []), true);
+  assert.equal(l1OnlyTeam(['L1'], [{ approvalId: 'a' }]), false);
+  assert.equal(l1OnlyTeam(['L3'], []), false);
+  assert.equal(l1OnlyTeam(['L2'], []), false);
 });
 
 test('S2-1 PalsSidebar renders checking, unknown, active and paused without a false green state', () => {
@@ -204,6 +222,8 @@ test('S2-1 pause pill never shows a fabricated zero and retries stop only while 
   const paused = ui.render();
   assert.match(paused.text(), /newLaunchesPaused/);
   assert.match(paused.text(), /unconfirmedThreadStops/);
+  assert.match(paused.text(), /thr_x/);
+  assert.match(paused.text(), /Stop failed/);
   assert.match(paused.text(), /pausedRoutinesWaiting/);
   paused.find(node => node.props.children === 'retryStop').props.onClick();
   await flush();
@@ -232,13 +252,13 @@ test('S2-1 Today keeps operational blocks above the catalog and hides empty L3 t
     ] },
     team: [{ assistantId, effectiveLevel: 'L1', tripped: false }],
     upcomingRoutines: [],
-    budgetAndQuotas: { activeSlots: 0, maxParallel: 2, quotas: [], revision: 1 },
+    budgetAndQuotas: { activeSlots: 0, maxParallel: 2, quotas: [], revision: 1, budgets: [] },
   };
   const exports = load('components/TodayPanel.tsx', {
     './LocaleContext.tsx': { ...locale, LocaleSwitcher: () => null },
     '@get-bb/plugin-sdk/app': {
       experimental_useRpcQuery: ({ method }) => ({
-        data: { ok: true, data: method === 'todayGet' ? snapshot : method === 'efficiencyGet' ? {
+        data: { ok: true, data: method === 'todayGet' ? snapshot : method === 'approvalList' ? { items: [], nextCursor: null } : method === 'efficiencyGet' ? {
           windowDays: 7, since: 1, until: 2, launches: { allowed: 0, deferred: 0, rejected: 0 },
           workOutcomes: { done: 0, blocked: 0, failed: 0, settled: 0, needs_input: 0, needs_decision: 0 },
           approvals: { approved: 0, denied: 0, expired: 0 }, egress: { allowed: 0, rejected: 0, loops: 0 },
@@ -254,7 +274,7 @@ test('S2-1 Today keeps operational blocks above the catalog and hides empty L3 t
     '../i18n.ts': i18n,
     '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
-      dismissDecidedApproval() {}, rememberDecidedApproval() {}, setTodayView() {},
+      capFinishedApprovals() {}, dismissDecidedApproval() {}, rememberDecidedApproval() {}, setTodayView() {},
       useDecidedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['pulse', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 4, urgent: 1 }, error: false, refetch: async () => {} }) },
@@ -415,7 +435,7 @@ test('S2-3 inbox bulk close, kind filter and approval outcome tracking', async (
     '@/components/ui/dialog': {
       Dialog: ({ open, children }) => open ? children : null,
       DialogContent: ({ children, onOpenAutoFocus }) => { onOpenAutoFocus?.({ preventDefault() {} }); return children; },
-      DialogTitle: wrap,
+      DialogDescription: wrap, DialogTitle: wrap,
     },
     '../use-visible-polling.ts': { useInboxWakeup() {}, useVisiblePolling() {} },
     './AssistantAvatar.tsx': { AssistantAvatar: () => null },
@@ -448,7 +468,7 @@ test('S2-3 inbox bulk close, kind filter and approval outcome tracking', async (
       useRpc: () => ({ call: async () => ({ ok: true, data: {} }) }),
     },
     '../rpc.ts': { assistantsRpc }, '../ui-logic.ts': uiLogic,
-    '@/components/ui/dialog': { Dialog: () => null, DialogContent: wrap, DialogTitle: wrap },
+    '@/components/ui/dialog': { Dialog: () => null, DialogContent: wrap, DialogDescription: wrap, DialogTitle: wrap },
     '../use-visible-polling.ts': { useInboxWakeup() {}, useVisiblePolling() {} },
     './AssistantAvatar.tsx': { AssistantAvatar: () => null },
     './PanelUi.tsx': { PanelIcon: () => null, PanelLink: wrap },
@@ -463,12 +483,12 @@ test('S2-3 inbox bulk close, kind filter and approval outcome tracking', async (
       experimental_useRpcQuery: ({ method, input }) => ({
         data: { ok: true, data: method === 'approvalGet' ? {
           approvalId: input.approvalId, title: 'Ship', status: 'executing', threadId: 'thr_wave2', execution: { message: 'running' },
-        } : method === 'todayGet' ? {
+        } : method === 'approvalList' ? { items: [], nextCursor: null } : method === 'todayGet' ? {
           asOf: 1, pause: { ...pauseSnapshot, unresumedCount: 0, routines: [] }, approvals: [],
           urgent: { items: [], trips: [] }, activeWork: [], recentResults: [],
           routinesHealth: { healthyCount: 0, uncheckedCount: 0, checkedAt: 1, issues: [] },
           team: [{ assistantId, effectiveLevel: 'L3', tripped: false }], upcomingRoutines: [],
-          budgetAndQuotas: { activeSlots: 0, maxParallel: 2, quotas: [], revision: 1 },
+          budgetAndQuotas: { activeSlots: 0, maxParallel: 2, quotas: [], revision: 1, budgets: [{ level: 'L3' }] },
         } : null },
         refetch: async () => {}, isFetching: false,
       }),
@@ -477,7 +497,7 @@ test('S2-3 inbox bulk close, kind filter and approval outcome tracking', async (
     },
     '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
-      dismissDecidedApproval() {}, rememberDecidedApproval() {}, setTodayView() {},
+      capFinishedApprovals() {}, dismissDecidedApproval() {}, rememberDecidedApproval() {}, setTodayView() {},
       useDecidedApprovals: () => ['appr_live'], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 0, urgent: 0 }, error: false, refetch: async () => {} }) },
@@ -514,7 +534,7 @@ test('S2-3 compact header keeps Stop and More, and S2-4 docs stay within the rel
     './LocaleContext.tsx': locale,
     './AssistantAvatar.tsx': { AssistantAvatar: () => null },
     './EmergencyPausePill.tsx': { EmergencyPausePill: () => React.createElement('button', { type: 'button' }, 'stop') },
-    './InboxPanel.tsx': { InboxFilter: () => null },
+    './InboxFilter.tsx': { InboxFilter: () => null },
     './PanelUi.tsx': { PanelIcon: () => null, PanelLink: wrap, StatusGlyph: () => null },
     './GlobalSettingsPopover.tsx': { GlobalSettings: () => React.createElement('button', null, 'settings') },
     './ImportTemplateDialog.tsx': { ImportTemplateDialog: () => null },
@@ -524,6 +544,7 @@ test('S2-3 compact header keeps Stop and More, and S2-4 docs stay within the rel
   assert.match(html, /data-compact="true"/);
   assert.match(html, /more/);
   assert.match(html, /stop/);
+  assert.ok(html.indexOf('stop') < html.indexOf('more'), html);
   assert.doesNotMatch(html, /todayView/);
   assert.match(html, /newPal/);
   const overview = readFileSync('PLUGIN_OVERVIEW.md', 'utf8');
@@ -539,4 +560,295 @@ test('S2-3 compact header keeps Stop and More, and S2-4 docs stay within the rel
   assert.equal(pkg.version, '1.0.2');
   assert.equal(lock.version, '1.0.2');
   assert.equal(lock.packages[''].version, '1.0.2');
+});
+
+test('W2F layout, schedule facts, inbox return path and CSS order stay aligned', () => {
+  const css = readFileSync('panel.css', 'utf8');
+  assert.match(css, /\.assistants-panel \{\s*display: flex;\s*flex-direction: column;/);
+  assert.equal(css.includes('order: -1'), false);
+  assert.match(css, /\.pals-header-content\[data-compact="true"\] \.pals-header-more/);
+  const panel = readFileSync('components/PalsPanel.tsx', 'utf8');
+  assert.equal(panel.includes("inboxPath(route.status, selectedId, inboxFilterOf(route))"), true);
+  assert.equal(inboxPath('open', assistantId, 'event'), assistantId + '/inbox/open/event');
+  const schedule = load('components/TodaySchedule.tsx', {
+    './LocaleContext.tsx': locale,
+    '../i18n.ts': i18n,
+    '../ui-logic.ts': uiLogic,
+    './PanelUi.tsx': { PanelLink: ({ children, ...props }) => React.createElement('a', props, children) },
+    '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
+  });
+  const asOf = Date.parse('2026-12-24T10:00:00Z');
+  const data = {
+    asOf, pause: { ...pauseSnapshot, paused: true, unresumedCount: 0, routines: [] },
+    upcomingRoutines: [
+      { assistantId, assistantName: 'Pal', routineId: routineA, name: 'Watch A', nextRunAt: asOf + 3_600_000, scheduleState: 'scheduled', problem: 'paused' },
+      { assistantId, assistantName: 'Pal', routineId: routineB, name: 'Watch B', nextRunAt: asOf + 7_200_000, scheduleState: 'scheduled', problem: null },
+    ],
+    routinesHealth: {
+      healthyCount: 1, uncheckedCount: 0, checkedAt: asOf, issues: [],
+      checks: [
+        { routineId: routineA, hasSchedule: true, localEnabled: true, externalEnabled: true, configAligned: 'conflict',
+          checkedAt: asOf, checkDepth: 'full', lastOutcome: 'succeeded', lastTick: 'changed' },
+        { routineId: routineB, hasSchedule: true, localEnabled: true, externalEnabled: true, configAligned: 'healthy',
+          checkedAt: asOf, checkDepth: 'none', lastOutcome: 'failed', lastTick: 'quiet' },
+      ],
+    },
+  };
+  const html = markup(schedule.TodaySchedule, { data, pulse: true, onOpen() {}, check() {}, busy: false });
+  assert.match(html, /<time /);
+  assert.match(html, /globalPause/);
+  assert.match(html, /configConflict/);
+  assert.match(html, /Partial check \(1 of 2\)/);
+  assert.match(html, /Changes detected/);
+  assert.match(html, /latestOutcome/);
+  const origins = [...html.matchAll(/data-today-origin="([^"]+)"/g)].map(match => match[1]);
+  assert.ok(origins.includes('legend:' + routineA));
+  assert.ok(origins.includes('run:' + routineA));
+  assert.ok(origins.includes('cluster:' + routineA));
+  assert.equal(new Set(origins).size, origins.length);
+});
+
+test('W2F reconcile freezes the opened version, hides prompt on read failure and confirms Sync once', async () => {
+  const rows = [routineRow(routineA), routineRow(routineB)];
+  const profile = { id: assistantId, name: 'Pal', archived: false, threadId: 'thr_root' };
+  let detail = { ok: true, data: rows[1] };
+  const ui = mount('components/RoutinesPanel.tsx', 'RoutinesPanel', {
+    './LocaleContext.tsx': locale,
+    './VoiceInputTextarea.tsx': { VoiceInputGuardProvider: wrap, VoiceInputTextarea: wrap },
+    '@get-bb/plugin-sdk/app': {
+      experimental_useRpcQuery: ({ method, input }) => {
+        if (method === 'routineList') return { data: { ok: true, data: rows }, refetch: async () => {}, isFetching: false };
+        if (method === 'routineGet') return { data: detail, refetch: async () => {}, isFetching: false };
+        if (method === 'catalog') return { data: { projects: [], personalProjectId: null }, refetch: async () => {}, isFetching: false };
+        if (method === 'routineSeedList') return { data: { ok: true, data: [] }, refetch: async () => {}, isFetching: false };
+        return { data: { ok: true, data: { runs: [], nextCursor: null } }, refetch: async () => {}, isFetching: false };
+      },
+      useRpc: () => ({ call: async (method, input) => { ui.sent.push({ method, input }); return { ok: true, data: rows[1] }; } }),
+    },
+    '../rpc.ts': rpc,
+    '../ui-logic.ts': uiLogic,
+    '@/components/ui/dialog': { Dialog: ({ open, children }) => open ? children : null, DialogContent: wrap, DialogTitle: wrap },
+    '../use-visible-polling.ts': { useVisiblePolling() {} },
+    './RoutineRunWidgets.tsx': { AutomationLink: () => React.createElement('a', null, 'automation'), DryRunReport: () => null, RunTable: () => null },
+    './WatchTargets.tsx': { WatchTargetEditor: () => null },
+    './RoutineSeedFields.tsx': { RoutineSeedFields: () => null, seedKindKeys: { ritual: 'ritual', watcher: 'watcher' }, seedScheduleLabel: () => '' },
+    './TimezoneSelect.tsx': { TimezoneSelect: () => null, browserTimezone: 'UTC' },
+    '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
+  });
+  const props = { profile, routineId: routineB, onOpenRoot() {}, onBackToList() {} };
+  ui.render(props).find(node => node.props.children === 'useAutomationsValue').props.onClick();
+  const opened = ui.render(props);
+  assert.match(opened.text(), /Active prompt/);
+  rows[1] = { ...rows[1], revision: 3, check: { ...rows[1].check, externalVersion: 'ver-2', externalPrompt: 'Newer prompt' } };
+  detail = { ok: true, data: rows[1] };
+  ui.render(props);
+  const stale = ui.render(props);
+  stale.find(node => node.props.children === 'confirm')?.props.onClick();
+  await flush();
+  assert.equal(ui.sent.filter(item => item.method === 'routineReconcile').length, 0);
+  assert.match(stale.text() + ui.render(props).text(), /reconcileDraftStale/);
+
+  rows[1] = routineRow(routineB);
+  detail = { ok: true, data: rows[1] };
+  ui.render(props).find(node => node.props.children === 'restorePalsValue').props.onClick();
+  ui.render(props);
+  detail = { ok: false, code: 'UNAVAILABLE' };
+  ui.render(props);
+  const failed = ui.render(props);
+  assert.doesNotMatch(failed.text(), /Active prompt/);
+  failed.find(node => node.props.children === 'confirm')?.props.onClick();
+  await flush();
+  assert.equal(ui.sent.filter(item => item.method === 'routineReconcile').length, 0);
+
+  detail = { ok: true, data: rows[1] };
+  ui.render(props).find(node => node.props.children === 'syncExecution').props.onClick();
+  const syncOpen = ui.render(props);
+  assert.equal(ui.sent.filter(item => item.method === 'routineSyncExecution').length, 0);
+  syncOpen.find(node => node.props.children === 'confirm').props.onClick();
+  await flush();
+  assert.equal(ui.sent.filter(item => item.method === 'routineSyncExecution').length, 1);
+  assert.equal(ui.sent.find(item => item.method === 'routineSyncExecution').input.expectedRevision, 2);
+});
+
+test('W2F Today ignores a stale health override and recovers approvals from approvalList', async () => {
+  let snapshot = {
+    asOf: 20, pause: { ...pauseSnapshot, unresumedCount: 0, routines: [] }, approvals: [],
+    urgent: { items: [], trips: [] }, activeWork: [], recentResults: [],
+    routinesHealth: { healthyCount: 1, uncheckedCount: 0, checkedAt: 10, issues: [
+      { assistantId, assistantName: 'Pal', routineId: routineA, name: 'Watch', problem: 'uncertain' },
+    ], checks: [] },
+    team: [], upcomingRoutines: [],
+    budgetAndQuotas: { activeSlots: 0, maxParallel: 2, quotas: [], revision: 1, budgets: [] },
+  };
+  const ui = mount('components/TodayPanel.tsx', 'TodayPanel', {
+    './LocaleContext.tsx': { ...locale, LocaleSwitcher: () => null },
+    '@get-bb/plugin-sdk/app': {
+      experimental_useRpcQuery: ({ method, input }) => ({
+        data: { ok: true, data: method === 'todayGet' ? snapshot : method === 'approvalList'
+          ? { items: [{ approvalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }], nextCursor: null }
+          : method === 'approvalGet' ? { approvalId: input.approvalId, title: 'Recovered', status: 'failed', threadId: 'thr_wave2', execution: { message: 'nope' } }
+          : method === 'efficiencyGet' ? null : snapshot },
+        refetch: async () => {}, isFetching: false, error: undefined,
+      }),
+      experimental_VoiceInputTextarea: wrap, UrlLink: wrap, useBbNavigate: () => ({ toThread() {} }),
+      useRpc: () => ({ call: async (method, input) => {
+        ui.sent.push({ method, input });
+        return { ok: true, data: { healthyCount: 4, uncheckedCount: 0, checkedAt: 20, issues: [
+          { assistantId, assistantName: 'Pal', routineId: routineA, name: 'Watch', problem: 'failed' },
+        ], checks: [] } };
+      } }),
+    },
+    '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
+    '../today-view-store.ts': {
+      capFinishedApprovals() {}, dismissDecidedApproval() {}, rememberDecidedApproval() {}, setTodayView() {},
+      useDecidedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
+    },
+    '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 2, urgent: 0 }, error: false, refetch: async () => {} }) },
+    '../use-visible-polling.ts': { useInboxWakeup() {} },
+    './ActionApprovalCard.tsx': { ActionApprovalCard: wrap, ActionApprovalTarget: () => null },
+    './AssistantAvatar.tsx': { AssistantAvatar: () => null },
+    './EmergencyPauseBar.tsx': { EmergencyPauseBar: () => null },
+    './TodayTeam.tsx': { TodayTeam: () => null },
+    './TodaySchedule.tsx': { TodaySchedule: ({ data, check }) => React.createElement('button', { type: 'button', onClick: check },
+      'healthy:' + data.routinesHealth.healthyCount) },
+    './PanelUi.tsx': { PanelLink: wrap },
+    './use-today-action.ts': { useTodayAction: () => ({ busy: false, error: '', run: async (_sig, send) => {
+      const result = await send('req');
+      return result?.ok ? result.data : undefined;
+    } }) },
+  });
+  const props = {
+    profiles: [{ id: assistantId, name: 'Pal', archived: false }], statusOf: () => ({ label: 'ok', accessible: 'ok' }),
+    inboxStale: false, retryInbox() {}, listLoading: false, listError: false, retryList() {},
+    onNew() {}, onAssistantInbox() {}, onOpen() {}, onItem() {},
+  };
+  const first = ui.render(props);
+  assert.match(first.text(), /healthy:1/);
+  assert.match(first.text(), /otherOpenInbox/);
+  assert.match(first.text(), /executionFailed/);
+  assert.match(first.text(), /Recovered/);
+  first.find(node => node.props.children === 'healthy:1').props.onClick();
+  await flush();
+  const checked = ui.render(props);
+  assert.match(checked.text(), /healthy:4/);
+  snapshot = { ...snapshot, routinesHealth: { healthyCount: 5, uncheckedCount: 0, checkedAt: 30, issues: [], checks: [] } };
+  ui.render(props);
+  const newer = ui.render(props);
+  assert.match(newer.text(), /healthy:5/);
+  assert.doesNotMatch(newer.text(), /healthy:4/);
+});
+
+test('W2F pause surfaces list every stop failure and keep a confirmed live count', async () => {
+  let live = { ok: true, data: { ...pauseSnapshot, activeCountUnavailable: false, activeAutonomousCount: 3,
+    pendingStopFailures: [{ threadId: null, code: 'unavailable' }, { threadId: 'thr_b', code: 'interrupted' }] } };
+  const ui = mount('components/EmergencyPauseBar.tsx', 'EmergencyPauseBar', {
+    './LocaleContext.tsx': locale,
+    '@get-bb/plugin-sdk/app': {
+      experimental_useRpcQuery: () => ({ data: live, error: undefined, refetch: async () => {}, isFetching: false }),
+      useRpc: () => ({ call: async (method, input) => { ui.sent.push({ method, input }); return { ok: false, code: 'CONFLICT' }; } }),
+    },
+    '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
+    './PanelUi.tsx': { PanelIcon: () => null },
+    './use-today-action.ts': { useTodayAction: () => ({ busy: false, error: '', run: async (_sig, send) => {
+      const result = await send('req');
+      return result?.ok ? result.data : undefined;
+    } }) },
+  });
+  const snapshot = { ...pauseSnapshot, unresumedCount: 0, routines: [], activeCountUnavailable: true, activeAutonomousCount: 0,
+    pendingStopFailures: [{ threadId: 'thr_a', code: 'failed' }] };
+  const idle = ui.render({ snapshot, refetch: async () => {} });
+  assert.match(idle.text(), /thr_b/);
+  idle.find(node => node.props.children === 'emergencyPause').props.onClick();
+  const confirming = ui.render({ snapshot, refetch: async () => {} });
+  assert.match(confirming.text(), /\(3\)/);
+  assert.doesNotMatch(confirming.text(), /\(0\)/);
+  assert.match(confirming.text(), /Thread list unavailable/);
+  assert.match(confirming.text(), /Stop interrupted/);
+  live = { ok: false, code: 'UNAVAILABLE' };
+  const unavailable = ui.render({ snapshot, refetch: async () => {} });
+  assert.match(unavailable.text(), /activeCountUnavailable|stopAttemptHint/);
+  assert.doesNotMatch(unavailable.text(), /\(0\)/);
+});
+
+test('W2F inbox bulk close sends one RPC, keeps the trigger mounted and names the Pal', async () => {
+  const items = [
+    { id: 'item_open', assistantId, status: 'open', importance: 'normal', revision: 2, kind: 'event', title: 'Release',
+      evidence: 'v2', source: 'watch', sourceRef: { kind: 'chat' }, createdAt: 1, snoozedUntil: null, workThreadId: null,
+      workOutcome: null, recommendation: null },
+  ];
+  const ui = mount('components/InboxPanel.tsx', 'InboxPanel', {
+    './LocaleContext.tsx': locale,
+    '@get-bb/plugin-sdk/app': {
+      experimental_useRpcQuery: () => ({ data: { ok: true, data: { items, nextCursor: null } }, refetch: async () => {}, isFetching: false }),
+      UrlLink: wrap, useBbNavigate: () => ({ experimental_threadHref: () => null, toThread() {} }),
+      useRpc: () => ({ call: async (method, input) => { ui.sent.push({ method, input }); return { ok: true, data: { resolvedCount: 1 } }; } }),
+    },
+    '../rpc.ts': { assistantsRpc }, '../ui-logic.ts': uiLogic,
+    '@/components/ui/dialog': {
+      Dialog: ({ open, children }) => open ? children : null,
+      DialogContent: wrap, DialogDescription: wrap, DialogTitle: wrap,
+    },
+    '../use-visible-polling.ts': { useInboxWakeup() {}, useVisiblePolling() {} },
+    './AssistantAvatar.tsx': { AssistantAvatar: () => null },
+    './PanelUi.tsx': { PanelIcon: () => null, PanelLink: wrap },
+    './WorkResult.tsx': { WorkOutcome: () => null, WorkPrChip: () => null, WorkResultDetails: () => null },
+  });
+  const props = {
+    status: 'open', assistantId, kind: 'event', profiles: [{ id: assistantId, name: 'Pal' }], threads: new Map(), now: 10,
+    onItem() {}, onWork() {}, countsError: false, counts: { open: 1, urgent: 0 }, retryCounts: async () => {},
+    onStatus() {}, onPage() {},
+  };
+  ui.render(props).find(node => node.props.children === 'closeNonUrgentOnPage').props.onClick();
+  const dialog = ui.render(props);
+  const trigger = dialog.find(node => node.props.children === 'closeNonUrgentOnPage');
+  assert.equal(trigger.props.disabled, true);
+  assert.match(dialog.text(), /Pal/);
+  assert.doesNotMatch(dialog.text(), new RegExp(assistantId));
+  const confirm = dialog.find(node => node.props.children === 'confirm');
+  confirm.props.onClick();
+  confirm.props.onClick();
+  await flush();
+  assert.equal(ui.sent.filter(item => item.method === 'inboxBulkResolve').length, 1);
+});
+
+test('W2F approval form shows files before the decision and disables Deny until loaded', () => {
+  let approval = { data: undefined, error: undefined };
+  const payload = {
+    approvalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', nonce: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    hash: 'a'.repeat(64), expiresAt: Date.now() + 60_000, kind: 'file_edit', title: 'Edit config',
+    plan: ['Patch'], risk: 'Low', files: ['config/example.json'],
+  };
+  const ui = mount('components/ActionApprovalCard.tsx', 'ActionApprovalRenderer', {
+    './LocaleContext.tsx': locale,
+    '@get-bb/plugin-sdk/app': {
+      experimental_copyToClipboard: async () => true, experimental_Diff: () => null,
+      experimental_useRpcQuery: ({ method }) => method === 'approvalGet' ? approval : { data: [{ id: assistantId, name: 'Pal' }] },
+      experimental_VoiceInputTextarea: wrap, UrlLink: wrap,
+    },
+    '../rpc.ts': rpc, '../ui-logic.ts': uiLogic, 'sonner': { toast: { success() {}, error() {} } },
+  });
+  const loading = ui.render({ interaction: { id: 'ix', payload }, submit: async () => {}, cancel: async () => {} });
+  assert.equal(loading.find(node => node.props.children === 'deny').props.disabled, true);
+  approval = { data: { ok: true, data: { assistantId, status: 'pending', expiresAt: payload.expiresAt, canApprove: true } } };
+  const ready = ui.render({ interaction: { id: 'ix', payload }, submit: async () => {}, cancel: async () => {} });
+  assert.match(ready.text(), /config\/example\.json/);
+  assert.match(ready.text(), /Pal/);
+  assert.equal(ready.find(node => node.props.children === 'deny').props.disabled, false);
+  approval = { data: { ok: true, data: { assistantId, status: 'pending', expiresAt: Date.now() - 1, canApprove: true } } };
+  const expired = ui.render({ interaction: { id: 'ix', payload }, submit: async () => {}, cancel: async () => {} });
+  assert.equal(expired.find(node => node.props.children === 'deny').props.disabled, true);
+});
+
+test('W2F efficiency detail marks the 20,000-row cap without changing the legacy summary', async t => {
+  const h = harness(t, { legacy: true });
+  await h.call('save', profileInput);
+  h.db.prepare(`WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM counter WHERE n<?)
+    INSERT INTO assistant_decisions(id,epoch,action,policy,outcome,reason,created_at,updated_at)
+    SELECT printf('cap-%06d', n),0,'launch','test','allowed','',1,1 FROM counter`).run(20_000);
+  const detail = unwrap(await h.call('efficiencyGet', { detail: true }));
+  assert.equal(detail.windowTruncated, true);
+  const legacy = unwrap(await h.call('efficiencyGet', {}));
+  assert.equal(efficiencySummary.safeParse(legacy).success, true);
+  assert.equal('windowTruncated' in legacy, false);
+  assert.equal('retentionDays' in legacy, false);
 });

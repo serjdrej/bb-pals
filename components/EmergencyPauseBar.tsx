@@ -3,7 +3,7 @@ import { useId, useState } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData, type TodaySnapshot } from '../rpc.ts';
 import { pluralKey, type MessageKey } from '../i18n.ts';
-import { chunkIds, fullTime, pauseAckInput, todayInputs } from '../ui-logic.ts';
+import { chunkIds, fullTime, pauseAckInput, stopFailureLabel, todayInputs } from '../ui-logic.ts';
 import { PanelIcon } from './PanelUi.tsx';
 import { useTodayAction } from './use-today-action.ts';
 
@@ -26,6 +26,10 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
   const { epoch, revision, paused, pausedAt, unresumedCount, routines } = snapshot;
   const [confirming, setConfirming] = useState(false);
   const live = experimental_useRpcQuery({ contract: assistantsRpc, method: 'pauseGet', input: { detail: true }, enabled: confirming && !paused });
+  const liveResult = live.data;
+  const liveOk = liveResult?.ok === true;
+  const liveFailed = confirming && !paused && (liveResult?.ok === false || !!live.error);
+  const liveChecking = confirming && !paused && !liveOk && !liveFailed;
   const [stopRunning, setStopRunning] = useState(true);
   const [selection, setSelection] = useState<{ epoch: number; ids: string[] }>({ epoch, ids: [] });
   const [pauseResult, setPauseResult] = useState<RpcData<'pauseSet'>>();
@@ -33,9 +37,9 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
   const [partialResume, setPartialResume] = useState<{ done: number; total: number }>();
   const action = useTodayAction(refetch);
   const pending = routines.filter(row => row.wasEnabled && row.resumedAt === null || row.pauseResult === 'failed' || row.pauseResult === 'missing');
-  const pendingFailures = snapshot.pendingStopFailures ?? [];
-  const countUnavailable = snapshot.activeCountUnavailable === true
-    || (live.data?.ok === true && live.data.data.activeCountUnavailable === true);
+  const liveSnapshot = liveResult?.ok === true ? liveResult.data : undefined;
+  const pendingFailures = (liveSnapshot?.pendingStopFailures ?? snapshot.pendingStopFailures) ?? [];
+  const countUnavailable = liveOk ? liveSnapshot?.activeCountUnavailable === true : snapshot.activeCountUnavailable === true;
   const eligible = new Set(pending.filter(row => row.wasEnabled && row.pauseResult === 'paused').map(row => row.routineId));
   const selected = selection.epoch === epoch ? selection.ids.filter(id => eligible.has(id)) : [];
   const names = new Map(routines.map(row => [row.routineId, `${row.assistantName} · ${row.name}`]));
@@ -105,21 +109,32 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
       {' · '}{t(pluralKey(locale, unresumedCount, { one: 'unresumedCountOne', few: 'unresumedCountFew', many: 'unresumedCountMany' }), { count: unresumedCount })}
     </p>}
     {paused && <p role="status">{t('newLaunchesPaused')}</p>}
-    {countUnavailable && <p role="status">{t('activeCountUnavailable')}</p>}
+    {liveChecking && <p role="status">{t('activeCountChecking')}</p>}
+    {!liveChecking && (liveFailed || countUnavailable) && <p role="status">{t('activeCountUnavailable')}</p>}
     {pendingFailures.length > 0 && <div className="assistants-console-line">
       <p role="status">{t('unconfirmedThreadStops')} · {pendingFailures.length}</p>
+      <ul className="assistants-console-list">
+        {pendingFailures.map((failure, index) => <li key={(failure.threadId ?? 'none') + ':' + index}>{stopFailureLabel(failure, locale)}</li>)}
+      </ul>
       {paused && <button className="assistants-button" type="button" disabled={action.busy}
         onClick={() => void action.run(`pause-retry:${revision}`,
           id => rpc.call('pauseSet', todayInputs.pause(revision, id, true, true)))}>{t('retryStop')}</button>}
       <button className="assistants-button assistants-quiet" type="button" disabled={action.busy}
         onClick={() => {
-          const input = pauseAckInput(snapshot);
+          const input = pauseAckInput(liveSnapshot ?? snapshot);
           if (!input) {
             void refetch();
             return;
           }
           void action.run(`pause-ack:${revision}:${input.expectedStopFailuresRevision}`,
-            () => rpc.call('pauseAckStopFailures', input));
+            async () => {
+              const result = await rpc.call('pauseAckStopFailures', input);
+              if (!result.ok && result.code === 'CONFLICT') {
+                await refetch();
+                await live.refetch();
+              }
+              return result;
+            });
         }}>{t('ackStopFailures')}</button>
     </div>}
     {pendingFailures.length > 0 && snapshot.stopFailuresRevision === undefined &&
@@ -134,7 +149,9 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
       <p>{t('pauseDescription')}</p>
       <label className="assistants-console-check">
         <input type="checkbox" checked={stopRunning} disabled={action.busy} onChange={e => setStopRunning(e.target.checked)} />
-        {t('stopActiveThreads')}{live.data?.ok ? (live.data.data.activeCountUnavailable ? ` · ${t('stopAttemptHint')}` : ` (${live.data.data.activeAutonomousCount})`) : ''}
+        {t('stopActiveThreads')}{liveChecking ? ` · ${t('activeCountChecking')}`
+          : liveFailed || (liveOk && liveSnapshot?.activeCountUnavailable) ? ` · ${t('stopAttemptHint')}`
+          : liveSnapshot ? ` (${liveSnapshot.activeAutonomousCount})` : ''}
       </label>
       <div className="assistants-console-actions">
         <button type="button" className="assistants-button assistants-emergency-button" disabled={action.busy}

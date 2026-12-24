@@ -77,6 +77,8 @@ export function readEfficiency(db: Database, { days, detail }: RpcInput<'efficie
       approvalOutcomes[row.key] = row.count;
     else if (row.key === 'approved' || row.key === 'executing') approvalOutcomes.awaiting += row.count;
   }
+  const completedDecisions = (db.prepare(`SELECT count(*) AS count FROM assistant_decisions
+    WHERE outcome NOT IN ('pending','deferred')`).get() as { count: number }).count;
   return { ...summary, workOutcomes: { ...workOutcomes, ...extraWork }, retentionDays,
-    windowTruncated: retentionDays < windowDays, approvalOutcomes };
+    windowTruncated: retentionDays < windowDays || completedDecisions >= 20_000, approvalOutcomes };
 }

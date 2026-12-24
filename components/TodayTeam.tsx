@@ -91,8 +91,13 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
     const project = projectId ? projectNames.get(projectId) : undefined;
     const model = p.preferences.model?.model;
     const next = data.upcomingRoutines.find(row => row.assistantId === p.id);
-    const parts = [project, model, next ? routineTime(next, data.asOf, locale) : undefined].filter(Boolean);
-    return parts.length ? <p className="today-meta" title={parts.join(' · ')}>{parts.join(' · ')}</p> : null;
+    const parts = [project, model].filter(Boolean);
+    if (!parts.length && !next) return null;
+    return <p className="today-meta" title={[...parts, next ? routineTime(next, data.asOf, locale) : undefined].filter(Boolean).join(' · ')}>
+      {parts.join(' · ')}
+      {next && <>{parts.length ? ' · ' : ''}<PanelLink subPath={routinePath(p.id, next.routineId)} data-today-origin={'team:' + next.routineId}
+        onNavigate={() => onOpen(routinePath(p.id, next.routineId))}>{routineTime(next, data.asOf, locale)}</PanelLink></>}
+    </p>;
   }
   return <>
     {pulse && active.length > 0 ? <table className="today-table">
@@ -102,7 +107,7 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
         return <tr key={p.id} data-attention={chatTone}><td><div className="today-person">{avatar(p, 42)}<div>
           <PanelLink subPath={p.id} onNavigate={() => onOpen(p.id)} className="today-person-link"><strong>{p.name}</strong></PanelLink>
           {status(p, st, chatTone)}</div></div></td><td>{level(p)}</td>
-          <td>{next ? <PanelLink subPath={routinePath(p.id, next.routineId)} data-today-origin={routinePath(p.id, next.routineId)}
+          <td>{next ? <PanelLink subPath={routinePath(p.id, next.routineId)} data-today-origin={'team:' + next.routineId}
             onNavigate={() => onOpen(routinePath(p.id, next.routineId))}>
             {routineTime(next, data.asOf, locale)}<small>{next.name}</small></PanelLink> : '—'}</td>
           <td>{link(p.id, t('palChatLink', { name: p.name }), 'chat')}{shortcuts(p, att)}</td></tr>;

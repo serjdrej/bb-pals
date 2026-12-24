@@ -1,11 +1,12 @@
 import { LocaleSwitcher, useLocale } from './LocaleContext.tsx';
 import { useEffect, useRef, useState } from 'react';
+
 import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, UrlLink, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type AttentionSummary, type EfficiencyDetail, type TodaySnapshot } from '../rpc.ts';
 import { formatClock, formatDay, type MessageKey } from '../i18n.ts';
 import { approvalOutcomeKey, compactPanel, fullTime, inboxOtherOpen, inboxPath, l1OnlyTeam, prChip, routinePath,
   todayChatAttention, todayInputs, workOutcomeLabel, workOutcomeTone, type profileStatus } from '../ui-logic.ts';
-import { dismissDecidedApproval, rememberDecidedApproval, setTodayView, useDecidedApprovals, usePanelWidth, useTodayView } from '../today-view-store.ts';
+import { capFinishedApprovals, dismissDecidedApproval, rememberDecidedApproval, setTodayView, useDecidedApprovals, usePanelWidth, useTodayView } from '../today-view-store.ts';
 import { useInboxCounts } from '../use-assistant-attention.ts';
 import { useInboxWakeup } from '../use-visible-polling.ts';
 import { ActionApprovalCard, ActionApprovalTarget } from './ActionApprovalCard.tsx';
@@ -56,12 +57,12 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
   async function decide(choice: 'approve' | 'deny') {
     if (submitting.current || closed || row.expiresAt <= Date.now() || (choice === 'approve' && (blocked || !row.canApprove))) return;
     submitting.current = true;
+    rememberDecidedApproval(row.approvalId);
     const result = await action.run(JSON.stringify([row.approvalId, row.revision, choice, note.trim()]),
       id => rpc.call('approvalDecide', todayInputs.approval(row.approvalId, row.revision, id, choice, note)));
     submitting.current = false;
     if (!result) return;
     setDecided(true);
-    rememberDecidedApproval(row.approvalId);
     onDecision({ key: result.status === 'approved' ? 'approvedNotice' : 'deniedNotice', title: row.title });
   }
   return <li className="assistants-console-approval">
@@ -94,9 +95,12 @@ function ApprovalFollowUp({ approvalId }: { approvalId: string }) {
   const { t } = useLocale();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'approvalGet', input: { approvalId } });
   const data = query.data?.ok ? query.data.data : undefined;
+  const finished = !!data && ['executed', 'failed', 'uncertain', 'denied', 'expired', 'cancelled'].includes(data.status);
+  useEffect(() => {
+    if (finished) capFinishedApprovals([approvalId]);
+  }, [approvalId, finished]);
   if (!data) return query.error || query.data?.ok === false
     ? <li><p role="alert">{t('approvalReadFailed')}</p></li> : <li><p role="status">{t('loadingToday')}</p></li>;
-  const finished = ['executed', 'failed', 'uncertain', 'denied', 'expired', 'cancelled'].includes(data.status);
   return <li className="assistants-console-approval" data-approval-id={data.approvalId}>
     <p role="status">{t(approvalOutcomeKey(data.status))}</p>
     <strong>{data.title}</strong>
@@ -107,7 +111,7 @@ function ApprovalFollowUp({ approvalId }: { approvalId: string }) {
   </li>;
 }
 
-function EfficiencyActivity() {
+function EfficiencyActivity({ hideL3 }: { hideL3: boolean }) {
   const { t } = useLocale();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'efficiencyGet', input: { detail: true } });
   const data = query.data?.ok ? query.data.data as EfficiencyDetail : undefined;
@@ -119,7 +123,7 @@ function EfficiencyActivity() {
     <summary>{t('activity7Days')} · {data.workOutcomes.done} {t('efficiencyCompleted').toLowerCase()} · {data.watchEvents} {t('efficiencyWatchEvents').toLowerCase()}</summary>
     <p className="assistants-hint">{t('efficiencyPeriod', { days: data.windowDays })} · {t('efficiencyLaunchBasis')}</p>
     <p className="assistants-hint">{t('efficiencyWorkBasis')}</p>
-    <p className="assistants-hint">{t('efficiencyApprovalBasis')}</p>
+    {!hideL3 && <p className="assistants-hint">{t('efficiencyApprovalBasis')}</p>}
     {'retentionDays' in data && <p className="assistants-hint">{t('efficiencyRetention', { days: data.retentionDays })}
       {data.windowTruncated ? ' · ' + t('efficiencyTruncated') : ''}</p>}
     <div className="today-efficiency-grid">
@@ -127,11 +131,11 @@ function EfficiencyActivity() {
       {metric(t('efficiencyCompleted'), data.workOutcomes.done, `${data.workOutcomes.blocked} ${t('blocked').toLowerCase()} · ${data.workOutcomes.failed} ${t('failed').toLowerCase()}`)}
       {metric(t('efficiencyNeedsInput'), data.workOutcomes.needs_input ?? 0)}
       {metric(t('efficiencyNeedsDecision'), data.workOutcomes.needs_decision ?? 0)}
-      {metric(t('efficiencyApprovals'), data.approvals.approved, `${data.approvals.denied} ${t('denied').toLowerCase()} · ${data.approvals.expired} ${t('expired').toLowerCase()}`)}
+      {!hideL3 && metric(t('efficiencyApprovals'), data.approvals.approved, `${data.approvals.denied} ${t('denied').toLowerCase()} · ${data.approvals.expired} ${t('expired').toLowerCase()}`)}
       {metric(t('efficiencyEgress'), data.egress.allowed, `${data.egress.rejected} ${t('rejected').toLowerCase()} · ${data.egress.loops} ${t('loop').toLowerCase()}`)}
       {metric(t('efficiencyWatchEvents'), data.watchEvents)}
     </div>
-    {'approvalOutcomes' in data && <div className="today-efficiency-grid">
+    {!hideL3 && 'approvalOutcomes' in data && <div className="today-efficiency-grid">
       <strong>{t('efficiencyApprovalOutcomes')}</strong>
       {metric(t('efficiencyExecuted'), data.approvalOutcomes.executed)}
       {metric(t('efficiencyFailed'), data.approvalOutcomes.failed)}
@@ -139,7 +143,7 @@ function EfficiencyActivity() {
       {metric(t('efficiencyAwaiting'), data.approvalOutcomes.awaiting)}
     </div>}
     {data.topPals.length > 0 && <div className="today-efficiency-pals"><strong>{t('efficiencyTopPals')}</strong>
-      <ol>{data.topPals.map(row => <li key={row.assistantId}>{row.assistantName} · {row.launches}/{row.workDone}/{row.approvals}</li>)}</ol>
+      <ol>{data.topPals.map(row => <li key={row.assistantId}>{row.assistantName} · {row.launches}/{row.workDone}/{row.approvals} · {t('efficiencyTopPalsUnits')}</li>)}</ol>
     </div>}
   </details>;
 }
@@ -162,6 +166,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
   const routines = useTodayAction(query.refetch);
   const inbox = useInboxCounts();
   const decided = useDecidedApprovals();
+  const listed = experimental_useRpcQuery({ contract: assistantsRpc, method: 'approvalList', input: { limit: 20 } });
   const [notice, setNotice] = useState<{ key: MessageKey; title: string }>();
   const [healthOverride, setHealthOverride] = useState<TodaySnapshot['routinesHealth']>();
   const lastConfirmedCheck = useRef<number | null>(null);
@@ -173,14 +178,21 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
     lastRoutineRefresh.current = Date.now();
     const result = await routines.run('routines', () => rpc.call('todayRefreshRoutines', todayInputs.routines()));
     if (result) {
-      setHealthOverride(result);
-      if (result.checkedAt != null) lastConfirmedCheck.current = result.checkedAt;
+      setHealthOverride(current => {
+        if (current && (result.checkedAt ?? -1) < (current.checkedAt ?? -1)) return current;
+        return result;
+      });
+      if (result.checkedAt != null) lastConfirmedCheck.current = Math.max(lastConfirmedCheck.current ?? 0, result.checkedAt);
     }
   }
-  const checkedAt = healthOverride?.checkedAt ?? data?.routinesHealth.checkedAt;
+  const dataCheckedAt = data?.routinesHealth.checkedAt;
+  const overrideCheckedAt = healthOverride?.checkedAt;
+  const useOverride = !!healthOverride && (overrideCheckedAt ?? -1) > (dataCheckedAt ?? -1);
+  const checkedAt = useOverride ? overrideCheckedAt : dataCheckedAt;
   useEffect(() => {
-    if (data?.routinesHealth.checkedAt != null) lastConfirmedCheck.current = data.routinesHealth.checkedAt;
-  }, [data?.routinesHealth.checkedAt]);
+    if (dataCheckedAt != null) lastConfirmedCheck.current = Math.max(lastConfirmedCheck.current ?? 0, dataCheckedAt);
+    if (healthOverride && (dataCheckedAt ?? -1) >= (healthOverride.checkedAt ?? -1)) setHealthOverride(undefined);
+  }, [dataCheckedAt, healthOverride]);
   useInboxWakeup(async () => {
     const now = Date.now();
     if (now - Math.max(checkedAt ?? -Infinity, lastRoutineRefresh.current) >= routineFreshnessMs) await check();
@@ -194,7 +206,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
     </div> : <p role="status">{t('loadingToday')}</p>}
   </div>;
 
-  const snapshot = healthOverride ? { ...data, routinesHealth: healthOverride } : data;
+  const snapshot = useOverride ? { ...data, routinesHealth: healthOverride } : data;
   const { asOf, pause, approvals, urgent, activeWork, recentResults, routinesHealth, budgetAndQuotas } = snapshot;
   function itemLink(itemId: string, label: string) {
     return <PanelLink className="assistants-console-link" subPath={'inbox/item/' + itemId} onNavigate={() => onItem(itemId)}>{label}</PanelLink>;
@@ -202,23 +214,24 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
 
   const firstRun = !listLoading && !listError && profiles.length === 0;
   const jobs = activeWork.filter(row => row.status !== 'waiting_approval');
-  const hideL3 = l1OnlyTeam(snapshot.team, approvals);
+  const hideL3 = l1OnlyTeam((budgetAndQuotas.budgets ?? []).map(row => row.level), approvals);
   const priorityCount = approvals.length + urgent.trips.length + urgent.items.length + routinesHealth.issues.length;
   const chatAttention = todayChatAttention(profiles, attention);
   const pauseNeedsAttention = pause.paused || pause.unresumedCount > 0
     || (pause.pendingStopFailures?.length ?? 0) > 0
     || pause.routines.some(routine => routine.pauseResult === 'failed' || routine.pauseResult === 'missing');
   const counts = inbox.data;
-  const pendingFollowUps = decided.filter(id => !approvals.some(row => row.approvalId === id));
+  const listedIds = listed.data?.ok ? listed.data.data.items.map(row => row.approvalId) : [];
+  const pendingFollowUps = [...new Set([...decided, ...listedIds])].filter(id => !approvals.some(row => row.approvalId === id));
   return <div className="assistants-main-scroll today-scroll">
     <div className="today-shell" data-view={view} data-paused={pause.paused}>
       <div className="today-date"><time dateTime={new Date(asOf).toISOString()}>{formatDay(locale, asOf)}</time></div>
-      {compact && <div className="pals-header-view-switch pals-body-view-switch" role="group" aria-label={t('todayView')}>
-        {(['studio', 'pulse'] as const).map(mode => <button type="button" key={mode} aria-pressed={view === mode}
-          onClick={() => setTodayView(mode)}>{mode === 'studio' ? t('studio') : t('pulse')}</button>)}
-      </div>}
       {!firstRun && pauseNeedsAttention && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
       <div className="today-body">
+        {compact && <div className="pals-header-view-switch pals-body-view-switch" role="group" aria-label={t('todayView')}>
+          {(['studio', 'pulse'] as const).map(mode => <button type="button" key={mode} aria-pressed={view === mode}
+            onClick={() => setTodayView(mode)}>{mode === 'studio' ? t('studio') : t('pulse')}</button>)}
+        </div>}
         {error && <p role="alert">{t('staleSnapshot')} <button type="button" onClick={() => void query.refetch()}>{t('retry')}</button></p>}
         {inboxStale && <p role="alert">{t('inboxCountRefreshFailed')} <button type="button" onClick={retryInbox}>{t('retry')}</button></p>}
         {notice && <p role="status" className="assistants-console-notice">{t(notice.key, { title: notice.title })}</p>}
@@ -227,9 +240,13 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
           [t('working'), jobs.length], [t('results24hShort'), recentResults.length],
           [t('healthyRoutines'), routinesHealth.healthyCount],
         ].map(([label, n]) => <div key={label}><b data-empty={label === t('l3Approvals') && n === 0}>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
+        {!firstRun && counts && counts.open > 0 && priorityCount === 0 && pendingFollowUps.length === 0 && <p className="today-inbox-breakdown">
+          <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>{t('allOpenInbox')}</PanelLink>
+          {' · '}{t('urgentInbox')}: {counts.urgent} · {t('otherOpenInbox')}: {inboxOtherOpen(counts)}
+        </p>}
         {!firstRun && (priorityCount > 0 || pendingFollowUps.length > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
           <h2>{t('needsAttention')}</h2>
-          {counts && <p className="today-inbox-breakdown">
+          {counts && counts.open > 0 && <p className="today-inbox-breakdown">
             <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>{t('allOpenInbox')}</PanelLink>
             {' · '}{t('urgentInbox')}: {counts.urgent} · {t('otherOpenInbox')}: {inboxOtherOpen(counts)}
           </p>}
@@ -261,10 +278,11 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
               const path = routinePath(row.assistantId, row.routineId);
               return <li key={row.routineId}>
                 <small>{row.assistantName}</small>
-                <PanelLink className="assistants-console-link" subPath={path} data-today-origin={path}
+                <PanelLink className="assistants-console-link" subPath={path} data-today-origin={'issues:' + row.routineId}
                   onNavigate={() => onOpen(path)}>{row.name}</PanelLink>
                 <p><span className="assistants-console-chip" data-tone={row.problem === 'paused' ? 'amber' : 'coral'}>
-                  {t(routineProblemStates[row.problem])}
+                  {routinesHealth.checks?.find(check => check.routineId === row.routineId)?.configAligned === 'conflict'
+                    ? t('configConflict') : t(routineProblemStates[row.problem])}
                 </span></p>
               </li>;
             })}
@@ -343,7 +361,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
           {!firstRun && <TodayTeam profiles={profiles} statusOf={statusOf} attention={attention} onOpen={onOpen}
             onAssistantInbox={onAssistantInbox} data={snapshot} pulse={pulse} />}
         </section>
-        {!firstRun && <EfficiencyActivity />}
+        {!firstRun && <EfficiencyActivity hideL3={hideL3} />}
         <footer><span>{t('snapshotAt', { time: formatClock(locale, asOf) })}</span><span>{t('slots', { active: budgetAndQuotas.activeSlots, max: budgetAndQuotas.maxParallel })}</span>
           {budgetAndQuotas.quotas.some(row => row.remainingPct !== null && row.remainingPct <= 25) && <span data-tone="amber">{
             t('quotaSnapshot') + ': ' + budgetAndQuotas.quotas.filter(row => row.remainingPct !== null && row.remainingPct <= 25)

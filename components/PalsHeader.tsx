@@ -1,12 +1,12 @@
 import { experimental_useCommandShortcut, experimental_useRpcQuery, experimental_useSidebarThreads, useBbNavigate, type PluginNavPanelProps } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile } from '../rpc.ts';
-import { assistantRoute, compactPanel, inboxFilterOf, inboxPath, profileStatus, todayInputs } from '../ui-logic.ts';
+import { assistantRoute, compactPanel, inboxFilterOf, inboxPath, profileBodyNav, profileStatus, todayInputs } from '../ui-logic.ts';
 import { useAttentionSummary } from '../use-assistant-attention.ts';
 import { setTodayView, usePanelWidth, useTodayView } from '../today-view-store.ts';
 import { useLocale } from './LocaleContext.tsx';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { EmergencyPausePill } from './EmergencyPausePill.tsx';
-import { InboxFilter } from './InboxPanel.tsx';
+import { InboxFilter } from './InboxFilter.tsx';
 import { PanelIcon, PanelLink, StatusGlyph } from './PanelUi.tsx';
 import { GlobalSettings } from './GlobalSettingsPopover.tsx';
 import { ImportTemplateDialog } from './ImportTemplateDialog.tsx';
@@ -36,7 +36,8 @@ function Crumbs({ current }: { current: string }) {
 export function PalsHeaderTitle({ subPath }: PluginNavPanelProps) {
   const { locale, t } = useLocale();
   const navigate = useBbNavigate();
-  const compact = compactPanel(usePanelWidth());
+  const width = usePanelWidth();
+  const compact = compactPanel(width) || profileBodyNav(width);
   const route = assistantRoute(subPath);
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
   const attention = useAttentionSummary();
@@ -139,8 +140,8 @@ export function PalsHeaderContent({ subPath }: PluginNavPanelProps) {
   const profile = profileId ? list.data?.find(row => row.id === profileId) : undefined;
   const workspaceTemplates = route.kind === 'new';
   if (compact) return <div className="pals-header-content" data-compact="true">
-    <CompactMore subPath={subPath} />
     <EmergencyPausePill />
+    <CompactMore subPath={subPath} />
   </div>;
   return <div className="pals-header-content">
     {(route.kind === 'today' || route.kind === 'root') && <TodayActions compact={false} />}
