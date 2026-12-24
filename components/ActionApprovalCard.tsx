@@ -1,5 +1,5 @@
 import { useLocale } from './LocaleContext.tsx';
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { experimental_copyToClipboard, experimental_Diff as Diff, experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, UrlLink, type PluginPendingInteractionProps } from '@get-bb/plugin-sdk/app';
 import { approvalFormPayload, assistantsRpc, type ApprovalFormPayload, type ApprovalParameters, type RpcInput } from '../rpc.ts';
 import type { MessageKey } from '../i18n.ts';
@@ -78,8 +78,18 @@ function ApprovalForm({ payload, submit, cancel }: Pick<PluginPendingInteraction
   const data = query.data?.ok ? query.data.data : null;
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
   const initiator = data ? list.data?.find(profile => profile.id === data.assistantId)?.name : undefined;
+  const deadline = data?.expiresAt ?? payload.expiresAt;
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setClock(Date.now()), Math.max(0, deadline - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [deadline]);
   async function respond(choice: RpcInput<'approvalDecide'>['choice'] | 'cancel') {
     if (submitting.current) return;
+    if (choice !== 'cancel') {
+      if (data === null || data.status !== 'pending' || (data.expiresAt ?? payload.expiresAt) <= Date.now()) return;
+      if (choice === 'approve' && !data.canApprove) return;
+    }
     submitting.current = true;
     setBusy(true);
     setError(false);
@@ -92,7 +102,7 @@ function ApprovalForm({ payload, submit, cancel }: Pick<PluginPendingInteraction
     }
   }
   const loaded = data !== null;
-  const expired = (data?.expiresAt ?? payload.expiresAt) <= Date.now();
+  const expired = deadline <= Math.max(clock, Date.now());
   const pending = data?.status === 'pending';
   const closed = loaded && (!pending || expired);
   return <ActionApprovalCard payload={payload} expiresAt={payload.expiresAt}>

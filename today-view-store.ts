@@ -58,6 +58,10 @@ export function configureTodayViewStorage(nextPluginId: string) {
     view = next;
     emit();
   }
+  decidedApprovals = readDecided();
+  emitDecided();
+  dismissedApprovals = readDismissed();
+  emitDismissed();
 }
 
 export function setTodayView(next: TodayViewMode) {
@@ -126,7 +130,7 @@ export function usePanelWidth() {
   return useSyncExternalStore(subscribePanelWidth, () => panelWidth, () => 0);
 }
 
-export type TodayReturn = { view: TodayViewMode; scrollTop: number; originId: string };
+export type TodayReturn = { view: TodayViewMode; scrollTop: number; originId: string; fallbackOrigin?: string };
 let todayReturn: TodayReturn | undefined;
 
 export function rememberTodayReturn(next: TodayReturn) {
@@ -144,7 +148,9 @@ export function takeTodayReturn() {
 }
 
 const decidedKey = () => pluginId + '.today.approvals';
+const dismissedKey = () => pluginId + '.today.dismissedApprovals';
 let decidedApprovals: string[] = [];
+let dismissedApprovals: string[] = [];
 
 function readDecided() {
   try {
@@ -154,8 +160,20 @@ function readDecided() {
   } catch { return []; }
 }
 
-if (typeof localStorage !== 'undefined') decidedApprovals = readDecided();
+function readDismissed() {
+  try {
+    const raw = localStorage.getItem(dismissedKey());
+    const parsed = raw ? JSON.parse(raw) as unknown : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string').slice(-100) : [];
+  } catch { return []; }
+}
+
+if (typeof localStorage !== 'undefined') {
+  decidedApprovals = readDecided();
+  dismissedApprovals = readDismissed();
+}
 const decidedListeners = new Set<() => void>();
+const dismissedListeners = new Set<() => void>();
 
 function emitDecided() {
   for (const listener of decidedListeners) listener();
@@ -170,11 +188,35 @@ export function rememberDecidedApproval(approvalId: string) {
 
 const finishedApprovals = new Set<string>();
 
+function emitDismissed() {
+  for (const listener of dismissedListeners) listener();
+}
+
 export function dismissDecidedApproval(approvalId: string) {
+  if (!approvalId) return;
   finishedApprovals.delete(approvalId);
   decidedApprovals = decidedApprovals.filter(id => id !== approvalId);
   try { localStorage.setItem(decidedKey(), JSON.stringify(decidedApprovals)); } catch { /* Keep the in-memory list. */ }
   emitDecided();
+  if (!dismissedApprovals.includes(approvalId)) dismissedApprovals = [...dismissedApprovals, approvalId].slice(-100);
+  try { localStorage.setItem(dismissedKey(), JSON.stringify(dismissedApprovals)); } catch { /* Keep the in-memory list. */ }
+  emitDismissed();
+}
+
+export function useDismissedApprovals() {
+  const id = experimental_usePluginId();
+  useEffect(() => {
+    configureTodayViewStorage(id);
+    const next = readDismissed();
+    if (next.join() !== dismissedApprovals.join()) {
+      dismissedApprovals = next;
+      emitDismissed();
+    }
+  }, [id]);
+  return useSyncExternalStore(listener => {
+    dismissedListeners.add(listener);
+    return () => { dismissedListeners.delete(listener); };
+  }, () => dismissedApprovals, () => [] as string[]);
 }
 
 export function capFinishedApprovals(finishedIds: readonly string[]) {

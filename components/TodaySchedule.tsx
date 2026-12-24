@@ -1,4 +1,5 @@
 import { useLocale } from './LocaleContext.tsx';
+import { useEffect, useRef, useState } from 'react';
 import { formatClock, formatDay } from '../i18n.ts';
 import type { TodaySnapshot } from '../rpc.ts';
 import { aggregateCheckDepth, clusterScheduleMarkers, displayTimezone, lastOutcomeLabel, lastTickLabel, routinePath, routineTimeLabel,
@@ -23,7 +24,19 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
   start.setMinutes(0, 0, 0);
   const left = start.getTime() - hour, span = 6 * hour;
   const marks = pulse ? rows.filter(row => row.nextRunAt !== null && row.nextRunAt >= asOf && row.nextRunAt <= left + span) : [];
-  const clusters = clusterScheduleMarkers(marks.filter(row => row.nextRunAt !== null) as (typeof rows[number] & { nextRunAt: number })[], left, span);
+  const axisRef = useRef<HTMLDivElement>(null);
+  const [axisWidth, setAxisWidth] = useState(320);
+  useEffect(() => {
+    const node = axisRef.current;
+    if (!node) return;
+    const update = () => setAxisWidth(node.clientWidth || 320);
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [pulse, marks.length]);
+  const clusters = clusterScheduleMarkers(marks.filter(row => row.nextRunAt !== null) as (typeof rows[number] & { nextRunAt: number })[], left, span, axisWidth);
   const percent = (ms: number) => (100 * (ms - left) / span) + '%';
   const healthOf = (items: typeof marks) => items.some(row => row.problem === 'failed' || row.problem === 'uncertain' || row.problem === 'unavailable') ? 'error'
     : items.some(row => row.problem === 'paused') ? 'paused'
@@ -48,13 +61,15 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
   function statusText(row: typeof rows[number]) {
     const item = checkById.get(row.routineId);
     const pauseKind = schedulePauseKind(item, pause.paused);
-    if (item?.configAligned === 'conflict') return t('configConflict');
+    const parts: string[] = [];
+    if (item?.configAligned === 'conflict') parts.push(t('configConflict'));
     if (row.nextRunAt !== null) {
-      if (pauseKind === 'global') return t('globalPause');
-      if (pauseKind === 'local') return t('localPause');
-      if (pauseKind === 'external') return t('externalPause');
+      if (pauseKind === 'global') parts.push(t('globalPause'));
+      else if (pauseKind === 'local') parts.push(t('localPause'));
+      else if (pauseKind === 'external') parts.push(t('externalPause'));
     }
-    return row.problem ? t(problems[row.problem]) : '';
+    if (!parts.length && row.problem) parts.push(t(problems[row.problem]));
+    return parts.join(' · ');
   }
   function outcomeText(row: typeof rows[number]) {
     const item = checkById.get(row.routineId);
@@ -64,9 +79,9 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
     return [row.nextRunAt !== null ? formatDay(locale, row.nextRunAt) + ' ' + clock(row.nextRunAt) + ' · ' + displayTimezone(locale) : timeText(row),
       row.assistantName, row.name, statusText(row), outcomeText(row)].filter(Boolean).join(' · ');
   }
-  function link(row: typeof rows[number], origin: string) {
+  function link(row: typeof rows[number], origin: string, fallback?: string) {
     const path = pathOf(row);
-    return <PanelLink subPath={path} data-today-origin={origin} onNavigate={() => onOpen(path)}>{row.name}</PanelLink>;
+    return <PanelLink subPath={path} data-today-origin={origin} data-today-fallback={fallback} onNavigate={() => onOpen(path)}>{row.name}</PanelLink>;
   }
   return <section className="today-schedule">
     <header className="today-section-head"><h2>{pulse ? t('routineSchedule') : t('upcomingRuns')}</h2>
@@ -87,16 +102,17 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
     {error && <p role="alert">{error}</p>}
     {marks.length > 0 && <div className="today-ruler" aria-label={t('upcomingTimeline')}>
       <div className="today-hours">{Array.from({ length: 7 }, (_, i) => <time key={i}>{clock(left + hour * i)}</time>)}</div>
-      <div className="today-axis"><span className="today-now" style={{ left: percent(asOf) }} title={t('now')}>{clock(asOf)}</span>
+      <div className="today-axis" ref={axisRef}><span className="today-now" style={{ left: percent(asOf) }} title={t('now')}>{clock(asOf)}</span>
         {clusters.map(cluster => {
-          const origin = 'cluster:' + cluster.items.map(row => row.routineId).join(':');
-          return <span className="today-marker" key={cluster.items.map(row => row.routineId).join(':')} style={{ left: cluster.position + '%' }}>
-          {cluster.count > 1 ? <Popover><PopoverTrigger asChild><button type="button" data-today-origin={origin}
+          const ids = cluster.items.map(row => row.routineId).join(':');
+          const triggerOrigin = 'cluster-trigger:' + ids;
+          return <span className="today-marker" key={ids} style={{ left: cluster.position + '%' }}>
+          {cluster.count > 1 ? <Popover><PopoverTrigger asChild><button type="button" data-today-origin={triggerOrigin}
             aria-label={t('clusteredRuns', { count: cluster.count })} title={cluster.items.map(fullLabel).join('\n')}>
             <i data-health={healthOf(cluster.items)} /><b>×{cluster.count}</b>
           </button></PopoverTrigger><PopoverContent className="today-popover assistants-overlay-tokens" align="start" mobileTitle={t('upcomingRuns')}>
             <ul>{cluster.items.map(row => <li key={row.routineId}><span className="today-run-health" data-health={healthOf([row])} aria-hidden="true" />
-              {fullLabel(row).replace(row.name, '')}{link(row, origin)}</li>)}</ul>
+              {fullLabel(row).replace(row.name, '')}{link(row, 'cluster-item:' + row.routineId, triggerOrigin)}</li>)}</ul>
           </PopoverContent></Popover> : <PanelLink subPath={pathOf(cluster.items[0])} data-today-origin={'cluster:' + cluster.items[0].routineId}
             aria-label={fullLabel(cluster.items[0])} title={fullLabel(cluster.items[0])}
             onNavigate={() => onOpen(pathOf(cluster.items[0]))}>

@@ -1,4 +1,4 @@
-import { formatDate, pluralKey, rpcFailureCodeText, t, type Locale, type MessageKey } from './i18n.ts';
+import { formatClock, formatDate, formatDay, pluralKey, rpcFailureCodeText, t, type Locale, type MessageKey } from './i18n.ts';
 import type { ExperimentalBadge, ExperimentalRpcQueryState, NewThreadRequest, PluginSidebarThread } from '@get-bb/plugin-sdk/app';
 import { fitsCodePoints, handoffComment, handoffLimits } from './handoff-text.ts';
 import { type AssistantBlueprint, type AssistantProfile, type AttentionCounts, type AttentionSummary, type InboxItem, type RoutineSpec,
@@ -71,8 +71,8 @@ export function displayTimezone(locale: Locale = 'ru') {
 }
 
 export function routineTimeLabel(row: TodaySnapshot['upcomingRoutines'][number], asOf: number, locale: Locale = 'ru') {
-  const time = routineTime(row, asOf, locale);
-  return row.nextRunAt === null ? time : time + ' · ' + displayTimezone(locale);
+  if (row.nextRunAt === null) return routineTime(row, asOf, locale);
+  return formatDay(locale, row.nextRunAt) + ' · ' + formatClock(locale, row.nextRunAt) + ' · ' + displayTimezone(locale);
 }
 
 export const todayInputs = {
@@ -1133,10 +1133,10 @@ export function l1OnlyTeam(levels: readonly ('L0' | 'L1' | 'L2' | 'L3')[], appro
   return approvals.length === 0 && !levels.some(level => level === 'L2' || level === 'L3');
 }
 
-export function confirmCloseScopeText(locale: Locale, count: number, scope: string) {
-  return t(locale, pluralKey(locale, count, {
-    one: 'confirmCloseScopeOne', few: 'confirmCloseScopeFew', many: 'confirmCloseScopeMany',
-  }), { count, scope });
+export function confirmCloseScopeText(locale: Locale, count: number, scope: string, allPals = false) {
+  return t(locale, pluralKey(locale, count, allPals
+    ? { one: 'confirmCloseScopeAllOne', few: 'confirmCloseScopeAllFew', many: 'confirmCloseScopeAllMany' }
+    : { one: 'confirmCloseScopePalOne', few: 'confirmCloseScopePalFew', many: 'confirmCloseScopePalMany' }), { count, scope });
 }
 
 export function stopFailureLabel(failure: { threadId: string | null; code: 'unavailable' | 'failed' | 'interrupted' }, locale: Locale = 'ru') {
@@ -1189,11 +1189,15 @@ export function routineConflictReason(code: string | null | undefined): MessageK
   if (code === 'NO_THREAD') return 'routineReasonNoThread';
   if (code === 'UNAVAILABLE') return 'routineReasonUnavailable';
   if (code === 'ROUTINE_UNCERTAIN') return 'routineReasonUncertain';
+  if (code === 'CONFLICT') return 'routineReasonConflict';
   return undefined;
 }
 
-/** Cluster timeline markers whose centers are closer than the axis percentage threshold. */
-export function clusterScheduleMarkers<T extends ScheduleMarkerBase>(rows: readonly T[], left: number, span: number, thresholdPercent = 4): ScheduleMarkerCluster<T>[] {
+export function routineFailureGuidance(code: string | null | undefined): MessageKey | undefined {
+  return routineConflictReason(code);
+}
+
+function clusterPass<T extends ScheduleMarkerBase>(rows: readonly T[], left: number, span: number, thresholdPercent: number): ScheduleMarkerCluster<T>[] {
   const sorted = [...rows].sort((a, b) => a.nextRunAt - b.nextRunAt);
   const clusters: ScheduleMarkerCluster<T>[] = [];
   for (const row of sorted) {
@@ -1207,6 +1211,30 @@ export function clusterScheduleMarkers<T extends ScheduleMarkerBase>(rows: reado
     } else {
       clusters.push({ at: row.nextRunAt, position, count: 1, items: [row] });
     }
+  }
+  return clusters;
+}
+
+/** Cluster timeline markers by axis pixel width and a minimum hit-target spacing. */
+export function clusterScheduleMarkers<T extends ScheduleMarkerBase>(rows: readonly T[], left: number, span: number,
+  axisWidth = 320, minSpacingPx = 44): ScheduleMarkerCluster<T>[] {
+  const thresholdPercent = Math.max(4, (minSpacingPx / Math.max(axisWidth, 160)) * 100);
+  let clusters = clusterPass(rows, left, span, thresholdPercent);
+  let merged = true;
+  while (merged) {
+    merged = false;
+    const next: ScheduleMarkerCluster<T>[] = [];
+    for (const cluster of clusters) {
+      const last = next[next.length - 1];
+      if (last && cluster.position - last.position < thresholdPercent) {
+        last.items.push(...cluster.items);
+        last.count = last.items.length;
+        last.at = last.items[0].nextRunAt;
+        last.position = 100 * (last.items.reduce((sum, item) => sum + item.nextRunAt, 0) / last.items.length - left) / span;
+        merged = true;
+      } else next.push({ ...cluster, items: [...cluster.items] });
+    }
+    clusters = next;
   }
   return clusters;
 }

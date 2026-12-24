@@ -6,7 +6,7 @@ import { assistantsRpc, type AssistantProfile, type AttentionSummary, type Effic
 import { formatClock, formatDay, type MessageKey } from '../i18n.ts';
 import { approvalOutcomeKey, compactPanel, fullTime, inboxOtherOpen, inboxPath, l1OnlyTeam, prChip, routinePath,
   todayChatAttention, todayInputs, workOutcomeLabel, workOutcomeTone, type profileStatus } from '../ui-logic.ts';
-import { capFinishedApprovals, dismissDecidedApproval, rememberDecidedApproval, setTodayView, useDecidedApprovals, usePanelWidth, useTodayView } from '../today-view-store.ts';
+import { capFinishedApprovals, dismissDecidedApproval, rememberDecidedApproval, setTodayView, useDecidedApprovals, useDismissedApprovals, usePanelWidth, useTodayView } from '../today-view-store.ts';
 import { useInboxCounts } from '../use-assistant-attention.ts';
 import { useInboxWakeup } from '../use-visible-polling.ts';
 import { ActionApprovalCard, ActionApprovalTarget } from './ActionApprovalCard.tsx';
@@ -91,7 +91,7 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
   </li>;
 }
 
-function ApprovalFollowUp({ approvalId }: { approvalId: string }) {
+function ApprovalFollowUp({ approvalId, dismissed }: { approvalId: string; dismissed: boolean }) {
   const { t } = useLocale();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'approvalGet', input: { approvalId } });
   const data = query.data?.ok ? query.data.data : undefined;
@@ -99,6 +99,7 @@ function ApprovalFollowUp({ approvalId }: { approvalId: string }) {
   useEffect(() => {
     if (finished) capFinishedApprovals([approvalId]);
   }, [approvalId, finished]);
+  if (dismissed && finished) return null;
   if (!data) return query.error || query.data?.ok === false
     ? <li><p role="alert">{t('approvalReadFailed')}</p></li> : <li><p role="status">{t('loadingToday')}</p></li>;
   return <li className="assistants-console-approval" data-approval-id={data.approvalId}>
@@ -166,7 +167,10 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
   const routines = useTodayAction(query.refetch);
   const inbox = useInboxCounts();
   const decided = useDecidedApprovals();
+  const dismissed = useDismissedApprovals();
   const listed = experimental_useRpcQuery({ contract: assistantsRpc, method: 'approvalList', input: { limit: 20 } });
+  const listedApproved = experimental_useRpcQuery({ contract: assistantsRpc, method: 'approvalList', input: { status: 'approved', limit: 20 } });
+  const listedExecuting = experimental_useRpcQuery({ contract: assistantsRpc, method: 'approvalList', input: { status: 'executing', limit: 20 } });
   const [notice, setNotice] = useState<{ key: MessageKey; title: string }>();
   const [healthOverride, setHealthOverride] = useState<TodaySnapshot['routinesHealth']>();
   const lastConfirmedCheck = useRef<number | null>(null);
@@ -183,6 +187,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
         return result;
       });
       if (result.checkedAt != null) lastConfirmedCheck.current = Math.max(lastConfirmedCheck.current ?? 0, result.checkedAt);
+      await query.refetch();
     }
   }
   const dataCheckedAt = data?.routinesHealth.checkedAt;
@@ -206,7 +211,15 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
     </div> : <p role="status">{t('loadingToday')}</p>}
   </div>;
 
-  const snapshot = useOverride ? { ...data, routinesHealth: healthOverride } : data;
+  const snapshot = useOverride ? {
+    ...data,
+    routinesHealth: healthOverride,
+    upcomingRoutines: data.upcomingRoutines.map(row => {
+      const check = healthOverride.checks?.find(item => item.routineId === row.routineId);
+      if (!check || (check.externalEnabled !== false && check.hasSchedule !== false)) return row;
+      return { ...row, nextRunAt: null, scheduleState: check.hasSchedule === false ? 'unscheduled' as const : row.scheduleState };
+    }),
+  } : data;
   const { asOf, pause, approvals, urgent, activeWork, recentResults, routinesHealth, budgetAndQuotas } = snapshot;
   function itemLink(itemId: string, label: string) {
     return <PanelLink className="assistants-console-link" subPath={'inbox/item/' + itemId} onNavigate={() => onItem(itemId)}>{label}</PanelLink>;
@@ -221,8 +234,13 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
     || (pause.pendingStopFailures?.length ?? 0) > 0
     || pause.routines.some(routine => routine.pauseResult === 'failed' || routine.pauseResult === 'missing');
   const counts = inbox.data;
-  const listedIds = listed.data?.ok ? listed.data.data.items.map(row => row.approvalId) : [];
-  const pendingFollowUps = [...new Set([...decided, ...listedIds])].filter(id => !approvals.some(row => row.approvalId === id));
+  const listedIds = [
+    ...(listed.data?.ok ? listed.data.data.items.map(row => row.approvalId) : []),
+    ...(listedApproved.data?.ok ? listedApproved.data.data.items.map(row => row.approvalId) : []),
+    ...(listedExecuting.data?.ok ? listedExecuting.data.data.items.map(row => row.approvalId) : []),
+  ];
+  const pendingFollowUps = [...new Set([...decided, ...listedIds])]
+    .filter(id => !approvals.some(row => row.approvalId === id));
   return <div className="assistants-main-scroll today-scroll">
     <div className="today-shell" data-view={view} data-paused={pause.paused}>
       <div className="today-date"><time dateTime={new Date(asOf).toISOString()}>{formatDay(locale, asOf)}</time></div>
@@ -255,7 +273,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
               refetch={query.refetch} onDecision={setNotice} />)}
           </ul>}
           {pendingFollowUps.length > 0 && <ul className="assistants-console-list">
-            {pendingFollowUps.map(id => <ApprovalFollowUp key={id} approvalId={id} />)}
+            {pendingFollowUps.map(id => <ApprovalFollowUp key={id} approvalId={id} dismissed={dismissed.includes(id)} />)}
           </ul>}
           {urgent.trips.length > 0 && <ul className="assistants-console-list">
             {urgent.trips.map(row => <li className="assistants-console-trip" key={row.assistantId}>

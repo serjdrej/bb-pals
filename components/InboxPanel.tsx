@@ -260,12 +260,34 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
         } else setBulkStatus(rpcMessage(resultBulk));
       }
     } catch {
+      setBulkStatus(t('bulkCloseUnconfirmed'));
       await result.refetch();
-      setBulkStatus(t('itemStateChangeFailed'));
     } finally {
       bulkSubmitting.current = false;
       setBulkBusy(false);
     }
+  }
+
+  function restoreBulkFocus() {
+    const trigger = bulkTrigger.current;
+    if (trigger?.isConnected) {
+      if (trigger.disabled) {
+        trigger.ownerDocument.defaultView?.requestAnimationFrame(() => {
+          if (bulkTrigger.current?.isConnected && !bulkTrigger.current.disabled) bulkTrigger.current.focus();
+          else listHeading.current?.focus();
+        });
+        return;
+      }
+      trigger.focus();
+      if (trigger.ownerDocument.activeElement !== trigger) {
+        trigger.ownerDocument.defaultView?.requestAnimationFrame(() => {
+          if (bulkTrigger.current?.isConnected && !bulkTrigger.current.disabled) bulkTrigger.current.focus();
+          else listHeading.current?.focus();
+        });
+      }
+      return;
+    }
+    listHeading.current?.focus();
   }
 
   function goToPage(next: readonly (string | undefined)[]) {
@@ -310,11 +332,12 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
             cancelButton.current?.focus();
           }} onCloseAutoFocus={event => {
             event.preventDefault();
-            (bulkTrigger.current ?? listHeading.current)?.focus();
+            restoreBulkFocus();
           }}>
             <DialogTitle>{t('closeNonUrgentOnPage')}</DialogTitle>
             <DialogDescription>{confirmCloseScopeText(locale, bulkItems?.length ?? 0,
-              assistantId ? (profiles.find(profile => profile.id === assistantId)?.name ?? t('pal')) : t('allPals'))}</DialogDescription>
+              assistantId ? (profiles.find(profile => profile.id === assistantId)?.name ?? t('pal')) : t('allPals'),
+              assistantId === undefined)}</DialogDescription>
             {bulkStatus && confirmingBulk && <p role="alert">{bulkStatus}</p>}
             <div className="assistants-actions">
               <button type="button" className="assistants-button assistants-quiet" ref={cancelButton} disabled={bulkBusy}

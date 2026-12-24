@@ -257,7 +257,7 @@ test('S1-1 EmergencyPausePill keeps the trigger enabled and offers Retry after a
   let data = { ok: false, code: 'UNAVAILABLE' };
   const mocks = {
     '@get-bb/plugin-sdk/app': { useRpc: () => ({}), useBbNavigate: () => ({}), experimental_useRpcQuery: () => ({ data, refetch: async () => {}, isFetching: false }) },
-    '../rpc.ts': {}, '../ui-logic.ts': {}, '../today-view-store.ts': { usePendingPauseConfirm: () => null, consumePauseConfirm: () => false },
+    '../rpc.ts': {}, '../ui-logic.ts': { compactPanel: () => false }, '../today-view-store.ts': { usePendingPauseConfirm: () => null, consumePauseConfirm: () => false, usePanelWidth: () => 1200 },
     './LocaleContext.tsx': { useLocale: () => ({ t: key => key }) }, './PanelUi.tsx': { PanelIcon: () => null },
     '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
   };
@@ -1075,10 +1075,10 @@ function pauseUi(name, data) {
   };
   const rpc = { call: async (method, input) => { sent.push({ method, input }); return { ok: true, data: { acknowledged: true } }; } };
   const mocks = {
-    react: hooks, '../ui-logic.ts': { todayInputs: { pause: (revision, requestId, paused, stopRunning = true) => ({ expectedRevision: revision, requestId, paused, ...(paused ? { stopRunning } : {}) }), resume: () => ({}), snapshot: () => ({ detail: true }) }, pluralKey: () => 'x', fullTime: () => '', chunkIds: ids => [ids], pauseAckInput: snapshot => snapshot.stopFailuresRevision === undefined ? undefined : { epoch: snapshot.epoch, expectedRevision: snapshot.revision, expectedStopFailuresRevision: snapshot.stopFailuresRevision }, stopFailureLabel: failure => (failure.threadId ?? 'none') + ':' + failure.code },
+    react: hooks, '../ui-logic.ts': { compactPanel: () => false, todayInputs: { pause: (revision, requestId, paused, stopRunning = true) => ({ expectedRevision: revision, requestId, paused, ...(paused ? { stopRunning } : {}) }), resume: () => ({}), snapshot: () => ({ detail: true }) }, pluralKey: () => 'x', fullTime: () => '', chunkIds: ids => [ids], pauseAckInput: snapshot => snapshot.stopFailuresRevision === undefined ? undefined : { epoch: snapshot.epoch, expectedRevision: snapshot.revision, expectedStopFailuresRevision: snapshot.stopFailuresRevision }, stopFailureLabel: failure => (failure.threadId ?? 'none') + ':' + failure.code },
     '../rpc.ts': { assistantsRpc },
     '@get-bb/plugin-sdk/app': { useRpc: () => rpc, useBbNavigate: () => ({}), experimental_useRpcQuery: ({ input, enabled }) => { queries.push(input); if (enabled === false) return { data: undefined, refetch: noop, isFetching: false }; const queryData = data && typeof data === 'object' && data.snapshot ? data.snapshot : data; return { data: { ok: true, data: queryData }, refetch: noop, isFetching: false }; } },
-    '../today-view-store.ts': { usePendingPauseConfirm: () => null, consumePauseConfirm: () => false },
+    '../today-view-store.ts': { usePendingPauseConfirm: () => null, consumePauseConfirm: () => false, usePanelWidth: () => 1200 },
     './LocaleContext.tsx': { useLocale: () => ({ locale: 'en', t: key => key, rpcMessage: noop }) },
     '../use-visible-polling.ts': { useInboxWakeup: noop }, sonner: { toast: { error: noop, success: noop } },
     './PanelUi.tsx': { PanelIcon: () => null }, '@/components/ui/popover': { Popover: ({ children }) => children, PopoverContent: ({ children }) => children, PopoverTrigger: ({ children }) => children },

@@ -286,11 +286,12 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
       }
       takeTodayReturn();
       if (scroller) scroller.scrollTop = saved.scrollTop;
-      const origin = root.current?.querySelector<HTMLElement>(`[data-today-origin="${CSS.escape(saved.originId)}"]`)
-        ?? (saved.originId.startsWith('cluster:')
-          ? root.current?.querySelector<HTMLElement>(`[data-today-origin="${CSS.escape(saved.originId)}"]`)
-          : undefined)
-        ?? root.current?.querySelector<HTMLElement>('[data-today-origin^="cluster:"]');
+      const findOrigin = (id: string) => root.current?.querySelector<HTMLElement>(`[data-today-origin="${CSS.escape(id)}"]`);
+      const clusterItem = saved.originId.startsWith('cluster-item:') ? saved.originId.slice('cluster-item:'.length) : '';
+      const origin = findOrigin(saved.originId)
+        ?? (saved.fallbackOrigin ? findOrigin(saved.fallbackOrigin) : undefined)
+        ?? (clusterItem ? Array.from(root.current?.querySelectorAll<HTMLElement>('[data-today-origin^="cluster-trigger:"]') ?? [])
+          .find(node => (node.dataset.todayOrigin ?? '').split(':').includes(clusterItem)) : undefined);
       origin?.focus({ preventScroll: true });
     };
     restore();
@@ -305,8 +306,11 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
     const fromToday = route.kind === 'today' || route.kind === 'root';
     if (fromToday && path.includes('/routines/')) {
       const scroller = root.current?.querySelector<HTMLElement>('.today-scroll');
-      const active = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.todayOrigin : undefined;
-      rememberTodayReturn({ view: todayView, scrollTop: scroller?.scrollTop ?? 0, originId: active || path });
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+      rememberTodayReturn({
+        view: todayView, scrollTop: scroller?.scrollTop ?? 0, originId: active?.dataset.todayOrigin || path,
+        fallbackOrigin: active?.dataset.todayFallback,
+      });
     }
     nextFocus.current = focus;
     navigate.toPluginPanel('pals', path ? { subPath: path } : undefined);
@@ -509,7 +513,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
     <div ref={root} lang={locale} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute} data-container-width={viewport}>
       {(compact || bodyNav) && selected && <nav className="pals-body-sections" aria-label={t('profileSections')}>
         {[
-          { key: 'chat', label: t('chat'), path: selected.id, current: view === 'chat' || view === 'work' || view === 'adapt' },
+          { key: 'chat', label: t('chat'), path: selected.id, current: route.kind !== 'inbox' && (view === 'chat' || view === 'work' || view === 'adapt') },
           { key: 'inbox', label: t('inbox'), path: inboxPath('open', selected.id), current: route.kind === 'inbox' },
           { key: 'routines', label: t('routines'), path: selected.id + '/routines', current: view === 'routines' },
           { key: 'memory', label: t('memory'), path: selected.id + '/memory', current: view === 'memory' },

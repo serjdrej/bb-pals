@@ -371,6 +371,7 @@ export function ResponsiveDrawerShell({
   return (
     <PersistentResponsiveDrawerShell
       open={open}
+      isContentRealized={isContentRealized}
       onOpenChange={onOpenChange}
       onAfterCloseAutoFocus={onAfterCloseAutoFocus}
       onOpenAutoFocus={onOpenAutoFocus}
@@ -400,6 +401,7 @@ export function ResponsiveDrawerShell({
 
 interface PersistentResponsiveDrawerShellProps extends DrawerDismissalHandlers {
   open: boolean;
+  isContentRealized?: boolean;
   onOpenChange: (open: boolean) => void;
   closeOnBackdropClick?: boolean;
   onAfterCloseAutoFocus?: () => void;
@@ -577,6 +579,7 @@ interface UsePersistentOverlayFocusArgs {
   onCloseAutoFocus?: (event: OverlayFocusEvent) => void;
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
   open: boolean;
+  isContentRealized?: boolean;
   panelRef: React.RefObject<HTMLElement | null>;
   requestClose: () => void;
 }
@@ -588,26 +591,36 @@ export function usePersistentOverlayFocus({
   onCloseAutoFocus,
   onEscapeKeyDown,
   open,
+  isContentRealized = true,
   panelRef,
   requestClose,
 }: UsePersistentOverlayFocusArgs): void {
   const returnFocusRef = React.useRef<HTMLElement | null>(null);
+  const openFocusAppliedRef = React.useRef(false);
+  const openSessionRef = React.useRef(false);
   const onEscapeKeyDownRef = React.useRef(onEscapeKeyDown);
   React.useLayoutEffect(() => {
     onEscapeKeyDownRef.current = onEscapeKeyDown;
   }, [onEscapeKeyDown]);
 
   React.useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      openFocusAppliedRef.current = false;
+      openSessionRef.current = false;
+      return;
+    }
     const panel = panelRef.current;
     if (panel === null) return;
     const ownerDocument = panel.ownerDocument;
-    const previousFocus = ownerDocument.activeElement;
-    returnFocusRef.current =
-      previousFocus instanceof HTMLElement &&
-      previousFocus !== ownerDocument.body
-        ? previousFocus
-        : null;
+    if (!openSessionRef.current) {
+      const previousFocus = ownerDocument.activeElement;
+      returnFocusRef.current =
+        previousFocus instanceof HTMLElement &&
+        previousFocus !== ownerDocument.body
+          ? previousFocus
+          : null;
+      openSessionRef.current = true;
+    }
     const unregister = registerOpenDrawer(ownerDocument, {
       panel: () => panelRef.current,
       dismissOnEscape: (event) => {
@@ -615,11 +628,30 @@ export function usePersistentOverlayFocus({
         if (!event.defaultPrevented) requestClose();
       },
     });
-    const openEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
-    onOpenAutoFocus?.(openEvent);
-    if (!openEvent.defaultPrevented) panel.focus({ preventScroll: true });
-    return unregister;
-  }, [onOpenAutoFocus, open, panelRef, requestClose]);
+    let cancelFocusFrame: (() => void) | undefined;
+    if (isContentRealized && !openFocusAppliedRef.current) {
+      const applyOpenFocus = () => {
+        const openEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+        onOpenAutoFocus?.(openEvent);
+        if (!openEvent.defaultPrevented) panel.focus({ preventScroll: true });
+      };
+      applyOpenFocus();
+      openFocusAppliedRef.current = true;
+      if (ownerDocument.activeElement === ownerDocument.body || ownerDocument.activeElement == null) {
+        const ownerWindow = ownerDocument.defaultView;
+        if (ownerWindow !== null) {
+          const frame = ownerWindow.requestAnimationFrame(() => {
+            applyOpenFocus();
+          });
+          cancelFocusFrame = () => ownerWindow.cancelAnimationFrame(frame);
+        }
+      }
+    }
+    return () => {
+      cancelFocusFrame?.();
+      unregister();
+    };
+  }, [isContentRealized, onOpenAutoFocus, open, panelRef, requestClose]);
 
   const previousOpenRef = React.useRef(open);
   React.useLayoutEffect(() => {
@@ -677,6 +709,7 @@ type PersistentDrawerDrag = {
 
 export function PersistentResponsiveDrawerShell({
   open,
+  isContentRealized = true,
   onOpenChange,
   onAfterCloseAutoFocus,
   onOpenAutoFocus,
@@ -723,6 +756,7 @@ export function PersistentResponsiveDrawerShell({
     onCloseAutoFocus,
     onEscapeKeyDown,
     open,
+    isContentRealized,
     panelRef,
     requestClose,
   });

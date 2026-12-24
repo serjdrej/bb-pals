@@ -12,10 +12,20 @@ import {
   aggregateCheckDepth, approvalTargetDetails, assistantRoute, bulkCloseEnabled, compactPanel, confirmCloseScopeText,
   displayTimezone, freezeBulkItems, inboxFilterOf, inboxOtherOpen, inboxPath, l1OnlyTeam, lastOutcomeLabel, lastTickLabel,
   pauseAckInput, profileBodyNav, routinePath, routineTimeLabel, schedulePauseKind, sidebarPauseState, uniqueHealthCounts,
+  clusterScheduleMarkers,
 } from '../ui-logic.ts';
+import { formatDay } from '../i18n.ts';
 import { assistantId, profileInput } from './fixtures.mjs';
 import { harness } from './server-fixture.mjs';
 
+if (typeof globalThis.window === 'undefined') globalThis.window = globalThis;
+if (typeof globalThis.HTMLElement === 'undefined') globalThis.HTMLElement = class HTMLElement {};
+const nativeTimeout = globalThis.setTimeout.bind(globalThis);
+globalThis.setTimeout = (fn, ms, ...args) => {
+  const id = nativeTimeout(fn, ms, ...args);
+  id?.unref?.();
+  return id;
+};
 const req = createRequire(process.cwd() + '/package.json');
 const ts = req('typescript');
 const React = req('react');
@@ -132,9 +142,10 @@ test('S2-1 sidebar pause states stay honest and helpers keep unique health count
   assert.equal(aggregateCheckDepth([{ checkDepth: 'none' }, { checkDepth: 'full' }], 'ru'), 'Частичная сверка (1 из 2)');
   assert.match(approvalTargetDetails({ kind: 'file_edit', title: 'Edit', plan: ['x'], risk: 'x', files: ['config/example.json', 'b.ts'] }, 'en'), /config\/example\.json/);
   assert.equal(approvalTargetDetails({ kind: 'command', title: 'Run', plan: ['x'], risk: 'x' }, 'en'), 'Target not specified');
-  assert.equal(confirmCloseScopeText('ru', 1, 'Pal'), 'Закрыть 1 несрочную открытую карточку для Pal на этой странице.');
-  assert.equal(confirmCloseScopeText('ru', 2, 'все помощники'), 'Закрыть 2 несрочные открытые карточки для все помощники на этой странице.');
-  assert.equal(confirmCloseScopeText('ru', 5, 'все помощники'), 'Закрыть 5 несрочных открытых карточек для все помощники на этой странице.');
+  assert.equal(confirmCloseScopeText('ru', 1, 'Pal'), 'Закрыть 1 несрочную открытую карточку на этой странице для «Pal»?');
+  assert.equal(confirmCloseScopeText('ru', 2, 'Pal'), 'Закрыть 2 несрочные открытые карточки на этой странице для «Pal»?');
+  assert.equal(confirmCloseScopeText('ru', 5, 'Pal'), 'Закрыть 5 несрочных открытых карточек на этой странице для «Pal»?');
+  assert.equal(confirmCloseScopeText('ru', 21, 'все помощники', true), 'Закрыть 21 несрочную открытую карточку на этой странице у всех помощников?');
   const checks = [
     { routineId: routineA, configAligned: 'conflict', localEnabled: false, externalEnabled: true },
     { routineId: routineA, configAligned: 'conflict', localEnabled: false, externalEnabled: true },
@@ -208,7 +219,7 @@ test('S2-1 pause pill never shows a fabricated zero and retries stop only while 
     },
     '../rpc.ts': { assistantsRpc },
     '../ui-logic.ts': uiLogic,
-    '../today-view-store.ts': { usePendingPauseConfirm: () => null, consumePauseConfirm: () => false },
+    '../today-view-store.ts': { usePendingPauseConfirm: () => null, consumePauseConfirm: () => false, usePanelWidth: () => 1200 },
     './LocaleContext.tsx': locale,
     './PanelUi.tsx': { PanelIcon: () => null },
     '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
@@ -275,7 +286,7 @@ test('S2-1 Today keeps operational blocks above the catalog and hides empty L3 t
     '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
       capFinishedApprovals() {}, dismissDecidedApproval() {}, rememberDecidedApproval() {}, setTodayView() {},
-      useDecidedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['pulse', () => {}],
+      useDecidedApprovals: () => [], useDismissedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['pulse', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 4, urgent: 1 }, error: false, refetch: async () => {} }) },
     '../use-visible-polling.ts': { useInboxWakeup() {} },
@@ -498,7 +509,7 @@ test('S2-3 inbox bulk close, kind filter and approval outcome tracking', async (
     '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
       capFinishedApprovals() {}, dismissDecidedApproval() {}, rememberDecidedApproval() {}, setTodayView() {},
-      useDecidedApprovals: () => ['appr_live'], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
+      useDecidedApprovals: () => ['appr_live'], useDismissedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 0, urgent: 0 }, error: false, refetch: async () => {} }) },
     '../use-visible-polling.ts': { useInboxWakeup() {} },
@@ -598,6 +609,8 @@ test('W2F layout, schedule facts, inbox return path and CSS order stay aligned',
   assert.match(html, /<time /);
   assert.match(html, /globalPause/);
   assert.match(html, /configConflict/);
+  assert.match(html, /configConflict · globalPause/);
+  assert.match(html, new RegExp(formatDay('en', asOf + 3_600_000).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(html, /Partial check \(1 of 2\)/);
   assert.match(html, /Changes detected/);
   assert.match(html, /latestOutcome/);
@@ -701,7 +714,7 @@ test('W2F Today ignores a stale health override and recovers approvals from appr
     '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
       capFinishedApprovals() {}, dismissDecidedApproval() {}, rememberDecidedApproval() {}, setTodayView() {},
-      useDecidedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
+      useDecidedApprovals: () => [], useDismissedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 2, urgent: 0 }, error: false, refetch: async () => {} }) },
     '../use-visible-polling.ts': { useInboxWakeup() {} },
@@ -851,4 +864,398 @@ test('W2F efficiency detail marks the 20,000-row cap without changing the legacy
   assert.equal(efficiencySummary.safeParse(legacy).success, true);
   assert.equal('windowTruncated' in legacy, false);
   assert.equal('retentionDays' in legacy, false);
+});
+
+test('R3W2-1 bulk close copy keeps {count} and natural all-Pals vs named-Pal wording', () => {
+  const counts = [1, 2, 5, 11, 21, 22, 25, 31, 41, 91, 100, 101, 111];
+  for (const locale of ['ru', 'en']) {
+    for (const count of counts) {
+      const all = confirmCloseScopeText(locale, count, 'все помощники', true);
+      const named = confirmCloseScopeText(locale, count, 'Pal');
+      assert.match(all, new RegExp('\\b' + count + '\\b'));
+      assert.match(named, new RegExp('\\b' + count + '\\b'));
+      assert.equal(all.includes(String(count)), true);
+      if (locale === 'ru') {
+        assert.match(all, /у всех помощников/);
+        assert.match(named, /для «Pal»/);
+        assert.doesNotMatch(all, /для все помощники/);
+      } else {
+        assert.match(all, /across all Pals/);
+        assert.match(named, /for Pal/);
+      }
+    }
+  }
+  assert.equal(confirmCloseScopeText('ru', 21, 'Pal'), 'Закрыть 21 несрочную открытую карточку на этой странице для «Pal»?');
+  assert.equal(confirmCloseScopeText('en', 21, 'Pal'), 'Close 21 non-urgent open items on this page for Pal?');
+});
+
+test('R3W2-2 pixel clustering, unique cluster origins, portal button CSS and single Inbox aria-current', () => {
+  const left = 0, span = 6 * 3_600_000;
+  const close = [
+    { routineId: 'a', nextRunAt: 90 * 60_000 },
+    { routineId: 'b', nextRunAt: 105 * 60_000 },
+  ];
+  for (const axisWidth of [320, 390, 430, 768]) {
+    const clusters = clusterScheduleMarkers(close, left, span, axisWidth);
+    assert.equal(clusters.length, 1, String(axisWidth));
+    assert.deepEqual(clusters[0].items.map(row => row.routineId), ['a', 'b']);
+  }
+  const far = clusterScheduleMarkers(close, left, span, 1440);
+  const gapPx = far.length === 2 ? (far[1].position - far[0].position) / 100 * 1440 : 0;
+  if (far.length === 2) assert.ok(gapPx >= 40, String(gapPx));
+  const triple = [
+    { routineId: 'a', nextRunAt: 60 * 60_000 },
+    { routineId: 'b', nextRunAt: 60 * 60_000 + 0.045 * span },
+    { routineId: 'c', nextRunAt: 60 * 60_000 + 0.09 * span },
+  ];
+  for (const axisWidth of [320, 390, 430, 768, 1440]) {
+    const clusters = clusterScheduleMarkers(triple, left, span, axisWidth);
+    for (let i = 1; i < clusters.length; i++) {
+      const px = (clusters[i].position - clusters[i - 1].position) / 100 * axisWidth;
+      assert.ok(px + 0.01 >= 40, axisWidth + ':' + px);
+    }
+  }
+  const hourApart = clusterScheduleMarkers([
+    { routineId: 'a', nextRunAt: 60 * 60_000 },
+    { routineId: 'b', nextRunAt: 120 * 60_000 },
+  ], left, span, 320);
+  assert.equal(hourApart.length, 2);
+
+  const asOf = Date.parse('2026-12-24T10:00:00Z');
+  const schedule = load('components/TodaySchedule.tsx', {
+    './LocaleContext.tsx': locale,
+    '../i18n.ts': i18n,
+    '../ui-logic.ts': uiLogic,
+    './PanelUi.tsx': { PanelLink: ({ children, ...props }) => React.createElement('a', props, children) },
+    '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
+  });
+  const html = markup(schedule.TodaySchedule, {
+    data: {
+      asOf, pause: { ...pauseSnapshot, unresumedCount: 0, routines: [] },
+      upcomingRoutines: [
+        { assistantId, assistantName: 'Pal', routineId: routineA, name: 'Watch A', nextRunAt: asOf + 90 * 60_000, scheduleState: 'scheduled', problem: null },
+        { assistantId, assistantName: 'Pal', routineId: routineB, name: 'Watch B', nextRunAt: asOf + 105 * 60_000, scheduleState: 'scheduled', problem: null },
+      ],
+      routinesHealth: { healthyCount: 2, uncheckedCount: 0, checkedAt: asOf, issues: [], checks: [] },
+    },
+    pulse: true, onOpen() {}, check() {}, busy: false,
+  });
+  assert.match(html, /cluster-trigger:/);
+  assert.match(html, /cluster-item:/);
+  assert.match(html, new RegExp('cluster-item:' + routineA));
+  assert.match(html, /data-today-fallback="cluster-trigger:/);
+  const origins = [...html.matchAll(/data-today-origin="([^"]+)"/g)].map(match => match[1]);
+  assert.equal(new Set(origins).size, origins.length);
+
+  const css = readFileSync('panel.css', 'utf8');
+  assert.match(css, /assistants-overlay-tokens \.assistants-actions \.assistants-button \{ min-height: 40px; \}/);
+  assert.match(css, /min-height: 44px/);
+  const panel = readFileSync('components/PalsPanel.tsx', 'utf8');
+  assert.match(panel, /current: route\.kind !== 'inbox' && \(view === 'chat' \|\| view === 'work' \|\| view === 'adapt'\)/);
+  assert.match(panel, /current: route\.kind === 'inbox'/);
+});
+
+test('R3W2-3 compact pause label, stale pill Retry and 40px Today links', () => {
+  const css = readFileSync('panel.css', 'utf8');
+  assert.match(css, /\.pals-header-pause,[\s\S]*flex-shrink: 0|\.pals-header-pause \{[\s\S]*flex-shrink: 0/);
+  assert.match(css, /today-inbox-breakdown a, \.today-results a/);
+  assert.match(css, /min-height: 40px/);
+  let data = { ok: true, data: { ...pauseSnapshot, paused: true } };
+  let error;
+  const ui = mount('components/EmergencyPausePill.tsx', 'EmergencyPausePill', {
+    '@get-bb/plugin-sdk/app': {
+      useRpc: () => ({ call: async () => ({ ok: true, data: {} }) }),
+      useBbNavigate: () => ({ toPluginPanel() {} }),
+      experimental_useRpcQuery: () => ({ data, error, refetch: async () => { ui.sent.push({ method: 'refetch' }); }, isFetching: false }),
+    },
+    '../rpc.ts': { assistantsRpc },
+    '../ui-logic.ts': uiLogic,
+    '../today-view-store.ts': { usePendingPauseConfirm: () => null, consumePauseConfirm: () => false, usePanelWidth: () => 320 },
+    './LocaleContext.tsx': locale,
+    './PanelUi.tsx': { PanelIcon: () => null },
+    '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
+  });
+  const paused = ui.render();
+  assert.match(paused.text(), /"paused"/);
+  assert.match(paused.text(), /emergencyPauseOn/);
+  error = new Error('offline');
+  const stale = ui.render();
+  assert.match(stale.text(), /pauseSnapshotStale/);
+  stale.find(node => node.props.children === 'retry').props.onClick();
+  assert.equal(ui.sent.some(item => item.method === 'refetch'), true);
+});
+
+test('R3W2-4 drawer open focus waits for realized content and Inbox lost-response stays uncertain', async () => {
+  const overlay = readFileSync('components/ui/responsive-overlay.tsx', 'utf8');
+  assert.match(overlay, /isContentRealized=\{isContentRealized\}/);
+  assert.match(overlay, /openFocusAppliedRef/);
+  const refs = [];
+  const effects = [];
+  let idx = 0;
+  const react = {
+    useRef(initial) { const i = idx++; return refs[i] ??= { current: initial }; },
+    useLayoutEffect(effect) { effects.push(effect); },
+  };
+  const RealReact = req('react');
+  const loaded = load('components/ui/responsive-overlay.tsx', {
+    react: Object.assign(Object.create(RealReact), react),
+    'react-dom': { createPortal: node => node },
+    '@radix-ui/react-slot': { Slot: wrap },
+    './overlay-trigger.js': {
+      blurActiveKeyboardInputBeforeOverlayOpen() {}, blurActiveKeyboardInputBeforeOverlayClose() {},
+      blurActiveKeyboardInputWithin() {}, getOverlayTriggerClassName: () => '', preventOverlayTriggerSelection() {},
+    },
+    './hooks/use-compact-viewport.js': { useIsCompactViewport: () => true },
+    './hooks/use-pointer-coarse.js': { usePointerCoarse: () => false },
+    '../../lib/portal-scope.js': { usePortalScopeProps: () => ({}) },
+    '../../lib/utils.js': { cn: (...parts) => parts.filter(Boolean).join(' ') },
+    '../../lib/ime-keyboard': { isNonImeKey: () => false },
+  });
+  const body = {};
+  const ownerDocument = {
+    activeElement: body, body, defaultView: { requestAnimationFrame: cb => { cb(); return 1; }, cancelAnimationFrame() {} },
+    addEventListener() {}, removeEventListener() {},
+  };
+  const panel = { ownerDocument, focus() { ownerDocument.activeElement = panel; } };
+  let focused = 0;
+  const panelRef = { current: panel };
+  const run = realized => {
+    idx = 0;
+    effects.length = 0;
+    loaded.usePersistentOverlayFocus({
+      open: true, isContentRealized: realized, panelRef, requestClose() {},
+      onOpenAutoFocus() { focused += 1; ownerDocument.activeElement = panel; },
+    });
+    effects.splice(0).forEach(effect => effect());
+  };
+  run(false);
+  assert.equal(focused, 0);
+  assert.equal(ownerDocument.activeElement, body);
+  run(true);
+  assert.equal(focused, 1);
+  run(true);
+  assert.equal(focused, 1);
+
+  const items = [{
+    id: 'item_open', assistantId, status: 'open', importance: 'normal', revision: 2, kind: 'event', title: 'Release',
+    evidence: 'v2', source: 'watch', sourceRef: { kind: 'chat' }, createdAt: 1, snoozedUntil: null, workThreadId: null,
+    workOutcome: null, recommendation: null,
+  }];
+  const inbox = mount('components/InboxPanel.tsx', 'InboxPanel', {
+    './LocaleContext.tsx': locale,
+    '@get-bb/plugin-sdk/app': {
+      experimental_useRpcQuery: () => ({ data: { ok: true, data: { items, nextCursor: null } }, refetch: async () => {}, isFetching: false }),
+      UrlLink: wrap, useBbNavigate: () => ({ experimental_threadHref: () => null, toThread() {} }),
+      useRpc: () => ({ call: async () => { throw new Error('lost'); } }),
+    },
+    '../rpc.ts': { assistantsRpc }, '../ui-logic.ts': uiLogic,
+    '@/components/ui/dialog': { Dialog: ({ open, children }) => open ? children : null, DialogContent: wrap, DialogDescription: wrap, DialogTitle: wrap },
+    '../use-visible-polling.ts': { useInboxWakeup() {}, useVisiblePolling() {} },
+    './AssistantAvatar.tsx': { AssistantAvatar: () => null },
+    './PanelUi.tsx': { PanelIcon: () => null, PanelLink: wrap },
+    './WorkResult.tsx': { WorkOutcome: () => null, WorkPrChip: () => null, WorkResultDetails: () => null },
+  });
+  const props = {
+    status: 'open', assistantId, kind: 'event', profiles: [{ id: assistantId, name: 'Pal' }], threads: new Map(), now: 10,
+    onItem() {}, onWork() {}, countsError: false, counts: { open: 1, urgent: 0 }, retryCounts: async () => {},
+    onStatus() {}, onPage() {},
+  };
+  inbox.render(props).find(node => node.props.children === 'closeNonUrgentOnPage').props.onClick();
+  inbox.render(props).find(node => node.props.children === 'confirm').props.onClick();
+  await flush();
+  const lost = inbox.render(props);
+  assert.match(lost.text(), /bulkCloseUnconfirmed/);
+  assert.doesNotMatch(lost.text(), /itemStateChangeFailed|listChangedNothingClosed/);
+});
+
+test('R3W2-5 selected routine hides list prompt and blocks reconcile until fresh routineGet', () => {
+  const rows = [routineRow(routineB)];
+  const profile = { id: assistantId, name: 'Pal', archived: false, threadId: 'thr_root' };
+  let detail = { data: undefined, isFetching: true, error: undefined };
+  const ui = mount('components/RoutinesPanel.tsx', 'RoutinesPanel', {
+    './LocaleContext.tsx': locale,
+    './VoiceInputTextarea.tsx': { VoiceInputGuardProvider: wrap, VoiceInputTextarea: wrap },
+    '@get-bb/plugin-sdk/app': {
+      experimental_useRpcQuery: ({ method }) => {
+        if (method === 'routineList') return { data: { ok: true, data: rows }, refetch: async () => {}, isFetching: false };
+        if (method === 'routineGet') return { ...detail, refetch: async () => {} };
+        if (method === 'catalog') return { data: { projects: [], personalProjectId: null }, refetch: async () => {}, isFetching: false };
+        if (method === 'routineSeedList') return { data: { ok: true, data: [] }, refetch: async () => {}, isFetching: false };
+        return { data: { ok: true, data: { runs: [], nextCursor: null } }, refetch: async () => {}, isFetching: false };
+      },
+      useRpc: () => ({ call: async () => ({ ok: true, data: rows[0] }) }),
+    },
+    '../rpc.ts': rpc,
+    '../ui-logic.ts': uiLogic,
+    '@/components/ui/dialog': { Dialog: ({ open, children }) => open ? children : null, DialogContent: wrap, DialogTitle: wrap },
+    '../use-visible-polling.ts': { useVisiblePolling() {} },
+    './RoutineRunWidgets.tsx': { AutomationLink: () => React.createElement('a', null, 'automation'), DryRunReport: () => null, RunTable: () => null },
+    './WatchTargets.tsx': { WatchTargetEditor: () => null },
+    './RoutineSeedFields.tsx': { RoutineSeedFields: () => null, seedKindKeys: { ritual: 'ritual', watcher: 'watcher' }, seedScheduleLabel: () => '' },
+    './TimezoneSelect.tsx': { TimezoneSelect: () => null, browserTimezone: 'UTC' },
+    '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
+  });
+  const props = { profile, routineId: routineB, onOpenRoot() {}, onBackToList() {} };
+  const loading = ui.render(props);
+  assert.match(loading.text(), /routineDetailLoading/);
+  assert.doesNotMatch(loading.text(), /Active prompt/);
+  assert.equal(loading.find(node => node.props.children === 'useAutomationsValue'), undefined);
+  assert.equal(loading.find(node => node.props.children === 'restorePalsValue'), undefined);
+  assert.equal(loading.find(node => node.props.children === 'syncExecution'), undefined);
+  detail = { data: { ok: true, data: rows[0] }, isFetching: false, error: undefined };
+  const ready = ui.render(props);
+  assert.match(ready.text(), /Active prompt/);
+  assert.ok(ready.find(node => node.props.children === 'restorePalsValue'));
+});
+
+test('R3W2-6 Today clears stale nextRunAt and schedule rows keep day plus pause with conflict', async () => {
+  const asOf = Date.parse('2026-12-24T10:00:00Z');
+  const nextRunAt = asOf + 3_600_000;
+  let snapshot = {
+    asOf, pause: { ...pauseSnapshot, paused: true, unresumedCount: 0, routines: [] }, approvals: [],
+    urgent: { items: [], trips: [] }, activeWork: [], recentResults: [],
+    routinesHealth: { healthyCount: 1, uncheckedCount: 0, checkedAt: 10, issues: [], checks: [
+      { routineId: routineA, hasSchedule: true, localEnabled: true, externalEnabled: true, configAligned: 'conflict',
+        checkedAt: 10, checkDepth: 'full', lastOutcome: 'succeeded', lastTick: 'quiet' },
+    ] },
+    team: [], upcomingRoutines: [
+      { assistantId, assistantName: 'Pal', routineId: routineA, name: 'Watch', nextRunAt, scheduleState: 'scheduled', problem: 'paused' },
+    ],
+    budgetAndQuotas: { activeSlots: 0, maxParallel: 2, quotas: [], revision: 1, budgets: [] },
+  };
+  const ui = mount('components/TodayPanel.tsx', 'TodayPanel', {
+    './LocaleContext.tsx': { ...locale, LocaleSwitcher: () => null },
+    '@get-bb/plugin-sdk/app': {
+      experimental_useRpcQuery: ({ method }) => ({
+        data: { ok: true, data: method === 'todayGet' ? snapshot : method === 'approvalList' ? { items: [], nextCursor: null } : null },
+        refetch: async () => {}, isFetching: false, error: undefined,
+      }),
+      experimental_VoiceInputTextarea: wrap, UrlLink: wrap, useBbNavigate: () => ({ toThread() {} }),
+      useRpc: () => ({ call: async (method, input) => {
+        ui.sent.push({ method, input });
+        return { ok: true, data: { healthyCount: 0, uncheckedCount: 0, checkedAt: 20, issues: [], checks: [
+          { routineId: routineA, hasSchedule: false, localEnabled: true, externalEnabled: false, configAligned: 'healthy',
+            checkedAt: 20, checkDepth: 'full', lastOutcome: 'succeeded', lastTick: 'quiet' },
+        ] } };
+      } }),
+    },
+    '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
+    '../today-view-store.ts': {
+      capFinishedApprovals() {}, dismissDecidedApproval() {}, rememberDecidedApproval() {}, setTodayView() {},
+      useDecidedApprovals: () => [], useDismissedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
+    },
+    '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 0, urgent: 0 }, error: false, refetch: async () => {} }) },
+    '../use-visible-polling.ts': { useInboxWakeup() {} },
+    './ActionApprovalCard.tsx': { ActionApprovalCard: wrap, ActionApprovalTarget: () => null },
+    './AssistantAvatar.tsx': { AssistantAvatar: () => null },
+    './EmergencyPauseBar.tsx': { EmergencyPauseBar: () => null },
+    './TodayTeam.tsx': { TodayTeam: () => null },
+    './TodaySchedule.tsx': { TodaySchedule: ({ data, check }) => React.createElement('button', { type: 'button', onClick: check },
+      'next:' + String(data.upcomingRoutines[0]?.nextRunAt) + ':' + data.routinesHealth.checks[0]?.externalEnabled) },
+    './PanelUi.tsx': { PanelLink: wrap },
+    './use-today-action.ts': { useTodayAction: () => ({ busy: false, error: '', run: async (_sig, send) => {
+      const result = await send('req');
+      return result?.ok ? result.data : undefined;
+    } }) },
+  });
+  const props = {
+    profiles: [{ id: assistantId, name: 'Pal', archived: false }], statusOf: () => ({ label: 'ok', accessible: 'ok' }),
+    inboxStale: false, retryInbox() {}, listLoading: false, listError: false, retryList() {},
+    onNew() {}, onAssistantInbox() {}, onOpen() {}, onItem() {},
+  };
+  const first = ui.render(props);
+  assert.match(first.text(), new RegExp('next:' + nextRunAt));
+  first.find(node => String(node.props.children).startsWith('next:')).props.onClick();
+  await flush();
+  const checked = ui.render(props);
+  assert.match(checked.text(), /next:null:false/);
+
+  const schedule = load('components/TodaySchedule.tsx', {
+    './LocaleContext.tsx': locale, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
+    './PanelUi.tsx': { PanelLink: ({ children, ...props }) => React.createElement('a', props, children) },
+    '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
+  });
+  const html = markup(schedule.TodaySchedule, { data: snapshot, pulse: true, onOpen() {}, check() {}, busy: false });
+  assert.match(html, new RegExp(formatDay('en', nextRunAt).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(html, /configConflict · globalPause/);
+  assert.match(routineTimeLabel({ nextRunAt, scheduleState: 'scheduled' }, asOf, 'en'), new RegExp(formatDay('en', nextRunAt).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+});
+
+test('R3W2-7 dismissed finished approvals stay hidden and ApprovalForm blocks an expired decision', async () => {
+  const memory = new Map();
+  globalThis.localStorage = {
+    getItem: key => memory.has(key) ? memory.get(key) : null,
+    setItem: (key, value) => { memory.set(key, String(value)); },
+    removeItem: key => { memory.delete(key); },
+  };
+  const store = await import('../today-view-store.ts');
+  store.dismissDecidedApproval('fin_1');
+  assert.equal(JSON.parse(localStorage.getItem('bb-pals.today.dismissedApprovals')).includes('fin_1'), true);
+  store.dismissDecidedApproval('live_approved');
+  const today = load('components/TodayPanel.tsx', {
+    './LocaleContext.tsx': { ...locale, LocaleSwitcher: () => null },
+    '@get-bb/plugin-sdk/app': {
+      experimental_useRpcQuery: ({ method, input }) => ({
+        data: { ok: true, data: method === 'approvalGet' ? {
+          approvalId: input.approvalId, title: input.approvalId === 'fin_1' ? 'Done' : 'Live',
+          status: input.approvalId === 'fin_1' ? 'failed' : 'approved', threadId: 'thr_wave2',
+        } : method === 'approvalList' ? { items: [{ approvalId: input?.status === 'approved' ? 'live_approved' : 'fin_1' }], nextCursor: null }
+          : method === 'todayGet' ? {
+            asOf: 1, pause: { ...pauseSnapshot, unresumedCount: 0, routines: [] }, approvals: [],
+            urgent: { items: [], trips: [] }, activeWork: [], recentResults: [],
+            routinesHealth: { healthyCount: 0, uncheckedCount: 0, checkedAt: 1, issues: [] },
+            team: [], upcomingRoutines: [],
+            budgetAndQuotas: { activeSlots: 0, maxParallel: 2, quotas: [], revision: 1, budgets: [] },
+          } : null },
+        refetch: async () => {}, isFetching: false,
+      }),
+      experimental_VoiceInputTextarea: wrap, UrlLink: wrap, useBbNavigate: () => ({ toThread() {} }),
+      useRpc: () => ({ call: async () => ({ ok: true, data: {} }) }),
+    },
+    '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
+    '../today-view-store.ts': {
+      capFinishedApprovals() {}, dismissDecidedApproval() {}, rememberDecidedApproval() {}, setTodayView() {},
+      useDecidedApprovals: () => [], useDismissedApprovals: () => ['fin_1', 'live_approved'], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
+    },
+    '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 0, urgent: 0 }, error: false, refetch: async () => {} }) },
+    '../use-visible-polling.ts': { useInboxWakeup() {} },
+    './ActionApprovalCard.tsx': { ActionApprovalCard: wrap, ActionApprovalTarget: () => null },
+    './AssistantAvatar.tsx': { AssistantAvatar: () => null },
+    './EmergencyPauseBar.tsx': { EmergencyPauseBar: () => null },
+    './TodayTeam.tsx': { TodayTeam: () => null },
+    './TodaySchedule.tsx': { TodaySchedule: () => null },
+    './PanelUi.tsx': { PanelLink: wrap },
+    './use-today-action.ts': { useTodayAction: () => ({ busy: false, error: '', run: async () => undefined }) },
+  });
+  const html = markup(today.TodayPanel, {
+    profiles: [{ id: assistantId, name: 'Pal', archived: false }], statusOf: () => ({ label: 'ok', accessible: 'ok' }),
+    inboxStale: false, retryInbox() {}, listLoading: false, listError: false, retryList() {},
+    onNew() {}, onAssistantInbox() {}, onOpen() {}, onItem() {},
+  });
+  assert.doesNotMatch(html, /Done/);
+  assert.match(html, /Live|approvedAwaiting/);
+
+  let submitted = 0;
+  const payload = {
+    approvalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', nonce: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    hash: 'a'.repeat(64), expiresAt: Date.now() - 5, kind: 'file_edit', title: 'Edit config',
+    plan: ['Patch'], risk: 'Low', files: ['config/example.json'],
+  };
+  const form = mount('components/ActionApprovalCard.tsx', 'ActionApprovalRenderer', {
+    './LocaleContext.tsx': locale,
+    '@get-bb/plugin-sdk/app': {
+      experimental_copyToClipboard: async () => true, experimental_Diff: () => null,
+      experimental_useRpcQuery: ({ method }) => method === 'approvalGet'
+        ? { data: { ok: true, data: { assistantId, status: 'pending', expiresAt: payload.expiresAt, canApprove: true } } }
+        : { data: [{ id: assistantId, name: 'Pal' }] },
+      experimental_VoiceInputTextarea: wrap, UrlLink: wrap,
+    },
+    '../rpc.ts': rpc, '../ui-logic.ts': uiLogic, 'sonner': { toast: { success() {}, error() {} } },
+  });
+  const expired = form.render({ interaction: { id: 'ix', payload }, submit: async () => { submitted += 1; }, cancel: async () => {} });
+  assert.equal(expired.find(node => node.props.children === 'deny').props.disabled, true);
+  assert.equal(expired.find(node => node.props.children === 'approve').props.disabled, true);
+  expired.find(node => node.props.children === 'deny').props.onClick();
+  await flush();
+  assert.equal(submitted, 0);
 });
