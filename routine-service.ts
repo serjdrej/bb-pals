@@ -18,7 +18,7 @@ import { collect, compare, parseConfig, parseSnapshot, snapshotReleases } from '
 import { runWatchGh } from './github-cli.ts';
 import { watchInboxEvent } from './watch-evaluator.ts';
 import {
-  fingerprint, healthRowFromStored, measuredEntry, uncheckedCheck, type HealthRow, type PauseSnap,
+  fingerprint, healthRowFromStored, managedRitualBound, measuredEntry, uncheckedCheck, type HealthRow, type PauseSnap,
 } from './routine-health.ts';
 export { fingerprint };
 
@@ -39,7 +39,8 @@ type Intent =
   | { action: 'detach' | 'delete'; steps?: Step[] }
   | { action: 'run' }
   | { action: 'sync'; steps?: Step[]; desiredFingerprint?: string }
-  | { action: 'reconcile'; reconcile: RpcInput<'routineReconcile'>; steps?: Step[]; spec?: RoutineSpec; desiredFingerprint?: string };
+  | { action: 'reconcile'; reconcile: RpcInput<'routineReconcile'>; steps?: Step[]; spec?: RoutineSpec; desiredFingerprint?: string;
+      phase?: 'prepared' | 'issued'; expectedExternalVersion?: string };
 type Operation = {
   request_id: string; routine_id: string; action: string; input_hash: string;
   intent_json: string; state: 'pending' | 'uncertain' | 'done'; result_json: string | null;
@@ -52,6 +53,7 @@ type DryJob = {
 };
 
 const newRoutineId = () => 'routine_' + randomUUID().replaceAll('-', '');
+let tickClock = 0;
 const finished = (row: StoredRoutine) => row.state === 'detached' || row.state === 'deleted';
 const pair = (row: StoredRoutine) => row.automation_id
   ? { projectId: row.project_id, automationId: row.automation_id } : null;
@@ -312,6 +314,21 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     return a.execution;
   }
 
+  function localSpecProjection(spec: RoutineSpec, a: AutomationDetail) {
+    const execution = spec.kind === 'ritual' && a.execution.mode === 'agent'
+      ? { ...a.execution, prompt: spec.prompt } : a.execution;
+    return { name: spec.name, enabled: spec.enabled, trigger: spec.trigger, execution };
+  }
+
+  function assertTrustedSpecBaseline(row: StoredRoutine, spec: RoutineSpec, a: AutomationDetail) {
+    if (row.external_fingerprint && fingerprint(localSpecProjection(spec, a)) !== row.external_fingerprint)
+      throw new WatchFault('CONFLICT');
+  }
+
+  function externalVersionOf(a: AutomationDetail) {
+    return hash([fingerprint(a), a.createdAt, a.updatedAt]);
+  }
+
   async function recipientVerified(row: StoredRoutine, a: AutomationDetail) {
     try {
       await checkRecipient(row, a, row.kind === 'ritual');
@@ -343,12 +360,17 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       const measured = await measuredEntry(healthOf(current), a, pauseSnap(current.id), now(),
         (_healthRow, automation) => ritualExecutionDrift(current, automation),
         async (_healthRow, automation) => recipientVerified(current, automation), 'full');
+      const after = latest();
+      if (after.revision !== current.revision || after.state !== current.state)
+        return withCheck(after, null, null, uncheckedCheck(healthOf(after)));
       const health = measured.check.configAligned === 'conflict' ? 'CONFLICT' as const : null;
-      const sync = row.kind === 'ritual' && a.execution.mode === 'agent'
+      const sync = after.kind === 'ritual' && a.execution.mode === 'agent'
         && (health === 'CONFLICT' || measured.check.executionDrift === true);
-      return withCheck(current, a, health, measured.check, sync);
+      return withCheck(after, a, health, measured.check, sync);
     } catch (error) {
       const current = latest();
+      if (current.revision !== row.revision || current.state !== row.state)
+        return withCheck(current, null, null, uncheckedCheck(healthOf(current)));
       const code = failure(error).code;
       return withCheck(current, null, code, uncheckedCheck(healthOf(current), 'unavailable', now()));
     }
@@ -508,16 +530,29 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       const desired = await ritualExecution(row, spec);
       if (!desired) return false;
       const environment = a.execution.environment;
-      const environmentDrift = environment?.type === 'reuse' && desired.environment.type === 'reuse'
-        && environment.environmentId !== desired.environment.environmentId;
+      const environmentDrift = environment?.type !== 'reuse' || desired.environment.type !== 'reuse'
+        || environment.environmentId !== desired.environment.environmentId;
       return desired.providerId !== a.execution.providerId || desired.model !== a.execution.model
         || normalizedReasoningLevel(desired.reasoningLevel) !== normalizedReasoningLevel(a.execution.reasoningLevel)
         || (desired.serviceTier ?? '') !== (a.execution.serviceTier ?? '')
-        || desired.targetThreadId !== a.execution.targetThreadId || environmentDrift;
+        || desired.targetThreadId !== a.execution.targetThreadId || environmentDrift
+        || a.projectId !== row.project_id;
     } catch (error) {
       if (error instanceof WatchFault && ['UNAVAILABLE', 'TIMEOUT', 'NO_THREAD'].includes(error.code)) return null;
       return null;
     }
+  }
+
+  async function readBoundRoot(assistantId: string) {
+    const id = profile(assistantId).root_thread_id;
+    if (!id) return null;
+    let thread;
+    try { thread = await bb.sdk.threads.get({ threadId: id }); }
+    catch { throw new WatchFault('UNAVAILABLE', 'Исходный чат недоступен.'); }
+    if (profile(assistantId).root_thread_id !== id || thread.id !== id || thread.deletedAt != null ||
+      thread.parentThreadId != null || thread.sourceThreadId != null)
+      throw new WatchFault('TARGET_CHANGED');
+    return thread;
   }
 
   async function checkRecipient(row: StoredRoutine, a: AutomationDetail, requireActiveRoot: boolean) {
@@ -531,12 +566,9 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     if (!threadId || (recipient(a) !== undefined && recipient(a) !== threadId) ||
       (row.kind === 'ritual' && (a.execution.mode !== 'agent' || a.execution.targetThreadId !== threadId)))
       throw new WatchFault('TARGET_CHANGED');
-    if (row.kind === 'ritual' && a.execution.mode === 'agent') {
-      if (a.projectId !== row.project_id) throw new WatchFault('TARGET_CHANGED');
-      const environment = a.execution.environment;
-      const expected = thread ?? (requireActiveRoot ? null : await root(row.assistant_id).catch(() => null));
-      if (environment?.type === 'reuse' && expected?.environmentId && environment.environmentId !== expected.environmentId)
-        throw new WatchFault('TARGET_CHANGED');
+    if (row.kind === 'ritual') {
+      const expected = thread ?? await readBoundRoot(row.assistant_id);
+      if (!expected || !managedRitualBound(a, expected, row.project_id)) throw new WatchFault('TARGET_CHANGED');
     }
   }
 
@@ -686,6 +718,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         intent.spec = spec;
       }
       if (!target || !target.projectId) {
+        if (intent.action === 'reconcile' && intent.reconcile.action === 'detach_local') throw new WatchFault('UNBOUND');
         if (!terminal && !spec) throw new WatchFault('UNBOUND');
         return finish(op, terminal ?? row.state, null, spec);
       }
@@ -694,8 +727,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if (!a && terminal) return finish(op, terminal, null);
       if (!a) throw new WatchFault('NOT_FOUND');
       if (intent.action === 'reconcile') {
-        const version = hash([fingerprint(a), a.createdAt, a.updatedAt]);
-        if (version !== intent.reconcile.expectedExternalVersion) throw new WatchFault('CONFLICT');
+        if (externalVersionOf(a) !== intent.reconcile.expectedExternalVersion) throw new WatchFault('CONFLICT');
       } else if (intent.action !== 'sync' && row.external_fingerprint && row.external_fingerprint !== fingerprint(a)) {
         throw new WatchFault('CONFLICT');
       }
@@ -703,12 +735,13 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         || (intent.action === 'enable' && intent.enabled));
       if (intent.action === 'reconcile') {
         const latestExternal = await findAutomation(target);
-        if (!latestExternal || hash([fingerprint(latestExternal), latestExternal.createdAt, latestExternal.updatedAt])
-          !== intent.reconcile.expectedExternalVersion) throw new WatchFault('CONFLICT');
+        if (!latestExternal || externalVersionOf(latestExternal) !== intent.reconcile.expectedExternalVersion)
+          throw new WatchFault('CONFLICT');
       }
       if (intent.action === 'reconcile' && intent.reconcile.action === 'detach_local') {
-        const version = hash([fingerprint(a), a.createdAt, a.updatedAt]);
-        if (version !== intent.reconcile.expectedExternalVersion) throw new WatchFault('CONFLICT');
+        const latestExternal = await findAutomation(target);
+        if (!latestExternal || externalVersionOf(latestExternal) !== intent.reconcile.expectedExternalVersion)
+          throw new WatchFault('CONFLICT');
         return finish(op, 'detached', null);
       }
       if (intent.action === 'sync') {
@@ -716,12 +749,15 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         if (row.kind !== 'ritual' || existing?.kind !== 'ritual' || currentExecution.mode !== 'agent') throw new WatchFault('UNSUPPORTED');
         const desired = await ritualExecution(row, existing);
         if (!desired) throw new WatchFault('NO_THREAD');
-        if (a.projectId !== row.project_id || currentExecution.targetThreadId !== desired.targetThreadId)
-          throw new WatchFault('TARGET_CHANGED');
-        const environment = currentExecution.environment;
-        if (environment?.type === 'reuse' && desired.environment.type === 'reuse'
-          && environment.environmentId !== desired.environment.environmentId)
-          throw new WatchFault('TARGET_CHANGED');
+        const thread = await root(row.assistant_id);
+        if (!thread || !managedRitualBound(a, thread, row.project_id)) throw new WatchFault('TARGET_CHANGED');
+        const providers = await bb.sdk.providers.list({ environmentId: thread.environmentId! }).catch(() => {
+          throw new WatchFault('UNAVAILABLE', 'Параметры исполнения исходного чата недоступны.');
+        });
+        const provider = providers.find(item => item.id === currentExecution.providerId);
+        if (!provider?.available) throw new WatchFault('UNAVAILABLE', 'Провайдер исходного чата недоступен в его окружении.');
+        if (!provider.capabilities.permissionModes.includes(currentExecution.permissionMode))
+          throw new WatchFault('INVALID_AUTOMATION', 'Провайдер не поддерживает режим разрешений исходного чата.');
         const agent = { providerId: desired.providerId, model: desired.model, reasoningLevel: desired.reasoningLevel,
           serviceTier: desired.serviceTier ?? null };
         const execution = { ...currentExecution, providerId: desired.providerId, model: desired.model,
@@ -733,16 +769,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         const field = intent.reconcile.field!;
         const spec = existing;
         if (!spec) throw new WatchFault('UNSUPPORTED');
-        if (intent.reconcile.action === 'accept_external' && row.external_fingerprint && row.external_fingerprint !== fingerprint(a)) {
-          const restoredExecution = field === 'prompt' && spec.kind === 'ritual' && a.execution.mode === 'agent'
-            ? { ...a.execution, prompt: spec.prompt } : a.execution;
-          const aligned = {
-            name: spec.name, enabled: spec.enabled, trigger: spec.trigger,
-            execution: spec.kind === 'ritual' && restoredExecution.mode === 'agent'
-              ? { ...restoredExecution, prompt: spec.prompt } : restoredExecution,
-          };
-          if (fingerprint(aligned) !== row.external_fingerprint) throw new WatchFault('CONFLICT');
-        }
+        if ((intent.reconcile.action === 'accept_external' || intent.reconcile.action === 'restore_local'))
+          assertTrustedSpecBaseline(row, spec, a);
         if (intent.reconcile.action === 'accept_external') {
           if (field === 'prompt' && (spec.kind !== 'ritual' || a.execution.mode !== 'agent')) throw new WatchFault('INVALID_AUTOMATION');
           let next;
@@ -789,17 +817,40 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         intent.steps = [updateStep(a, patch, { ...a, name: name ?? a.name, trigger: trigger ?? a.trigger, execution })];
       }
       intent.steps = (intent.steps ?? []).filter(step => step.before !== step.after);
+      if (intent.action === 'reconcile') {
+        intent.phase = 'prepared';
+        intent.expectedExternalVersion = intent.reconcile.expectedExternalVersion;
+      }
       saveIntent(op, intent);
       if (!intent.steps.length) {
+        if (intent.action === 'reconcile') {
+          const current = await findAutomation(target);
+          if (!current || externalVersionOf(current) !== intent.reconcile.expectedExternalVersion)
+            throw new WatchFault('CONFLICT');
+        }
         const stored = intent.action === 'sync' || intent.action === 'reconcile' ? intent.desiredFingerprint : undefined;
         return finish(op, terminal ?? 'ready', terminal ? null : a, spec ?? ('spec' in intent ? intent.spec : undefined), undefined, stored);
       }
     }
     if (!target) throw new WatchFault('UNBOUND');
-    if (intent.action === 'reconcile' && !intent.steps) {
+    if (intent.action === 'reconcile') {
       const current = await findAutomation(target);
-      if (!current || hash([fingerprint(current), current.createdAt, current.updatedAt]) !== intent.reconcile.expectedExternalVersion)
-        throw new WatchFault('CONFLICT');
+      if (!current) throw new WatchFault('NOT_FOUND');
+      const expected = intent.expectedExternalVersion ?? intent.reconcile.expectedExternalVersion;
+      const applied = (intent.steps ?? []).length > 0 && fingerprint(current) === intent.steps![intent.steps!.length - 1].after;
+      if (intent.phase === 'issued') {
+        if (!applied && externalVersionOf(current) !== expected) throw new WatchFault('CONFLICT');
+      } else {
+        if (externalVersionOf(current) !== expected) throw new WatchFault('CONFLICT');
+        intent.phase = 'issued';
+        intent.expectedExternalVersion = expected;
+        saveIntent(op, intent);
+      }
+      if (!intent.steps?.length) {
+        if (externalVersionOf(current) !== expected) throw new WatchFault('CONFLICT');
+        const stored = intent.desiredFingerprint;
+        return finish(op, terminal ?? 'ready', terminal ? null : current, spec ?? ('spec' in intent ? intent.spec : undefined), undefined, stored);
+      }
     }
     const a = await executeSteps(target, intent.steps ?? [], candidate => checkRecipient(row, candidate,
       intent.action === 'update' || intent.action === 'sync' || intent.action === 'reconcile'
@@ -834,7 +885,10 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         const latest = readRoutine(db, op.routine_id);
         if (latest) {
           const refreshed = await refreshView(latest);
-          return { ...(result as RoutineView), health: refreshed.health } as T;
+          const dto = expose(refreshed);
+          db.prepare('UPDATE assistant_routine_ops SET result_json=?,updated_at=? WHERE request_id=? AND state=?')
+            .run(JSON.stringify(dto), now(), op.request_id, 'done');
+          return refreshed as T;
         }
       }
       return result as T;
@@ -987,6 +1041,13 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       onWatcherCommit?.();
       return existing;
     }
+    const tickStarted = Math.max(now(), tickClock + 1);
+    tickClock = tickStarted;
+    const writeTick = (kind: Tick['state']) => {
+      db.prepare(`UPDATE assistant_routines SET last_tick_kind=?, last_tick_at=?
+        WHERE id=? AND revision=? AND (last_tick_at IS NULL OR last_tick_at<=?)`)
+        .run(kind, tickStarted, id, row.revision, tickStarted);
+    };
     const spec = specOf(row);
     const snapshot = watcherState(id);
     const pending = unfinished(id);
@@ -1001,8 +1062,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const trigger = await adapter.requireActiveScriptRun(target, runId);
     const admission = readGlobalAutonomy(db);
     if (trigger !== 'manual' && admission.paused) {
-      db.prepare('UPDATE assistant_routines SET last_tick_kind=?, last_tick_at=? WHERE id=? AND revision=?')
-        .run('stale', now(), id, row.revision);
+      writeTick('stale');
       invalidate(['routines', 'today']);
       return { state: 'stale', count: 0 } as const;
     }
@@ -1011,8 +1071,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     try {
       sample = await collect(config, github, { signal, now: () => new Date(now()) });
     } catch (error) {
-      db.prepare('UPDATE assistant_routines SET last_tick_kind=?, last_tick_at=? WHERE id=? AND revision=?')
-        .run('stale', now(), id, row.revision);
+      writeTick('stale');
       invalidate(['routines', 'today']);
       throw error;
     }
@@ -1027,8 +1086,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if (existing) return { result: existing, inboxChanged: false };
       const global = readGlobalAutonomy(db);
       if (trigger !== 'manual' && (global.paused || global.epoch !== admission.epoch)) {
-        db.prepare('UPDATE assistant_routines SET last_tick_kind=?, last_tick_at=? WHERE id=? AND revision=?')
-          .run('stale', now(), id, row.revision);
+        writeTick('stale');
         return { result: { state: 'stale', count: 0 } as const, inboxChanged: false };
       }
       const current = readRoutine(db, id);
@@ -1036,8 +1094,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if (!current || current.state !== 'ready' || current.revision !== row.revision || !samePair(pair(current), target) ||
         profile(row.assistant_id).root_thread_id !== rootId || (op && op.action !== 'run') ||
         watcherState(id).snapshot_revision !== snapshot.snapshot_revision) {
-        db.prepare('UPDATE assistant_routines SET last_tick_kind=?, last_tick_at=? WHERE id=? AND revision=?')
-          .run('stale', now(), id, row.revision);
+        writeTick('stale');
         return { result: { state: 'stale', count: 0 } as const, inboxChanged: false };
       }
       let count = 0;
@@ -1052,11 +1109,21 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
             .run(item.id, item.revision, now(), now());
         }
       }
+      if (previous?.repoPulls && sample.repoPulls && previous.checkedAt) {
+        const floor = Math.floor(Date.parse(previous.checkedAt) / 1000) * 1000;
+        for (const [repo, pulls] of Object.entries(previous.repoPulls)) {
+          const current = sample.repoPulls[repo] ?? (sample.repoPulls[repo] = {});
+          for (const [number, pull] of Object.entries(pulls)) {
+            if (!current[number] && pull.createdAt && Date.parse(pull.createdAt) >= floor) current[number] = pull;
+          }
+        }
+      }
+      const retained = JSON.stringify(sample);
+      parseSnapshot(retained);
       db.prepare('UPDATE assistant_watcher_state SET snapshot_json=?,snapshot_revision=snapshot_revision+1,updated_at=? WHERE routine_id=?')
-        .run(serialized, now(), id);
+        .run(retained, now(), id);
       const result: Tick = { count, state: changes.length ? 'changed' : 'quiet' };
-      db.prepare('UPDATE assistant_routines SET last_tick_kind=?, last_tick_at=? WHERE id=? AND revision=?')
-        .run(result.state, now(), id, row.revision);
+      writeTick(result.state);
       db.prepare(`INSERT INTO assistant_routine_ops(request_id,routine_id,action,input_hash,intent_json,state,result_json,created_at,updated_at)
         VALUES (?,?,'tick',?,?,'done',?,?,?)`)
         .run(requestId, id, inputHash, JSON.stringify(target), JSON.stringify(expose(result)), now(), now());
@@ -1286,17 +1353,28 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     const reservedOp = () => db.prepare(`SELECT request_id AS requestId, routine_id AS routineId FROM assistant_routine_seed_reservations
       WHERE assistant_id=? AND seed_id=? AND revision=?`).get(assistantId, seedId, input.expectedRevision) as
       { requestId: string; routineId: string } | undefined;
+    const recoverReserved = () => {
+      const reserved = reservedOp();
+      if (!reserved) return null;
+      if (reserved.requestId !== requestId) throw new WatchFault('CONFLICT');
+      const op = operation(requestId);
+      const row = op ? readRoutine(db, op.routine_id) : undefined;
+      if (!op || op.action !== 'create' || op.routine_id !== reserved.routineId || !row || row.assistant_id !== assistantId
+        || op.input_hash !== hash(['create', payload])) throw new WatchFault('CONFLICT');
+      const intent = JSON.parse(op.intent_json) as Intent;
+      if (intent.action !== 'create' || intent.seedId !== seedId || intent.seedRevision !== input.expectedRevision)
+        throw new WatchFault('CONFLICT');
+      if (!replay()) tx(() => writeTemplateReceipt(db, requestId, receiptHash, { assistantId, routineId: reserved.routineId }, now()));
+      return op;
+    };
     if (!replay()) {
-      const seed = readRoutineSeed(db, assistantId, seedId);
-      if (!seed) {
-        const reserved = reservedOp();
-        if (reserved && reserved.requestId !== requestId) throw new WatchFault('CONFLICT');
-        if (reserved && reserved.requestId === requestId) {
-          const op = operation(requestId);
-          if (op) return process<RoutineView>(op);
-        }
-        throw new WatchFault('NOT_FOUND');
+      const recovered = recoverReserved();
+      if (recovered) {
+        const result = await process<RoutineView>(recovered);
+        return result;
       }
+      const seed = readRoutineSeed(db, assistantId, seedId);
+      if (!seed) throw new WatchFault('NOT_FOUND');
       if (seed.revision !== input.expectedRevision)
         throw new WatchFault('CONFLICT', 'Заготовка изменилась. Откройте её актуальную версию.', seed.revision);
       if (seed.seed.kind !== spec.kind) throw new WatchFault('INVALID_CONFIG');
@@ -1390,6 +1468,16 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       const views = [];
       for (const row of rows) views.push(await refreshView(row, detail === true, pendingOps.get(row.id) ?? null,
         row.state === 'failed' ? failedResults.get(row.id) ?? null : undefined));
+      const live = new Map((db.prepare('SELECT id AS routineId, revision, state FROM assistant_routines WHERE assistant_id=?')
+        .all(assistantId) as { routineId: string; revision: number; state: string }[]).map(item => [item.routineId, item]));
+      for (let index = 0; index < views.length; index++) {
+        const current = live.get(views[index].routineId);
+        if (current && (current.revision !== views[index].revision || current.state !== views[index].state)) {
+          const latest = readRoutine(db, views[index].routineId);
+          if (latest) views[index] = await refreshView(latest, detail === true, pendingOps.get(latest.id) ?? null,
+            latest.state === 'failed' ? failedResults.get(latest.id) ?? null : undefined);
+        }
+      }
       return views;
     },
     get: (input: Key) => refreshView(owned(input), input.detail === true),

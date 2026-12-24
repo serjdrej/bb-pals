@@ -672,7 +672,8 @@ export function registerAssistants(bb: BbPluginApi,
   }, getLocale);
   registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate, getLocale,
     (assistantId, routineId, row) => today.cachedRoutine(assistantId, routineId, row), invalidateConfiguration,
-    (assistantId, routineId, row) => today.cachedCheck(assistantId, routineId, row));
+    (assistantId, routineId, row) => today.cachedCheck(assistantId, routineId, row),
+    (assistantId, routineId, row) => today.cachedEntry(assistantId, routineId, row));
   registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, prRefresh, push.evaluate, guard, getLocale);
   registerAutonomyTools(bb, db, gate, approvals, roles, roleOf, options.now, getLocale);
   registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, getLocale);
@@ -1035,23 +1036,21 @@ export function registerAssistants(bb: BbPluginApi,
         const owners = new Set(ids);
         await today.refreshRoutines({ detail: true }).catch(() => undefined);
         const rows = today.healthRows().filter(row => owners.has(row.assistantId));
-        const projects = [...new Set(rows.flatMap(row => row.projectId && row.automationId ? [row.projectId] : []))];
-        const summaries = new Map(
-          await Promise.all(projects.map(async p => [p, await adapter.badges(p).catch(() => null)] as const)),
-        );
         return {
           items: rows.map(row => {
             const check = today.cachedCheck(row.assistantId, row.routineId, row);
+            const entry = today.cachedEntry(row.assistantId, row.routineId, row);
             const bound = !!(row.projectId && row.automationId);
-            const projectMap = bound ? summaries.get(row.projectId!) : undefined;
-            const badge = bound ? projectMap?.get(row.automationId!) : undefined;
-            const missing = bound && projectMap !== null && !badge;
-            const unavailable = bound && (projectMap === null || check?.configAligned === 'unavailable' && !missing);
+            const missing = !!entry?.missing;
+            const unavailable = bound && !missing && (check?.configAligned === 'unavailable' || !entry);
             const conflict = check?.configAligned === 'conflict' || row.state === 'uncertain' || !!row.uncertain;
-            const paused = !missing && (!!badge?.paused || check?.localEnabled === false || row.enabled === 0);
-            const attention = missing || unavailable || conflict || row.state === 'failed' || row.state === 'waiting_root' || !!badge?.failed;
+            const paused = !missing && (check?.externalEnabled === false || check?.localEnabled === false || row.enabled === 0
+              || entry?.problem === 'paused');
+            const attention = missing || unavailable || conflict || row.state === 'failed' || row.state === 'waiting_root'
+              || entry?.problem === 'failed' || check?.lastOutcome === 'failed';
             return { assistantId: row.assistantId, routineId: row.routineId,
-              enabled: !!badge && !badge.paused, paused, missing, unavailable: !!unavailable, conflict: !!conflict, attention };
+              enabled: bound && !!entry && entry.enabled && !missing,
+              paused, missing, unavailable: !!unavailable, conflict: !!conflict, attention };
           }),
         };
       }),

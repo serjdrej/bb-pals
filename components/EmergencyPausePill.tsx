@@ -70,7 +70,8 @@ export function EmergencyPausePill() {
     setBusy(true);
     setError('');
     try {
-      const result = await rpc.call('pauseAckStopFailures', { epoch: data.epoch, expectedRevision: data.revision });
+      const result = await rpc.call('pauseAckStopFailures', { epoch: data.epoch, expectedRevision: data.revision,
+        expectedStopFailuresRevision: data.stopFailuresRevision ?? 0 });
       if (!result.ok) setError(rpcMessage(result));
       else await query.refetch();
     } catch {

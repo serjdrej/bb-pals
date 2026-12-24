@@ -4,6 +4,7 @@ import { hashDto, readAutonomyReceipt, writeAutonomyReceipt, type Database, type
 import { WatchFault, type AutomationDetail, type automationsAdapter } from './automations-adapter.ts';
 import { readGlobalAutonomy } from './autonomy-service.ts';
 import { recordDecision } from './decision-log.ts';
+import { managedRitualBound } from './routine-health.ts';
 import { fingerprint, ownedScript } from './routine-service.ts';
 import type { RpcData, RpcInput, WatchTarget } from './rpc.ts';
 
@@ -90,6 +91,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
     });
   const checkLive = () => lifetime.signal.throwIfAborted();
   let inFlight: { requestId: string; hash: string; result: Promise<PauseResult | ResumeResult> } | undefined;
+  let stopGeneration = 0;
 
   function once<T extends PauseResult | ResumeResult>(requestId: string, hash: string, action: () => Promise<T>) {
     if (inFlight?.requestId === requestId) {
@@ -110,9 +112,8 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       .get() as { epoch: number; json: string; revision: number };
   }
 
-  function readPendingStopFailures(epoch: number): StopFailure[] {
+  function readPendingStopFailures(_epoch?: number): StopFailure[] {
     const row = readStopState();
-    if (row.epoch !== epoch) return [];
     try {
       const parsed = JSON.parse(row.json) as StopFailure[];
       return Array.isArray(parsed) ? parsed : [];
@@ -127,9 +128,14 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       .run(epoch, JSON.stringify(failures));
   }
 
-  function mergeStopFailures(previous: StopFailure[], next: StopFailure[], confirmedStopped: Set<string>, activeIds: Set<string> | null) {
+  function mergeStopFailures(previous: StopFailure[], next: StopFailure[], confirmedStopped: Set<string>,
+    activeIds: Set<string> | null, scanComplete = false) {
     const kept = previous.filter(item => {
-      if (!item.threadId) return item.code !== 'interrupted';
+      if (!item.threadId) {
+        if (item.code === 'interrupted') return false;
+        if (scanComplete && item.code === 'unavailable') return false;
+        return true;
+      }
       if (confirmedStopped.has(item.threadId)) return false;
       if (activeIds && !activeIds.has(item.threadId)) return false;
       return true;
@@ -156,7 +162,12 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
   }
 
   async function activeThreads() {
-    const candidates = autonomousThreads.all(null, null) as { id: string; projectId: string }[];
+    let candidates: { id: string; projectId: string }[];
+    try {
+      candidates = autonomousThreads.all(null, null) as { id: string; projectId: string }[];
+    } catch {
+      throw new WatchFault('UNAVAILABLE', 'Не удалось прочитать локальное состояние паузы.');
+    }
     const found: Thread[] = [];
     let unavailable = false;
     for (let offset = 0; offset < candidates.length; offset += 200) {
@@ -197,24 +208,28 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
     adapter.invalidate(before.projectId);
   }
 
-  async function verifyAutomationTrust(row: Binding, before: AutomationDetail) {
-    if (!trustedFingerprint(row, before)) return false;
-    if (row.kind === 'watcher') return ownedScript(before, row.routineId);
+  async function readConfirmedRoot(row: Binding) {
     const profile = db.prepare('SELECT archived_at AS archivedAt, root_thread_id AS rootThreadId FROM assistant_profiles WHERE id=?')
       .get(row.assistantId) as { archivedAt: number | null; rootThreadId: string | null } | undefined;
-    if (!profile?.rootThreadId || (profile.archivedAt !== null && profile.archivedAt !== 0)) return false;
-    if (before.execution.mode !== 'agent' || before.execution.targetThreadId !== profile.rootThreadId) return false;
-    if (before.projectId !== row.projectId) return false;
+    if (!profile?.rootThreadId || (profile.archivedAt !== null && profile.archivedAt !== 0)) return null;
     try {
       const thread = await bb.sdk.threads.get({ threadId: profile.rootThreadId });
-      if (thread.id !== profile.rootThreadId || thread.deletedAt != null || thread.archivedAt != null) return false;
-      const environment = before.execution.environment;
-      if (environment?.type === 'reuse' && thread.environmentId && environment.environmentId !== thread.environmentId)
-        return false;
-      return true;
+      if (thread.id !== profile.rootThreadId || thread.deletedAt != null || thread.archivedAt != null) return null;
+      return thread;
     } catch {
       throw new WatchFault('UNAVAILABLE');
     }
+  }
+
+  async function verifyAutomationTrust(row: Binding, before: AutomationDetail,
+    root?: Awaited<ReturnType<typeof readConfirmedRoot>>) {
+    if (!trustedFingerprint(row, before)) return false;
+    if (before.projectId !== row.projectId) return false;
+    if (row.kind === 'watcher') return ownedScript(before, row.routineId);
+    const thread = root === undefined ? await readConfirmedRoot(row) : root;
+    if (!thread) return false;
+    if (row.kind === 'legacy') return true;
+    return managedRitualBound(before, thread, row.projectId);
   }
 
   async function pauseRoutine(epoch: number, row: Binding) {
@@ -224,7 +239,9 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
         const target = targetOf(row);
         if (!target) throw new WatchFault('NOT_FOUND');
         const digest = bindingDigest(row);
-        if (busyRoutine.get(row.routineId) || bindingDigest(binding(row.routineId) ?? row) !== digest) throw new WatchFault('BUSY');
+        const liveBinding = binding(row.routineId);
+        if (!liveBinding) throw new WatchFault('NOT_FOUND');
+        if (busyRoutine.get(row.routineId) || bindingDigest(liveBinding) !== digest) throw new WatchFault('BUSY');
         const before = await readAutomation(target);
         checkLive();
         const expectedPaused = fingerprint({ ...before, enabled: false });
@@ -312,11 +329,17 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       const rootStatus = await verifyResumeRoot(row);
       if (rootStatus) return rootStatus;
       checkLive();
+      let confirmedRoot: Awaited<ReturnType<typeof readConfirmedRoot>> | undefined;
+      try {
+        confirmedRoot = row.kind === 'watcher' ? undefined : await readConfirmedRoot(row);
+      } catch {
+        return 'failed';
+      }
       let before: AutomationDetail;
       try { before = await readAutomation(target); }
       catch { return 'failed'; }
       try {
-        if (!await verifyAutomationTrust(row, before)) return 'changed';
+        if (!await verifyAutomationTrust(row, before, confirmedRoot)) return 'changed';
       } catch {
         return 'failed';
       }
@@ -349,7 +372,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       if (!after.enabled) return 'failed';
       if (fingerprint(after) !== expectedAfter) return 'changed';
       try {
-        if (!await verifyAutomationTrust(row, after)) return 'changed';
+        if (!await verifyAutomationTrust(row, after, confirmedRoot)) return 'changed';
       } catch {
         return 'failed';
       }
@@ -381,7 +404,13 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
     async get(input: RpcInput<'pauseGet'> = {}) {
       try { readGlobalAutonomy(db); }
       catch { throw new WatchFault('UNAVAILABLE', 'Не удалось прочитать локальное состояние паузы.'); }
-      const { found, unavailable } = await activeThreads();
+      let found: Thread[] = [], unavailable = false;
+      try {
+        ({ found, unavailable } = await activeThreads());
+      } catch (error) {
+        if (error instanceof WatchFault) throw error;
+        throw new WatchFault('UNAVAILABLE', 'Не удалось прочитать локальное состояние паузы.');
+      }
       checkLive();
       try { return view(found.length, false, input.detail === true, unavailable); }
       catch { throw new WatchFault('UNAVAILABLE', 'Не удалось прочитать локальное состояние паузы.'); }
@@ -392,7 +421,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       if (global.revision !== expectedRevision) throw new WatchFault('CONFLICT', undefined, global.revision);
       if (global.epoch !== epoch) throw new WatchFault('CONFLICT', undefined, global.revision);
       const stop = readStopState();
-      if (expectedStopFailuresRevision !== undefined && stop.revision !== expectedStopFailuresRevision)
+      if (stop.revision !== expectedStopFailuresRevision)
         throw new WatchFault('CONFLICT', undefined, global.revision);
       writePendingStopFailures(epoch, []);
       invalidate(['pause']);
@@ -403,6 +432,8 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       const hash = hashDto({ method: 'pauseSet', expectedRevision, paused, stopRunning });
       return once<PauseResult>(requestId, hash, async () => {
         checkLive();
+        const generation = ++stopGeneration;
+        const liveWrite = () => !lifetime.signal.aborted && generation === stopGeneration;
         const change = transaction(() => {
           const global = readGlobalAutonomy(db), at = now();
           if (global.revision !== expectedRevision) throw new WatchFault('CONFLICT', undefined, global.revision);
@@ -453,14 +484,14 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
         const getResult = (interrupted = false) => ({ ...view(count - stoppedCount, interrupted), stoppedCount,
           stopFailures: [...stopFailures].sort((a, b) => (a.threadId ?? '').localeCompare(b.threadId ?? '')) });
         function saveProgress() {
-          if (lifetime.signal.aborted) return;
+          if (!liveWrite()) return;
           const partial = getResult(true);
           if (!stopComplete && paused && stopRunning) partial.stopFailures.push({ threadId: null, code: 'interrupted' });
           updateReceipt.run(JSON.stringify(partial), requestId);
           if (paused && stopRunning) {
             const remaining = mergeStopFailures(readPendingStopFailures(change.epoch),
               partial.stopFailures.filter(item => item.code !== 'interrupted' || !stopComplete),
-              confirmedStopped, null);
+              confirmedStopped, null, stopComplete);
             writePendingStopFailures(change.epoch, remaining);
           }
           invalidate(['pause']);
@@ -478,12 +509,12 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
               if (!reply.ok) throw new WatchFault('UNAVAILABLE');
               stoppedCount++;
               confirmedStopped.add(id);
-            } catch { stopFailures.push({ threadId: id, code: 'failed' }); }
+            } catch { if (liveWrite()) stopFailures.push({ threadId: id, code: 'failed' }); }
             saveProgress();
           }));
           stopComplete = true;
-          if (paused && stopRunning) {
-            const remaining = mergeStopFailures(readPendingStopFailures(change.epoch), stopFailures, confirmedStopped, activeIds);
+          if (paused && stopRunning && liveWrite()) {
+            const remaining = mergeStopFailures(readPendingStopFailures(change.epoch), stopFailures, confirmedStopped, activeIds, !unavailable);
             writePendingStopFailures(change.epoch, remaining.filter(item => item.code !== 'interrupted'));
           }
           saveProgress();
@@ -502,7 +533,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
         })]);
         checkLive();
         const result = getResult();
-        updateReceipt.run(JSON.stringify(result), requestId);
+        if (liveWrite()) updateReceipt.run(JSON.stringify(result), requestId);
         invalidate(tags);
         return result;
       });
@@ -542,7 +573,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
           checkLive();
           updateReceipt.run(JSON.stringify(result), requestId);
         }
-        result.completed = result.items.every(item => item.status !== 'failed');
+        result.completed = true;
         updateReceipt.run(JSON.stringify(result), requestId);
         invalidate(['pause', 'attention', 'routines']);
         return publicResume(result);

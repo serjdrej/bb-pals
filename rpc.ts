@@ -1161,7 +1161,7 @@ export const assistantsRpc = defineRpcContract({
   pauseGet: { tags: () => ['pause'], input: z.strictObject(detailFlag), output: resultSchema(pauseState) },
   pauseAckStopFailures: {
     input: z.strictObject({ epoch: revision, expectedRevision: revision,
-      expectedStopFailuresRevision: revision.optional() }),
+      expectedStopFailuresRevision: revision }),
     output: resultSchema(z.strictObject({ acknowledged: z.literal(true) })),
   },
   todayGet: {

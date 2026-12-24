@@ -17,7 +17,7 @@ import {
 export type RoutineExternal = {
   name: string; nextRunAt: number | null; hasSchedule: boolean;
   problem: 'paused' | 'failed' | null; enabled: boolean; lastRunStatus: RunView['status'] | null;
-} | 'unavailable';
+} | 'unavailable' | 'missing';
 
 type Owned = { assistantId: string; assistantName: string };
 type RoutineHealth = TodaySnapshot['routinesHealth'];
@@ -84,6 +84,7 @@ export function todayService(db: Database, {
     if (row.state === 'uncertain' || row.uncertain) return 'uncertain' as const;
     if (row.state === 'waiting_root') return 'waiting_root' as const;
     if (row.state === 'failed' || snapshot?.pauseResult === 'failed') return 'failed' as const;
+    if (cached?.entries.get(cacheKey(row.assistantId, row.routineId))?.missing) return 'unavailable' as const;
     if (check.configAligned === 'unavailable' || snapshot?.pauseResult === 'missing') return 'unavailable' as const;
     if (check.configAligned === 'conflict') return 'uncertain' as const;
     if (check.lastOutcome === 'failed') return 'failed' as const;
@@ -124,10 +125,9 @@ export function todayService(db: Database, {
     const snaps = (db.prepare(`SELECT routine_id AS routineId,pause_result AS pauseResult,resumed_at AS resumedAt,
       paused_fingerprint AS pausedFingerprint FROM assistant_pause_routines WHERE resumed_at IS NULL AND epoch=?`)
       .all(epoch) as PauseSnap[]);
-    const liveRevisions = () => new Map((db.prepare('SELECT id AS routineId, revision FROM assistant_routines')
-      .all() as { routineId: string; revision: number }[]).map(row => [row.routineId, row.revision]));
     const entries = await refreshHealthCache(rows, adapter, snaps, now(), executionDrift, recipientOk,
-      row => liveRevisions().get(row.routineId));
+      () => new Map((db.prepare('SELECT id AS routineId, revision FROM assistant_routines')
+        .all() as { routineId: string; revision: number }[]).map(row => [row.routineId, row.revision])));
     const at = now();
     const hadCache = cached !== undefined;
     cached = { at, entries };
@@ -145,6 +145,7 @@ export function todayService(db: Database, {
       if (!current) return undefined;
       const measured = cached?.entries.get(cacheKey(assistantId, routineId));
       if (!measured || measured.bindingKey !== `${current.assistantId}:${current.projectId}:${current.automationId}:${current.revision}`) return undefined;
+      if (measured.missing) return 'missing' as const;
       if (measured.check.configAligned === 'unavailable') return 'unavailable' as const;
       return {
         name: measured.name, nextRunAt: measured.nextRunAt, hasSchedule: measured.hasSchedule,
@@ -155,6 +156,13 @@ export function todayService(db: Database, {
       const current = row ?? readRoutines().find(entry => entry.assistantId === assistantId && entry.routineId === routineId);
       if (!current) return undefined;
       return lookupCheck(current, cached?.entries, cached?.at ?? null);
+    },
+    cachedEntry(assistantId: string, routineId: string, row?: HealthRow) {
+      const current = row ?? readRoutines().find(entry => entry.assistantId === assistantId && entry.routineId === routineId);
+      if (!current) return undefined;
+      const measured = cached?.entries.get(cacheKey(assistantId, routineId));
+      if (!measured || measured.bindingKey !== `${current.assistantId}:${current.projectId}:${current.automationId}:${current.revision}`) return undefined;
+      return measured;
     },
     healthRows: readRoutines,
     get(input: RpcInput<'todayGet'> = {}): TodaySnapshot {

@@ -345,18 +345,28 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         }));
       } catch (cause) {
         // The legacy save RPC returns its success shape directly. Confirm conflicts by reading the saved revision.
-        const listed = await rpc.call('list', {}).catch(() => undefined);
-        const latest = listed?.find(item => item.id === id);
-        if (!profile && latest && latest.name === name.trim()) {
+        let listed;
+        try {
+          listed = await rpc.call('list', {});
+        } catch {
+          throw new ProfileActionError(t('profileListUnavailable'));
+        }
+        if (!Array.isArray(listed)) throw new ProfileActionError(t('profileListUnavailable'));
+        const latest = listed.find(item => item.id === id);
+        if (!profile && latest && latest.name === name.trim() && latest.instructions === instructions
+          && JSON.stringify(latest.preferences) === JSON.stringify(preferences)
+          && JSON.stringify(latest.avatar) === JSON.stringify(avatar)) {
           clearTabConfirmation();
           toast.success(t('settingsSaved'));
           await onSaved(id);
           return;
         }
         if (profile && !latest) throw new ProfileActionError(t('profileDeleted'));
-        if (!latest || (latest.instructionsRevision === instructionsBase.revision &&
-          latest.profileRevision === instructionsBase.profileRevision)) {
-          if (profile && latest) throw new ProfileActionError(t('profileChanged'));
+        if (!latest) throw cause instanceof Error && 'code' in cause && cause.code === 'NOT_FOUND'
+          ? new ProfileActionError(t('profileDeleted')) : cause;
+        if (latest.instructionsRevision === instructionsBase.revision &&
+          latest.profileRevision === instructionsBase.profileRevision) {
+          if (profile) throw new ProfileActionError(t('profileChanged'));
           throw cause;
         }
         setInstructionsConflict(latest);

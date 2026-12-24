@@ -235,7 +235,9 @@ test('S1-1 retry with a new requestId re-stops without bumping epoch and ack cle
   assert.equal(again.stopFailures[0].threadId, started.threadId);
   assert.equal((await h.call('pauseSet', { requestId: rid(), expectedRevision: first.revision, paused: true, stopRunning: true },
     { kind: 'plugin', pluginId: 'foreign' })).code, 'FORBIDDEN');
-  const acked = unwrap(await h.call('pauseAckStopFailures', { epoch: again.epoch, expectedRevision: again.revision }));
+  const ackView = unwrap(await h.call('pauseGet', { detail: true }));
+  const acked = unwrap(await h.call('pauseAckStopFailures', { epoch: ackView.epoch, expectedRevision: ackView.revision,
+    expectedStopFailuresRevision: ackView.stopFailuresRevision }));
   assert.deepEqual(acked, { acknowledged: true });
   assert.deepEqual(unwrap(await h.call('pauseGet', { detail: true })).pendingStopFailures, []);
   const stale = await h.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: false });
@@ -723,7 +725,10 @@ test('F3 same requestId recovers an interrupted resume without a second enable',
     epoch: 1, routineIds: [row.routineId], requestId })).items[0].status, 'failed');
   delete h.overrides.automations_resume;
   h.reload();
-  const recovered = unwrap(await h.call('pauseResumeRoutines', { epoch: 1, routineIds: [row.routineId], requestId }));
+  const replayed = unwrap(await h.call('pauseResumeRoutines', { epoch: 1, routineIds: [row.routineId], requestId }));
+  assert.equal(replayed.items[0].status, 'failed');
+  assert.equal(h.calls.filter(call => call.method === 'automations_resume').length, resumesBefore + 1);
+  const recovered = unwrap(await h.call('pauseResumeRoutines', { epoch: 1, routineIds: [row.routineId], requestId: rid() }));
   assert.equal(recovered.items[0].status, 'resumed');
   assert.equal(h.calls.filter(call => call.method === 'automations_resume').length, resumesBefore + 1);
 });
@@ -814,7 +819,8 @@ test('F5 interrupted, merged, lifted and acknowledged stop failures stay durable
   ack.threads.stop = async () => { enteredStop(); return hold; };
   const inflight = ack.call('pauseSet', { requestId: rid(), expectedRevision: paused.revision, paused: true, stopRunning: true });
   await began;
-  assert.equal((await ack.call('pauseAckStopFailures', { epoch: detail.epoch, expectedRevision: detail.revision })).code, 'BUSY');
+  assert.equal((await ack.call('pauseAckStopFailures', { epoch: detail.epoch, expectedRevision: detail.revision,
+    expectedStopFailuresRevision: detail.stopFailuresRevision })).code, 'BUSY');
   releaseStop({ ok: false });
   unwrap(await inflight);
   const fresh = unwrap(await ack.call('pauseGet', { detail: true }));
@@ -1049,4 +1055,466 @@ test('F12 inbox, pause UI, unicode search and profile save stay consistent', asy
     assert.equal(typeof error.currentRevision, 'number');
     return true;
   });
+});
+
+function pauseUi(name, data) {
+  const req = createRequire(process.cwd() + '/package.json');
+  const ts = req('typescript');
+  const src = readFileSync('components/' + name + '.tsx', 'utf8');
+  const js = ts.transpileModule(src, { fileName: name + '.tsx', compilerOptions: {
+    target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS,
+  } }).outputText;
+  const slots = [], effects = [], sent = [], queries = [];
+  let idx = 0;
+  const noop = () => null;
+  const hooks = {
+    useState(initial) { const i = idx++; if (!(i in slots)) slots[i] = initial; return [slots[i], v => { slots[i] = typeof v === 'function' ? v(slots[i]) : v; }]; },
+    useRef(initial) { const i = idx++; return slots[i] ??= { current: initial }; },
+    useEffect(effect, deps) { const i = idx++; if (!slots[i] || !deps.every((val, j) => Object.is(val, slots[i][j]))) effects.push(effect); slots[i] = deps; },
+    useId: () => 'id',
+  };
+  const rpc = { call: async (method, input) => { sent.push({ method, input }); return { ok: true, data: { acknowledged: true } }; } };
+  const mocks = {
+    react: hooks, '../ui-logic.ts': { todayInputs: { pause: (revision, requestId, paused, stopRunning = true) => ({ expectedRevision: revision, requestId, paused, ...(paused ? { stopRunning } : {}) }), resume: () => ({}), snapshot: () => ({ detail: true }) }, pluralKey: () => 'x', fullTime: () => '', chunkIds: ids => [ids] },
+    '../rpc.ts': { assistantsRpc },
+    '@get-bb/plugin-sdk/app': { useRpc: () => rpc, useBbNavigate: () => ({}), experimental_useRpcQuery: ({ input }) => { queries.push(input); return { data: { ok: true, data }, refetch: noop, isFetching: false }; } },
+    '../today-view-store.ts': { usePendingPauseConfirm: () => null, consumePauseConfirm: () => false },
+    './LocaleContext.tsx': { useLocale: () => ({ locale: 'en', t: key => key, rpcMessage: noop }) },
+    '../use-visible-polling.ts': { useInboxWakeup: noop }, sonner: { toast: { error: noop, success: noop } },
+    './PanelUi.tsx': { PanelIcon: () => null }, '@/components/ui/popover': { Popover: ({ children }) => children, PopoverContent: ({ children }) => children, PopoverTrigger: ({ children }) => children },
+    './use-today-action.ts': { useTodayAction: () => ({ busy: false, error: '', run: async (_key, action) => action(rid()) }) },
+    '../i18n.ts': { pluralKey: () => 'pendingStopFailures' },
+  };
+  const exports = {};
+  new Function('require', 'exports', js)(n => mocks[n] ?? (n === 'react/jsx-runtime' ? req(n) : new Proxy({}, { get: () => noop })), exports);
+  function render(props = {}) {
+    idx = 0;
+    const all = [];
+    function walk(node) { if (Array.isArray(node)) node.forEach(walk); else if (node?.props) { all.push(node); walk(node.props.children); } }
+    walk(exports[name](props));
+    effects.splice(0).forEach(f => f());
+    return key => all.find(e => e.props.children === key || e.props.type === key)?.props;
+  }
+  return { sent, queries, render };
+}
+
+test('R2-1 ritual environment, permission, root project and legacy script resume', async t => {
+  const h = await fixture(t, { root: true });
+  const row = unwrap(await h.create(ritual));
+  h.records.get(row.automationId).execution.environment = { type: 'project-default' };
+  const detailed = unwrap(await h.call('routineGet', { ...key(row), detail: true }));
+  const today = unwrap(await h.call('todayRefreshRoutines', { detail: true }));
+  assert.equal(detailed.check.externalPrompt, undefined);
+  assert.equal(today.checks[0].externalPrompt, undefined);
+  assert.equal((await h.call('routineSyncExecution', cas(row))).code, 'TARGET_CHANGED');
+
+  const perm = await fixture(t, { root: true });
+  const ritualRow = unwrap(await perm.create(ritual));
+  perm.records.get(ritualRow.automationId).execution.permissionMode = 'auto';
+  const preview = unwrap(await perm.call('routineGet', key(ritualRow)));
+  assert.equal(preview.health, 'CONFLICT');
+  assert.equal((await perm.call('routineSyncExecution', cas(preview))).code, 'INVALID_AUTOMATION');
+  assert.equal(unwrap(await perm.call('routineGet', key(ritualRow))).health, 'CONFLICT');
+
+  const moved = await fixture(t, { root: true });
+  const movedRow = unwrap(await moved.create(ritual));
+  unwrap(await moved.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true, stopRunning: false }));
+  unwrap(await moved.call('pauseSet', { requestId: rid(), expectedRevision: 1, paused: false }));
+  moved.thread.projectId = 'proj_other';
+  const movedResume = unwrap(await moved.call('pauseResumeRoutines', { epoch: 1, requestId: rid(), routineIds: [movedRow.routineId] }));
+  assert.equal(movedResume.items[0].status, 'changed');
+  assert.equal(moved.records.get(movedRow.automationId).enabled, false);
+
+  const legacy = await fixture(t, { root: true });
+  const attachedAuto = external({ execution: { mode: 'script', interpreter: 'sh', script: 'echo legacy' } });
+  legacy.records.set(attachedAuto.id, attachedAuto);
+  const attached = unwrap(await legacy.call('routineAttach', { assistantId, requestId: rid(), target: { projectId, automationId: attachedAuto.id } }));
+  assert.equal(attached.kind, 'legacy');
+  unwrap(await legacy.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true, stopRunning: false }));
+  unwrap(await legacy.call('pauseSet', { requestId: rid(), expectedRevision: 1, paused: false }));
+  const resumed = unwrap(await legacy.call('pauseResumeRoutines', { epoch: 1, requestId: rid(), routineIds: [attached.routineId] }));
+  assert.equal(resumed.items[0].status, 'resumed');
+  assert.equal(attachedAuto.enabled, true);
+});
+
+test('R2-2 stop failure CAS, epoch preservation, clean retry and disposed callbacks', async t => {
+  const h = await autonomyFixture(t);
+  const started = await h.invokeTool('bb_pals_autonomy_launch', h.task);
+  h.threads.stop = async () => ({ ok: false });
+  unwrap(await h.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true, stopRunning: true }));
+  const snapshot = unwrap(await h.call('pauseGet', { detail: true }));
+  const pill = pauseUi('EmergencyPausePill', snapshot);
+  pill.render()('ackStopFailures').onClick();
+  await flush();
+  assert.equal(pill.sent[0].method, 'pauseAckStopFailures');
+  assert.equal(pill.sent[0].input.expectedStopFailuresRevision, snapshot.stopFailuresRevision);
+  unwrap(await h.call('pauseSet', { requestId: rid(), expectedRevision: snapshot.revision, paused: true, stopRunning: true }));
+  const newer = unwrap(await h.call('pauseGet', { detail: true }));
+  assert.equal((await h.call('pauseAckStopFailures', pill.sent[0].input)).code, 'CONFLICT');
+  assert.equal(unwrap(await h.call('pauseGet', { detail: true })).pendingStopFailures.length, newer.pendingStopFailures.length);
+
+  const bar = pauseUi('EmergencyPauseBar', { snapshot: newer, refetch: async () => {} });
+  bar.render({ snapshot: newer, refetch: async () => {} })('ackStopFailures')?.onClick?.();
+  await flush();
+  const barAck = bar.sent.find(item => item.method === 'pauseAckStopFailures');
+  assert.equal(barAck?.input.expectedStopFailuresRevision, newer.stopFailuresRevision);
+
+  const retry = await autonomyFixture(t);
+  const launched = await retry.invokeTool('bb_pals_autonomy_launch', retry.task);
+  const list = retry.threads.list;
+  retry.threads.list = async () => { throw http(503); };
+  const failed = unwrap(await retry.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true, stopRunning: true }));
+  assert.equal(unwrap(await retry.call('pauseGet', { detail: true })).pendingStopFailures[0].code, 'unavailable');
+  retry.threads.list = list;
+  retry.threads.stop = async () => { retry.rows.find(row => row.id === launched.threadId).status = 'idle'; return { ok: true }; };
+  unwrap(await retry.call('pauseSet', { requestId: rid(), expectedRevision: failed.revision, paused: true, stopRunning: true }));
+  assert.deepEqual(unwrap(await retry.call('pauseGet', { detail: true })).pendingStopFailures, []);
+
+  const epoch = await autonomyFixture(t);
+  await epoch.invokeTool('bb_pals_autonomy_launch', epoch.task);
+  epoch.threads.stop = async () => ({ ok: false });
+  const first = unwrap(await epoch.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true, stopRunning: true }));
+  const lifted = unwrap(await epoch.call('pauseSet', { requestId: rid(), expectedRevision: first.revision, paused: false }));
+  const shown = unwrap(await epoch.call('pauseGet', { detail: true }));
+  unwrap(await epoch.call('pauseSet', { requestId: rid(), expectedRevision: lifted.revision, paused: true, stopRunning: false }));
+  assert.deepEqual(unwrap(await epoch.call('pauseGet', { detail: true })).pendingStopFailures, shown.pendingStopFailures);
+
+  const disposed = await autonomyFixture(t);
+  const threadId = (await disposed.invokeTool('bb_pals_autonomy_launch', disposed.task)).threadId;
+  let onStarted, release;
+  const began = new Promise(resolve => { onStarted = resolve; });
+  disposed.threads.stop = async () => { onStarted(); return new Promise(resolve => { release = resolve; }); };
+  const old = disposed.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true, stopRunning: true });
+  await began;
+  disposed.reload();
+  disposed.threads.stop = async () => { disposed.rows.find(row => row.id === threadId).status = 'idle'; return { ok: true }; };
+  unwrap(await disposed.call('pauseSet', { requestId: rid(), expectedRevision: 1, paused: true, stopRunning: true }));
+  assert.deepEqual(unwrap(await disposed.call('pauseGet', { detail: true })).pendingStopFailures, []);
+  release({ ok: false });
+  await old;
+  assert.deepEqual(unwrap(await disposed.call('pauseGet', { detail: true })).pendingStopFailures, []);
+
+  const sql = await autonomyFixture(t);
+  sql.db.exec('DROP TABLE assistant_work_launches');
+  assert.equal((await sql.call('pauseGet', { detail: true })).code, 'UNAVAILABLE');
+  assert.equal(started.threadId !== undefined, true);
+});
+
+test('R2-3 restore_local keeps unrelated drift and sync replay is byte-identical', async t => {
+  for (const type of ['watcher-env', 'ritual-model', 'ritual-serviceTier']) {
+    const watcher = type.startsWith('watcher');
+    const h = await fixture(t, { root: !watcher });
+    const row = unwrap(await h.create(watcher ? watcherSpec : ritual));
+    const automation = h.records.get(row.automationId);
+    automation.name = 'Other name';
+    if (watcher) automation.execution.env = { EXAMPLE_TEST: 'other' };
+    else if (type === 'ritual-model') automation.execution.model = 'different-model';
+    else automation.execution.serviceTier = 'different-tier';
+    const preview = unwrap(await h.call('routineGet', { ...key(row), detail: true }));
+    const restored = await h.call('routineReconcile', { ...cas(preview), action: 'restore_local', field: 'name',
+      confirm: true, expectedExternalVersion: preview.check.externalVersion });
+    if (restored.ok) assert.equal(unwrap(await h.call('routineGet', key(row))).health, 'CONFLICT');
+    else assert.equal(restored.code, 'CONFLICT');
+    assert.equal(unwrap(await h.call('routineGet', key(row))).health, 'CONFLICT');
+    unwrap(await h.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true, stopRunning: false }));
+    unwrap(await h.call('pauseSet', { requestId: rid(), expectedRevision: 1, paused: false }));
+    const status = unwrap(await h.call('pauseResumeRoutines', { epoch: 1, requestId: rid(), routineIds: [row.routineId] })).items[0].status;
+    assert.equal(status, 'changed');
+    assert.equal(automation.enabled, false);
+  }
+
+  const named = await fixture(t, { root: true });
+  const namedRow = unwrap(await named.create(ritual));
+  named.records.get(namedRow.automationId).name = 'Rename';
+  const namedPreview = unwrap(await named.call('routineGet', { ...key(namedRow), detail: true }));
+  unwrap(await named.call('routineReconcile', { ...cas(namedPreview), action: 'restore_local', field: 'name',
+    confirm: true, expectedExternalVersion: namedPreview.check.externalVersion }));
+  assert.equal(unwrap(await named.call('routineGet', key(namedRow))).health, null);
+
+  const prompt = await fixture(t, { root: true });
+  const promptRow = unwrap(await prompt.create(ritual));
+  const promptAuto = prompt.records.get(promptRow.automationId);
+  promptAuto.name = 'Other';
+  promptAuto.execution.prompt = 'manual';
+  const promptPreview = unwrap(await prompt.call('routineGet', { ...key(promptRow), detail: true }));
+  unwrap(await prompt.call('routineReconcile', { ...cas(promptPreview), action: 'restore_local', field: 'name',
+    confirm: true, expectedExternalVersion: promptPreview.check.externalVersion }));
+  const afterPrompt = unwrap(await prompt.call('routineGet', { ...key(promptRow), detail: true }));
+  assert.equal(afterPrompt.health, 'CONFLICT');
+  assert.deepEqual(afterPrompt.check.changedFields, ['prompt']);
+
+  const sync = await fixture(t, { root: true });
+  const syncRow = unwrap(await sync.create(ritual));
+  sync.records.get(syncRow.automationId).execution.prompt = 'Changed externally';
+  const input = cas(syncRow);
+  const first = unwrap(await sync.call('routineSyncExecution', input));
+  const replay = unwrap(await sync.call('routineSyncExecution', input));
+  assert.equal(first.health, 'CONFLICT');
+  assert.deepEqual(replay, first);
+});
+
+test('R2-4 reconcile version is checked immediately before the first write', async t => {
+  const h = await fixture(t, { root: true });
+  const row = unwrap(await h.create(ritual));
+  const automation = h.records.get(row.automationId);
+  automation.execution.prompt = 'Changed externally';
+  const preview = unwrap(await h.call('routineGet', { ...key(row), detail: true }));
+  let reads = 0;
+  h.overrides.automations_get = (input, get) => {
+    if (++reads === 3) automation.updatedAt++;
+    return get(input);
+  };
+  const out = await h.call('routineReconcile', { ...cas(preview), action: 'restore_local', field: 'prompt',
+    confirm: true, expectedExternalVersion: preview.check.externalVersion });
+  assert.equal(out.code, 'CONFLICT');
+  assert.equal(automation.execution.prompt, 'Changed externally');
+
+  const accept = await fixture(t, { root: true });
+  const acceptRow = unwrap(await accept.create(ritual));
+  accept.records.get(acceptRow.automationId).name = 'Accepted';
+  const acceptPreview = unwrap(await accept.call('routineGet', { ...key(acceptRow), detail: true }));
+  const acceptReq = { ...cas(acceptPreview), action: 'accept_external', field: 'name', confirm: true,
+    expectedExternalVersion: acceptPreview.check.externalVersion };
+  unwrap(await accept.call('routineReconcile', acceptReq));
+  accept.records.get(acceptRow.automationId).updatedAt++;
+  const resumed = await fixture(t, { root: true });
+  const resumedRow = unwrap(await resumed.create(ritual));
+  resumed.records.get(resumedRow.automationId).name = 'Accepted';
+  const resumedPreview = unwrap(await resumed.call('routineGet', { ...key(resumedRow), detail: true }));
+  const resumeReq = { ...cas(resumedPreview), action: 'accept_external', field: 'name', confirm: true,
+    expectedExternalVersion: resumedPreview.check.externalVersion };
+  resumed.db.prepare(`INSERT INTO assistant_routine_ops(request_id,routine_id,action,input_hash,intent_json,state,result_json,created_at,updated_at)
+    VALUES (?,?,?,?,?,'pending',NULL,?,?)`).run(resumeReq.requestId, resumedRow.routineId, 'reconcile',
+    hashDto(['reconcile', resumeReq]), JSON.stringify({ action: 'reconcile', reconcile: resumeReq, steps: [], spec: { ...ritual, name: 'Accepted' },
+      desiredFingerprint: resumedRow.fingerprint, phase: 'prepared', expectedExternalVersion: resumedPreview.check.externalVersion }), Date.now(), Date.now());
+  resumed.records.get(resumedRow.automationId).updatedAt++;
+  assert.equal((await resumed.call('routineReconcile', resumeReq)).code, 'CONFLICT');
+
+  const unbound = await fixture(t);
+  const unboundRow = unwrap(await unbound.create());
+  unbound.db.prepare('UPDATE assistant_routines SET automation_id=NULL WHERE id=?').run(unboundRow.routineId);
+  const unboundPreview = unwrap(await unbound.call('routineGet', { ...key(unboundRow), detail: true }));
+  assert.equal((await unbound.call('routineReconcile', { ...cas(unboundPreview), action: 'detach_local', confirm: true,
+    expectedExternalVersion: unboundPreview.check?.externalVersion ?? '0'.repeat(64) })).code, 'UNBOUND');
+});
+
+test('R2-5 seed reservation fallback validates the activation hash', async t => {
+  const h = await fixture(t, { root: true });
+  const seedId = rid();
+  const { projectId: _project, enabled: _enabled, ...definition } = ritual;
+  h.db.prepare('INSERT INTO assistant_routine_seeds VALUES(?,?,?,1,1,1)').run(seedId, assistantId, JSON.stringify(definition));
+  const input = { assistantId, seedId, expectedRevision: 1, requestId: rid(), spec: ritual };
+  unwrap(await h.call('routineSeedActivate', input));
+  h.db.prepare('DELETE FROM assistant_template_receipts WHERE request_id=?').run(input.requestId);
+  h.db.prepare('DELETE FROM assistant_routine_seeds WHERE id=?').run(seedId);
+  assert.equal((await h.call('routineSeedActivate', { ...input, spec: { ...ritual, name: 'Other payload' } })).code, 'CONFLICT');
+});
+
+test('R2-6 batched revisions, post-await direct reads, missing versus unavailable', async t => {
+  const results = [];
+  for (const n of [1, 4, 8]) {
+    const h = await fixture(t, { root: true });
+    for (let i = 0; i < n; i++) unwrap(await h.create({ ...ritual, name: 'Job ' + i }));
+    const prepare = h.db.prepare.bind(h.db);
+    let reads = 0;
+    h.db.prepare = sql => {
+      const statement = prepare(sql);
+      if (/SELECT id AS routineId, revision FROM assistant_routines/i.test(sql)) {
+        const all = statement.all.bind(statement);
+        statement.all = (...args) => { reads++; return all(...args); };
+      }
+      return statement;
+    };
+    unwrap(await h.call('todayRefreshRoutines', { detail: true }));
+    h.db.prepare = prepare;
+    results.push(reads);
+  }
+  assert.ok(results[2] <= results[0] + 1);
+
+  const stale = await fixture(t, { root: true });
+  const staleRow = unwrap(await stale.create(ritual));
+  let enter, release;
+  const entered = new Promise(resolve => { enter = resolve; });
+  const original = stale.threads.defaultExecutionOptions;
+  let blocked = true;
+  stale.threads.defaultExecutionOptions = async (...args) => {
+    if (blocked) {
+      blocked = false;
+      enter();
+      await new Promise(resolve => { release = resolve; });
+    }
+    return original(...args);
+  };
+  const pending = stale.call('routineGet', { ...key(staleRow), detail: true });
+  await entered;
+  stale.db.prepare('UPDATE assistant_routines SET revision=revision+1 WHERE id=?').run(staleRow.routineId);
+  release();
+  const ret = unwrap(await pending);
+  assert.equal(ret.revision, staleRow.revision + 1);
+  assert.equal(ret.check.configAligned, 'unchecked');
+  assert.equal(ret.check.externalPrompt, undefined);
+
+  const missing = await fixture(t, { root: true });
+  const missingRow = unwrap(await missing.create(ritual));
+  missing.records.delete(missingRow.automationId);
+  assert.equal(unwrap(await missing.call('routineGet', { ...key(missingRow), detail: true })).health, 'NOT_FOUND');
+  unwrap(await missing.call('todayRefreshRoutines', { detail: true }));
+  const missingBadges = unwrap(await missing.call('routineBadges', { ids: [assistantId] })).items[0];
+  const missingStatus = parseTool(await missing.invoke('bb_pals_self_status', {}, { threadId: missing.thread.id, projectId, signal: new AbortController().signal }));
+  assert.equal(missingBadges.missing, true);
+  assert.equal(missingBadges.unavailable, false);
+  assert.equal(missingStatus.routines[0].health, 'NOT_FOUND');
+  assert.equal(unwrap(await missing.call('todayGet', { detail: true })).routinesHealth.checks[0].configAligned, 'unavailable');
+
+  const down = await fixture(t, { root: true });
+  const downRow = unwrap(await down.create(ritual));
+  down.overrides.automations_get = () => { throw http(503); };
+  down.overrides.automations_list = () => { throw http(503); };
+  assert.equal(unwrap(await down.call('routineGet', { ...key(downRow), detail: true })).health, 'UNAVAILABLE');
+  unwrap(await down.call('todayRefreshRoutines', { detail: true }));
+  const downBadges = unwrap(await down.call('routineBadges', { ids: [assistantId] })).items[0];
+  const downStatus = parseTool(await down.invoke('bb_pals_self_status', {}, { threadId: down.thread.id, projectId, signal: new AbortController().signal }));
+  assert.equal(downBadges.unavailable, true);
+  assert.equal(downBadges.missing, false);
+  assert.equal(downStatus.routines[0].health, 'UNAVAILABLE');
+});
+
+test('R2-7 completed failed resume receipt does not re-execute', async t => {
+  const h = await fixture(t);
+  const row = unwrap(await h.create());
+  unwrap(await h.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true, stopRunning: false }));
+  unwrap(await h.call('pauseSet', { requestId: rid(), expectedRevision: 1, paused: false }));
+  const input = { epoch: 1, requestId: rid(), routineIds: [row.routineId] };
+  h.overrides.automations_get = () => { throw http(503); };
+  const first = unwrap(await h.call('pauseResumeRoutines', input));
+  assert.equal(first.items[0].status, 'failed');
+  delete h.overrides.automations_get;
+  const resumes = h.calls.filter(call => call.method === 'automations_resume').length;
+  assert.deepEqual(unwrap(await h.call('pauseResumeRoutines', input)), first);
+  assert.equal(h.calls.filter(call => call.method === 'automations_resume').length, resumes);
+  assert.equal(h.records.get(row.automationId).enabled, false);
+  const recovered = unwrap(await h.call('pauseResumeRoutines', { ...input, requestId: rid() }));
+  assert.equal(recovered.items[0].status, 'resumed');
+});
+
+test('R2-8 overlapping ticks cannot overwrite a newer quiet result', async t => {
+  const h = await fixture(t);
+  const row = unwrap(await h.create());
+  let entered, release;
+  const barrier = new Promise(resolve => { entered = resolve; });
+  let first = true;
+  const run = sample('v1');
+  h.sample(async args => {
+    if (args[0] === 'pr' && first) {
+      first = false;
+      entered();
+      await new Promise(resolve => { release = resolve; });
+    }
+    return run(args);
+  });
+  const delayed = h.tick(row, 'run_old', {});
+  await barrier;
+  assert.equal((await h.tick(row, 'run_new', {})).exitCode, 0);
+  const last = () => h.db.prepare('SELECT last_tick_kind AS k FROM assistant_routines WHERE id=?').get(row.routineId).k;
+  assert.equal(last(), 'quiet');
+  release();
+  assert.equal((await delayed).exitCode, 0);
+  assert.equal(last(), 'quiet');
+});
+
+test('R2-9 same-second PR re-entry emits only one pr_opened', async t => {
+  const repo = 'owner/repo';
+  const config = { version: 2, releases: [], tags: [], pulls: [], branches: [], repoPulls: [repo] };
+  const fetchSnapshot = (millis, nodes) => collect(config, async () => JSON.stringify({
+    data: { repository: { pullRequests: { nodes } } },
+  }), { now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, 3, millis)) });
+  const first = { number: 1, url: 'https://github.com/owner/repo/pull/1', state: 'OPEN',
+    createdAt: '2026-01-01T00:00:03Z', updatedAt: '2026-01-01T00:00:03Z', closedAt: null, mergedAt: null, headRefOid: 'a'.repeat(40) };
+  const s0 = await fetchSnapshot(100, []);
+  const s1 = await fetchSnapshot(200, [first]);
+  assert.equal(compare(s0, s1)[0].event.kind, 'pr_opened');
+  const opened = compare(s0, s1)[0];
+  const again = { ...opened, event: { ...opened.event, evidence: { ...opened.event.evidence, head: 'b'.repeat(40) } } };
+  const { watchInboxEvent } = await import('../watch-evaluator.ts');
+  assert.equal(watchInboxEvent(opened.event, opened.transitionId).key, watchInboxEvent(again.event, again.transitionId).key);
+
+  const h = await fixture(t);
+  const spec = { ...watcherSpec, watchConfig: { version: 2, releases: [], pulls: [], tags: [], branches: [], repoPulls: ['get-bb/bb'] } };
+  const row = unwrap(await h.create(spec));
+  const pull = created => ({ number: 1, url: pullUrl, state: 'OPEN', headRefOid: head, reviewDecision: '', reviews: [],
+    statusCheckRollup: [], mergedAt: null, closedAt: null, createdAt: created, updatedAt: created });
+  h.sample(args => args[0] === 'pr' ? JSON.stringify(healthyPull) : JSON.stringify({
+    data: { repository: { pullRequests: { nodes: [] } } },
+  }));
+  await h.tick(row, 'run_base');
+  h.sample(args => args[0] === 'pr' ? JSON.stringify(healthyPull) : JSON.stringify({
+    data: { repository: { pullRequests: { nodes: [pull(new Date().toISOString())] } } },
+  }));
+  await h.tick(row, 'run_open');
+  const openedCount = () => h.db.prepare("SELECT COUNT(*) AS n FROM assistant_inbox_items WHERE title LIKE '%PR%' OR title LIKE '%pr%'").get().n;
+  const firstCount = openedCount();
+  h.sample(args => args[0] === 'pr' ? JSON.stringify(healthyPull) : JSON.stringify({
+    data: { repository: { pullRequests: { nodes: [] } } },
+  }));
+  await h.tick(row, 'run_leave');
+  h.sample(args => args[0] === 'pr' ? JSON.stringify({ ...healthyPull, headRefOid: 'b'.repeat(40) }) : JSON.stringify({
+    data: { repository: { pullRequests: { nodes: [{ ...pull(new Date().toISOString()), headRefOid: 'b'.repeat(40) }] } } },
+  }));
+  await h.tick(row, 'run_return');
+  assert.equal(openedCount(), firstCount);
+});
+
+test('R2-10 pause bar detail count and profile recovery distinction', async () => {
+  const bar = readFileSync('components/EmergencyPauseBar.tsx', 'utf8');
+  const editor = readFileSync('components/ProfileEditor.tsx', 'utf8');
+  assert.match(bar, /pauseGet', input: \{ detail: true \}/);
+  assert.match(bar, /activeCountUnavailable/);
+  assert.match(bar, /expectedStopFailuresRevision/);
+  assert.match(editor, /profileListUnavailable/);
+  assert.match(editor, /latest\.instructions === instructions/);
+  assert.match(editor, /profileDeleted/);
+  assert.match(editor, /profileChanged/);
+});
+
+test('R2-11 TTL boundaries, profile delete after pause, and 200-item bulk drift', async t => {
+  const h = await fixture(t);
+  const at = Date.now();
+  h.db.prepare(`INSERT INTO assistant_autonomy_receipts(request_id,request_hash,result_json,created_at) VALUES (?,?,?,?)`)
+    .run('ttl-receipt', 'hash', '{}', at);
+  pruneOperationalTables(h.db, at + 14 * day);
+  assert.ok(h.db.prepare('SELECT 1 FROM assistant_autonomy_receipts WHERE request_id=?').get('ttl-receipt'));
+  pruneOperationalTables(h.db, at + 15 * day);
+  assert.ok(h.db.prepare('SELECT 1 FROM assistant_autonomy_receipts WHERE request_id=?').get('ttl-receipt'));
+  pruneOperationalTables(h.db, at + 30 * day);
+  assert.ok(h.db.prepare('SELECT 1 FROM assistant_autonomy_receipts WHERE request_id=?').get('ttl-receipt'));
+  pruneOperationalTables(h.db, at + 31 * day);
+  assert.equal(h.db.prepare('SELECT 1 FROM assistant_autonomy_receipts WHERE request_id=?').get('ttl-receipt'), undefined);
+
+  const paused = await fixture(t);
+  const pausedRow = unwrap(await paused.create());
+  const first = unwrap(await paused.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true, stopRunning: false }));
+  unwrap(await paused.call('pauseSet', { requestId: rid(), expectedRevision: first.revision, paused: false }));
+  unwrap(await paused.call('deleteProfile', { id: assistantId, expectedProfileRevision: 0, confirm: true }));
+  assert.equal(paused.db.prepare('SELECT COUNT(*) AS n FROM assistant_profiles').get().n, 0);
+  assert.equal(unwrap(await paused.call('todayGet')).pause.unresumedCount, 0);
+  assert.equal(unwrap(await paused.call('pauseGet')).routines.length, 0);
+  assert.equal(paused.db.prepare('SELECT COUNT(*) AS n FROM assistant_pause_routines WHERE routine_id=?').get(pausedRow.routineId).n, 1);
+
+  const bulk = harness(t, { legacy: true });
+  await bulk.call('save', profileInput);
+  const many = Array.from({ length: 200 }, (_, i) => writeInboxItem(bulk.db, {
+    assistantId, source: 'watch', kind: 'event', key: 'r2-bulk-' + i, title: 'Bulk ' + i, evidence: 'x', importance: 'normal',
+  }, 1000 + i).item);
+  const snapshot = many.map(item => ({ itemId: item.id, expectedRevision: item.revision }));
+  const drifted = structuredClone(snapshot);
+  drifted.at(-1).expectedRevision++;
+  assert.equal((await bulk.call('inboxBulkResolve', { items: drifted })).code, 'SELECTION_MISMATCH');
+  assert.equal((await bulk.call('inboxBulkResolve', { items: [{ itemId: 'missing', expectedRevision: 0 }] })).code, 'SELECTION_MISMATCH');
+  bulk.db.prepare("UPDATE assistant_inbox_items SET status='resolved' WHERE id=?").run(many[0].id);
+  assert.equal((await bulk.call('inboxBulkResolve', { items: snapshot })).code, 'SELECTION_MISMATCH');
+  bulk.db.prepare("UPDATE assistant_inbox_items SET status='open' WHERE id=?").run(many[0].id);
+  bulk.db.prepare("UPDATE assistant_inbox_items SET importance='urgent', revision=revision+1 WHERE id=?").run(many[1].id);
+  assert.equal((await bulk.call('inboxBulkResolve', { items: snapshot })).code, 'SELECTION_MISMATCH');
+  bulk.db.prepare("UPDATE assistant_inbox_items SET importance='normal', revision=? WHERE id=?").run(many[1].revision, many[1].id);
+  assert.equal(unwrap(await bulk.call('inboxBulkResolve', { items: snapshot })).resolvedCount, 200);
 });

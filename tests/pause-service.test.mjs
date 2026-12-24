@@ -11,13 +11,15 @@ function seedRoutines(h) {
   const records = new Map();
   const changes = [];
   const projectId = h.root.projectId;
+  h.root.environmentId = 'env_root';
   function add(id, project, enabled = true) {
     const a = { id, projectId: project, name: id, enabled,
       origin: 'app', createdByThreadId: null, nextRunAt: null, lastRunAt: null, runCount: 0,
       lastRunStatus: null, lastRunThreadId: null, lastError: null, createdAt: 10, updatedAt: 10,
       trigger: { triggerType: 'schedule', cron: '0 9 * * *', timezone: 'UTC' },
       execution: { mode: 'agent', prompt: 'Прочитать сводку', providerId: 'codex', model: 'test-model',
-        reasoningLevel: 'medium', permissionMode: 'accept-edits', environment: { type: 'project-default' },
+        reasoningLevel: 'medium', permissionMode: 'accept-edits',
+        environment: { type: 'reuse', environmentId: 'env_root' },
         targetThreadId: h.root.id } };
     records.set(id, a);
     return a;

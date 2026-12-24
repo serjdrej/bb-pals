@@ -24,7 +24,7 @@ type PullState = Pull['state'];
 export type WatchEvent =
   | { kind: 'release' | 'tag'; object: ReleaseObject; evidence: { tag: string } }
   | { kind: 'branch_commits'; object: BranchObject; evidence: { from: string; to: string; count: number; subjects: string[] } }
-  | { kind: 'pr_opened'; object: PullObject; evidence: { head: string } }
+  | { kind: 'pr_opened'; object: PullObject; evidence: { head: string; createdAt?: string } }
   | { kind: 'merged'; object: PullObject; evidence: { from: PullState; to: 'MERGED' } }
   | { kind: 'closed'; object: PullObject; evidence: { from: PullState; to: 'CLOSED' } }
   | { kind: 'changes_requested'; object: PullObject; evidence: { reviewIds: string[] } }
@@ -66,7 +66,7 @@ export function watchInboxEvent(event: WatchEvent, transitionId: string, locale:
       });
       break;
     case 'pr_opened':
-      identity.push(event.evidence.head.toLowerCase());
+      identity.push(event.evidence.createdAt ?? '');
       evidence = serverText(locale, 'Head {head}', { head: event.evidence.head.toLowerCase() });
       break;
     case 'ci_failed': {

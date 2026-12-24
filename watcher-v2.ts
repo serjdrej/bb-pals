@@ -25,7 +25,7 @@ type BranchObject = RepoObject & { branch: string };
 export type V2Event =
   | { kind: 'tag'; evidence: { tag: string }; object: RepoObject }
   | { kind: 'branch_commits'; evidence: { from: string; to: string; count: number; subjects: string[] }; object: BranchObject }
-  | { kind: 'pr_opened'; evidence: { head: string }; object: PullObject }
+  | { kind: 'pr_opened'; evidence: { head: string; createdAt?: string }; object: PullObject }
   | { kind: 'merged'; evidence: { from: Pull['state']; to: 'MERGED' }; object: PullObject }
   | { kind: 'closed'; evidence: { from: Pull['state']; to: 'CLOSED' }; object: PullObject }
   | { kind: 'changes_requested'; evidence: { reviewIds: string[] }; object: PullObject }
@@ -273,7 +273,7 @@ export function compareRepoPulls(current: V2SnapshotMaps, previous: V2SnapshotMa
       if (!before) {
         if (after.state === 'OPEN' && after.createdAt && previousCheckedAt
           && Date.parse(after.createdAt) >= Math.floor(Date.parse(previousCheckedAt) / 1000) * 1000) {
-          events.push({ kind: 'pr_opened', evidence: { head: after.head }, object });
+          events.push({ kind: 'pr_opened', evidence: { head: after.head, ...(after.createdAt ? { createdAt: after.createdAt } : {}) }, object });
           const reviewIds = sortedUnique(after.changesRequested);
           if (reviewIds.length || after.reviewDecision === 'CHANGES_REQUESTED')
             events.push({ kind: 'changes_requested', evidence: { reviewIds }, object });

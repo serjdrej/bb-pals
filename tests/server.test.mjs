@@ -18,9 +18,13 @@ function scriptExecution(env) {
     workingDirectory: { type: 'automation-storage' }, ...(env ? { env } : {}) };
 }
 
-function agentExecution(targetThreadId) {
+function agentExecution(targetThreadId, environment = { type: 'reuse', environmentId: 'env_root' }) {
   return { mode: 'agent', prompt: 'Review', providerId: 'codex', model: 'test-model', reasoningLevel: 'medium',
-    permissionMode: 'auto', ...(targetThreadId ? { targetThreadId } : {}), environment: { type: 'project-default' } };
+    permissionMode: 'auto', ...(targetThreadId ? { targetThreadId } : {}), environment };
+}
+
+function archivedRoot() {
+  return makeThread('thr_archived_root', { archivedAt: 1, environmentId: 'env_root' });
 }
 
 function automationRecord(id, projectId = 'proj_test', patch = {}) {
@@ -1181,7 +1185,7 @@ test('detachDeletedRoot unbinds a gone root and refuses a live one', async t => 
 test('deleteProfile refuses when a routine automation was manually repointed to another thread', async t => {
   const record = automationRecord('auto_rep', 'proj_test', { execution: agentExecution('thr_other') });
   const deletes = [];
-  const h = harness(t, { legacy: true, rpcReplies: {
+  const h = harness(t, { legacy: true, rows: [archivedRoot()], rpcReplies: {
     'automations/automations_get': async () => record,
     'automations/automations_delete': async ({ input }) => { deletes.push(input); return { ok: true }; },
   } });
@@ -1211,7 +1215,7 @@ test('deleteProfile refuses while a legacy-bound automation exists (detach first
 
 test('deleteProfile aborts and preserves local state when the external automation delete fails', async t => {
   const record = automationRecord('auto_del', 'proj_test', { execution: agentExecution('thr_archived_root') });
-  const h = harness(t, { legacy: true, rpcReplies: {
+  const h = harness(t, { legacy: true, rows: [archivedRoot()], rpcReplies: {
     'automations/automations_get': async () => record,
     'automations/automations_pause': async () => { record.enabled = false; return record; },
     'automations/automations_delete': async () => { throw Object.assign(new Error('server error'), { status: 500 }); },
@@ -1244,7 +1248,7 @@ test('deleteProfile retries cleanly after a transient automation delete failure'
   let failDelete = true;
   const calls = [];
   let alive = true;
-  const h = harness(t, { legacy: true,
+  const h = harness(t, { legacy: true, rows: [archivedRoot()],
     sdk: { projects: { list: async () => [{ id: 'proj_test' }] } },
     rpcReplies: {
     'automations/automations_get': async () => {
@@ -1279,7 +1283,7 @@ test('deleteProfile retries cleanly after a transient automation delete failure'
 test('deleteProfile validates every routine before any external mutation', async t => {
   const record = automationRecord('auto_first', 'proj_test', { execution: agentExecution('thr_archived_root') });
   const mutations = [];
-  const h = harness(t, { legacy: true, rpcReplies: {
+  const h = harness(t, { legacy: true, rows: [archivedRoot()], rpcReplies: {
     'automations/automations_get': async () => record,
     'automations/automations_delete': async ({ input }) => { mutations.push(['delete', input.automationId]); return { ok: true }; },
     'automations/automations_pause': async ({ input }) => { mutations.push(['pause', input.automationId]); return record; },

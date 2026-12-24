@@ -67,7 +67,19 @@ export type CacheEntry = {
   problem: 'paused' | 'failed' | null;
   enabled: boolean;
   lastRunStatus: RunView['status'] | null;
+  missing?: boolean;
 };
+
+export function managedRitualBound(
+  a: AutomationDetail,
+  root: { id: string; projectId: string; environmentId?: string | null },
+  projectId: string | null,
+) {
+  if (!projectId || a.projectId !== projectId || root.projectId !== projectId) return false;
+  if (a.execution.mode !== 'agent' || a.execution.targetThreadId !== root.id) return false;
+  const environment = a.execution.environment;
+  return environment?.type === 'reuse' && !!root.environmentId && environment.environmentId === root.environmentId;
+}
 
 export type PauseSnap = { routineId: string; pauseResult: string; resumedAt: number | null; pausedFingerprint: string | null };
 
@@ -158,8 +170,8 @@ export type RecipientGate = (row: HealthRow, a: AutomationDetail) => Promise<boo
 export async function refreshHealthCache(rows: HealthRow[], adapter: Adapter, pauseSnaps: PauseSnap[], now: number,
   executionDrift: (row: HealthRow, a: AutomationDetail) => Promise<boolean | null>,
   recipientOk: RecipientGate = async () => false,
-  currentRevision: (row: HealthRow) => number | undefined = row => row.revision) {
-  const entries = new Map<string, CacheEntry>();
+  liveRevisions?: () => Map<string, number>) {
+  const measured = new Map<string, CacheEntry>();
   const snaps = new Map(pauseSnaps.filter(row => row.resumedAt === null).map(row => [row.routineId, row]));
   const projects = [...new Set(rows.flatMap(row => row.projectId && row.automationId ? [row.projectId] : []))];
   const listed = new Map<string, AutomationDetail[] | 'unavailable'>();
@@ -173,19 +185,12 @@ export async function refreshHealthCache(rows: HealthRow[], adapter: Adapter, pa
     }));
   }
   const pendingGet: HealthRow[] = [];
-  const publish = (row: HealthRow, entry: CacheEntry) => {
-    if (currentRevision(row) !== row.revision) {
-      entries.set(cacheKey(row.assistantId, row.routineId), {
-        bindingKey: bindingKey(row), check: uncheckedCheck(row), name: row.name, nextRunAt: null,
-        hasSchedule: false, problem: null, enabled: row.enabled === 1, lastRunStatus: null,
-      });
-      return;
-    }
-    entries.set(cacheKey(row.assistantId, row.routineId), entry);
+  const remember = (row: HealthRow, entry: CacheEntry) => {
+    measured.set(cacheKey(row.assistantId, row.routineId), entry);
   };
   for (const row of rows) {
     if (!row.projectId || !row.automationId || row.state !== 'ready') {
-      publish(row, {
+      remember(row, {
         bindingKey: bindingKey(row), check: uncheckedCheck(row, row.state === 'ready' ? 'unchecked' : 'unchecked'),
         name: row.name, nextRunAt: null, hasSchedule: false, problem: null, enabled: row.enabled === 1, lastRunStatus: null,
       });
@@ -193,36 +198,50 @@ export async function refreshHealthCache(rows: HealthRow[], adapter: Adapter, pa
     }
     const list = listed.get(row.projectId);
     if (list === 'unavailable' || list === undefined) {
-      publish(row, unavailableEntry(row, now));
+      remember(row, unavailableEntry(row, now));
       continue;
     }
     const actual = list.find(item => item.id === row.automationId && item.projectId === row.projectId);
     if (!actual) {
-      publish(row, missingEntry(row, now));
+      remember(row, missingEntry(row, now));
       continue;
     }
     if ('problem' in actual) {
-      publish(row, unavailableEntry(row, now));
+      remember(row, unavailableEntry(row, now));
       continue;
     }
     if (!hasFullExecution(actual)) pendingGet.push(row);
-    else publish(row, await measuredEntry(row, actual, snaps.get(row.routineId), now, executionDrift, recipientOk, 'full'));
+    else remember(row, await measuredEntry(row, actual, snaps.get(row.routineId), now, executionDrift, recipientOk, 'full'));
   }
   for (let start = 0; start < pendingGet.length; start += 3) {
     await Promise.all(pendingGet.slice(start, start + 3).map(async row => {
       try {
         const actual = await adapter.get({ projectId: row.projectId!, automationId: row.automationId! });
         if ('problem' in actual) {
-          publish(row, unavailableEntry(row, now));
+          remember(row, unavailableEntry(row, now));
           return;
         }
-        publish(row, await measuredEntry(row, actual, snaps.get(row.routineId), now, executionDrift, recipientOk,
+        remember(row, await measuredEntry(row, actual, snaps.get(row.routineId), now, executionDrift, recipientOk,
           hasFullExecution(actual) ? 'full' : 'summary'));
       } catch (error) {
         const code = error instanceof WatchFault ? error.code : 'UNAVAILABLE';
-        publish(row, code === 'NOT_FOUND' ? missingEntry(row, now) : unavailableEntry(row, now));
+        remember(row, code === 'NOT_FOUND' ? missingEntry(row, now) : unavailableEntry(row, now));
       }
     }));
+  }
+  const live = liveRevisions?.();
+  const entries = new Map<string, CacheEntry>();
+  for (const row of rows) {
+    const key = cacheKey(row.assistantId, row.routineId);
+    const entry = measured.get(key);
+    if (live && live.get(row.routineId) !== row.revision) {
+      entries.set(key, {
+        bindingKey: bindingKey(row), check: uncheckedCheck(row), name: row.name, nextRunAt: null,
+        hasSchedule: false, problem: null, enabled: row.enabled === 1, lastRunStatus: null,
+      });
+      continue;
+    }
+    if (entry) entries.set(key, entry);
   }
   return entries;
 }
@@ -240,10 +259,7 @@ function unavailableEntry(row: HealthRow, now: number): CacheEntry {
 }
 
 function missingEntry(row: HealthRow, now: number): CacheEntry {
-  return {
-    ...unavailableEntry(row, now),
-    check: { ...unavailableEntry(row, now).check, configAligned: 'unavailable', checkDepth: 'none' },
-  };
+  return { ...unavailableEntry(row, now), missing: true };
 }
 
 export async function measuredEntry(row: HealthRow, a: AutomationDetail, snap: PauseSnap | undefined, now: number,
@@ -296,8 +312,9 @@ export function isHealthy(row: HealthRow, check: RoutineCheck) {
     && check.localEnabled === true && check.externalEnabled === true && check.lastOutcome !== 'failed';
 }
 
-export function healthFromCheck(check: RoutineCheck, state: string): 'CONFLICT' | 'UNAVAILABLE' | 'NOT_FOUND' | null {
+export function healthFromCheck(check: RoutineCheck, state: string, missing = false): 'CONFLICT' | 'UNAVAILABLE' | 'NOT_FOUND' | null {
   if (state !== 'ready') return null;
+  if (missing) return 'NOT_FOUND';
   if (check.configAligned === 'conflict') return 'CONFLICT';
   if (check.configAligned === 'unavailable' && check.checkDepth === 'none' && check.externalEnabled === null
     && check.externalVersion === null && check.checkedAt !== null) return 'UNAVAILABLE';

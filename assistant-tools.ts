@@ -11,7 +11,7 @@ import { maxStateMemoryBlocks, maxStateMemoryChars, stateMemoryKeyPattern, type 
 import type { ThreadRoleInput, ThreadRole } from './thread-roles.ts';
 import { cachedWorkPr, lastReport, resultLaunch, type Candidate, type WorkLaunch } from './work-results.ts';
 import type { RoutineExternal } from './today-service.ts';
-import { loadHealthRows, type RoutineCheck } from './routine-health.ts';
+import { healthFromCheck, loadHealthRows, type CacheEntry, type RoutineCheck } from './routine-health.ts';
 import { effectiveInboxStatus, effectiveOpenSql, effectiveSnoozedSql } from './inbox-status.ts';
 
 import { rootToolNames } from './work-roles.ts';
@@ -23,7 +23,8 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
   memory: ReturnType<typeof memoryService>, evaluate: (items: PushItem[]) => Promise<void>, getLocale = defaultServerLocale,
   cachedRoutine: (assistantId: string, routineId: string, row?: import('./routine-health.ts').HealthRow) => RoutineExternal | undefined = () => undefined,
   invalidate: Invalidate = tags => bb.rpc.experimental_invalidate(tags),
-  cachedCheck: (assistantId: string, routineId: string, row?: import('./routine-health.ts').HealthRow) => RoutineCheck | undefined = () => undefined) {
+  cachedCheck: (assistantId: string, routineId: string, row?: import('./routine-health.ts').HealthRow) => RoutineCheck | undefined = () => undefined,
+  cachedEntry: (assistantId: string, routineId: string, row?: import('./routine-health.ts').HealthRow) => CacheEntry | undefined = () => undefined) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_tool_writes (root TEXT NOT NULL, at INTEGER NOT NULL)');
   const text = serverTranslator(getLocale);
   const presentation = (pending: string, completed: string) => ({
@@ -86,12 +87,16 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
       .map(row => {
         const check = cachedCheck(assistantId, row.routineId, row);
         const cached = cachedRoutine(assistantId, row.routineId, row);
-        const actual = cached && cached !== 'unavailable' ? cached : null;
+        const entry = cachedEntry(assistantId, row.routineId, row);
+        const actual = cached && cached !== 'unavailable' && cached !== 'missing' ? cached : null;
         const enabled = check?.externalEnabled ?? actual?.enabled ?? row.enabled === 1;
-        const health = check?.configAligned === 'unavailable' || cached === 'unavailable' ? 'UNAVAILABLE'
+        const health = healthFromCheck(check ?? { routineId: row.routineId, hasSchedule: null, localEnabled: null,
+          externalEnabled: null, configAligned: 'unchecked', checkedAt: null, checkDepth: 'none', lastOutcome: null,
+          lastTick: row.lastTick, externalVersion: null, changedFields: [], executionDrift: null }, row.state, !!entry?.missing || cached === 'missing')
+          ?? (check?.configAligned === 'unavailable' || cached === 'unavailable' ? 'UNAVAILABLE'
           : check?.configAligned === 'conflict' ? 'CONFLICT'
           : row.state === 'uncertain' ? 'ROUTINE_UNCERTAIN'
-          : row.state === 'failed' ? 'UNBOUND' : null;
+          : row.state === 'failed' ? 'UNBOUND' : null);
         return { id: row.routineId, kind: row.kind, name: actual?.name ?? row.name, enabled, state: row.state,
           health, lastRunStatus: check?.lastOutcome ?? actual?.lastRunStatus ?? null };
       });
