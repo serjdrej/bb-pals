@@ -186,7 +186,6 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   const snapshots = db.prepare('SELECT * FROM assistant_watcher_state WHERE routine_id=?');
   const readProfile = db.prepare('SELECT root_thread_id FROM assistant_profiles WHERE id=?');
   type HealthPass = {
-    depth: number;
     profiles: Map<string, { root_thread_id: string | null }>;
     roots: Map<string, Promise<Thread | null>>;
     boundRoots: Map<string, Promise<Thread | null>>;
@@ -197,13 +196,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     pendingOps: Map<string, Operation>;
     failedResults: Map<string, string>;
   };
-  let healthPass: HealthPass | null = null;
 
-  function beginHealthPass() {
-    if (healthPass) {
-      healthPass.depth++;
-      return;
-    }
+  function createHealthPass(): HealthPass {
     const profiles = new Map((db.prepare('SELECT id, root_thread_id FROM assistant_profiles').all() as
       { id: string; root_thread_id: string | null }[]).map(row => [row.id, { root_thread_id: row.root_thread_id }]));
     const epoch = readGlobalAutonomy(db).epoch;
@@ -219,21 +213,14 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       { routineId: string; resultJson: string }[]) {
       if (!failedResults.has(row.routineId)) failedResults.set(row.routineId, row.resultJson);
     }
-    healthPass = {
-      depth: 1, profiles, roots: new Map(), boundRoots: new Map(), options: new Map(), providers: new Map(),
+    return {
+      profiles, roots: new Map(), boundRoots: new Map(), options: new Map(), providers: new Map(),
       pause, routines, pendingOps, failedResults,
     };
   }
 
-  function endHealthPass() {
-    if (!healthPass) return;
-    if (--healthPass.depth <= 0) healthPass = null;
-  }
-
-  async function withHealthPass<T>(action: () => Promise<T>): Promise<T> {
-    beginHealthPass();
-    try { return await action(); }
-    finally { endHealthPass(); }
+  async function withHealthPass<T>(action: (pass: HealthPass) => Promise<T>): Promise<T> {
+    return action(createHealthPass());
   }
   const ownerOfPair = db.prepare('SELECT id, assistant_id FROM assistant_routines WHERE project_id=? AND automation_id=?');
   const notify = (id: string) => invalidate(['routines', id]);
@@ -241,8 +228,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   const unfinished = (id: string) => pending.get(id) as Operation | undefined;
   const watcherState = (id: string) => snapshots.get(id) as WatchState;
 
-  function profile(id: string) {
-    const row = healthPass?.profiles.get(id) ?? readProfile.get(id) as { root_thread_id: string | null } | undefined;
+  function profile(id: string, pass?: HealthPass | null) {
+    const row = pass?.profiles.get(id) ?? readProfile.get(id) as { root_thread_id: string | null } | undefined;
     if (!row) throw new WatchFault('NOT_FOUND');
     return row;
   }
@@ -253,8 +240,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     return row;
   }
 
-  function cachedOwned(key: Key) {
-    const row = healthPass?.routines.get(key.routineId);
+  function cachedOwned(key: Key, pass?: HealthPass | null) {
+    const row = pass?.routines.get(key.routineId);
     if (row && row.assistant_id === key.assistantId) return row;
     return owned(key);
   }
@@ -272,50 +259,50 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       throw new WatchFault('ALREADY_BOUND');
   }
 
-  async function root(assistantId: string) {
-    if (healthPass) {
-      let pending = healthPass.roots.get(assistantId);
+  async function root(assistantId: string, pass?: HealthPass | null) {
+    if (pass) {
+      let pending = pass.roots.get(assistantId);
       if (!pending) {
-        pending = readRoot(assistantId);
-        healthPass.roots.set(assistantId, pending);
+        pending = readRoot(assistantId, pass);
+        pass.roots.set(assistantId, pending);
       }
       return pending;
     }
     return readRoot(assistantId);
   }
 
-  async function readRoot(assistantId: string) {
-    const id = profile(assistantId).root_thread_id;
+  async function readRoot(assistantId: string, pass?: HealthPass | null) {
+    const id = profile(assistantId, pass).root_thread_id;
     if (!id) return null;
     let thread;
     try { thread = await bb.sdk.threads.get({ threadId: id }); }
     catch { throw new WatchFault('UNAVAILABLE', 'Исходный чат недоступен.'); }
-    if (profile(assistantId).root_thread_id !== id || thread.id !== id || thread.deletedAt != null ||
+    if (profile(assistantId, pass).root_thread_id !== id || thread.id !== id || thread.deletedAt != null ||
       thread.parentThreadId != null || thread.sourceThreadId != null)
       throw new WatchFault('TARGET_CHANGED');
     if (thread.archivedAt != null) throw new WatchFault('FORBIDDEN', 'Помощник в архиве.');
     const owners = await confirmedRoots([thread]).catch(() => { throw new WatchFault('UNAVAILABLE'); });
-    if (owners.get(assistantId)?.id !== id || profile(assistantId).root_thread_id !== id)
+    if (owners.get(assistantId)?.id !== id || profile(assistantId, pass).root_thread_id !== id)
       throw new WatchFault('TARGET_CHANGED');
     return thread;
   }
 
-  async function defaultExecutionOptions(threadId: string) {
-    if (!healthPass) return bb.sdk.threads.defaultExecutionOptions({ threadId });
-    let pending = healthPass.options.get(threadId);
+  async function defaultExecutionOptions(threadId: string, pass?: HealthPass | null) {
+    if (!pass) return bb.sdk.threads.defaultExecutionOptions({ threadId });
+    let pending = pass.options.get(threadId);
     if (!pending) {
       pending = bb.sdk.threads.defaultExecutionOptions({ threadId });
-      healthPass.options.set(threadId, pending);
+      pass.options.set(threadId, pending);
     }
     return pending;
   }
 
-  async function listProviders(environmentId: string) {
-    if (!healthPass) return bb.sdk.providers.list({ environmentId });
-    let pending = healthPass.providers.get(environmentId);
+  async function listProviders(environmentId: string, pass?: HealthPass | null) {
+    if (!pass) return bb.sdk.providers.list({ environmentId });
+    let pending = pass.providers.get(environmentId);
     if (!pending) {
       pending = bb.sdk.providers.list({ environmentId });
-      healthPass.providers.set(environmentId, pending);
+      pass.providers.set(environmentId, pending);
     }
     return pending;
   }
@@ -347,9 +334,9 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
 
   function view(row: StoredRoutine, a: AutomationDetail | null = null,
     health: RoutineView['health'] = null, showPending = true, syncAvailable = false, check?: RoutineView['check'],
-    pendingOp?: Operation | null, failedResult?: string | null): RoutineView {
+    pendingOp?: Operation | null, failedResult?: string | null, pass?: HealthPass | null): RoutineView {
     const op = showPending ? (pendingOp === undefined
-      ? (healthPass ? healthPass.pendingOps.get(row.id) : unfinished(row.id))
+      ? (pass ? pass.pendingOps.get(row.id) : unfinished(row.id))
       : pendingOp ?? undefined) : undefined;
     const spec = specOf(row);
     const actions: RoutineView['actions'] = [];
@@ -369,8 +356,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     }
     const lastFailure = row.state === 'failed'
       ? (failedResult !== undefined ? (failedResult ? { result_json: failedResult } : undefined)
-        : healthPass?.failedResults.has(row.id) ? { result_json: healthPass.failedResults.get(row.id)! }
-        : healthPass ? undefined
+        : pass?.failedResults.has(row.id) ? { result_json: pass.failedResults.get(row.id)! }
+        : pass ? undefined
         : db.prepare(`SELECT result_json FROM assistant_routine_ops WHERE routine_id=?
       AND state='done' AND action IN ('create','attach') ORDER BY updated_at DESC,rowid DESC LIMIT 1`)
           .get(row.id) as { result_json: string } | undefined)
@@ -388,8 +375,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     };
   }
 
-  function pauseSnap(routineId: string): PauseSnap | undefined {
-    if (healthPass) return healthPass.pause.get(routineId);
+  function pauseSnap(routineId: string, pass?: HealthPass | null): PauseSnap | undefined {
+    if (pass) return pass.pause.get(routineId);
     const epoch = readGlobalAutonomy(db).epoch;
     return db.prepare(`SELECT routine_id AS routineId, pause_result AS pauseResult, resumed_at AS resumedAt,
       paused_fingerprint AS pausedFingerprint FROM assistant_pause_routines
@@ -418,7 +405,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       throw new WatchFault('CONFLICT');
   }
 
-  function assertSyncNonSyncedBaseline(row: StoredRoutine, spec: RoutineSpec, a: AutomationDetail) {
+  function assertSyncNonSyncedBaseline(row: StoredRoutine, spec: RoutineSpec, a: AutomationDetail, desired: AgentExecution) {
     if (!row.external_fingerprint || spec.kind !== 'ritual' || a.execution.mode !== 'agent') return;
     const baseline = row.external_fingerprint;
     if (fingerprint(a) === baseline) return;
@@ -427,21 +414,23 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       execution: { ...a.execution, prompt: spec.prompt },
     };
     if (fingerprint(accounted) === baseline) return;
-    for (const permissionMode of ['accept-edits', 'auto', 'full'] as const) {
-      const trial = { ...accounted, execution: { ...accounted.execution, permissionMode } };
-      if (fingerprint(trial) !== baseline) continue;
-      if (permissionMode !== a.execution.permissionMode) throw new WatchFault('CONFLICT');
-      return;
-    }
+    const restoredExecution = {
+      ...accounted.execution, providerId: desired.providerId, model: desired.model,
+      reasoningLevel: normalizedReasoningLevel(desired.reasoningLevel),
+      ...(desired.serviceTier ? { serviceTier: desired.serviceTier } : {}),
+    };
+    if (!desired.serviceTier) delete (restoredExecution as { serviceTier?: string }).serviceTier;
+    if (fingerprint({ ...accounted, execution: restoredExecution }) === baseline) return;
+    throw new WatchFault('CONFLICT');
   }
 
   function externalVersionOf(a: AutomationDetail) {
     return hash([fingerprint(a), a.createdAt, a.updatedAt]);
   }
 
-  async function recipientVerified(row: StoredRoutine, a: AutomationDetail) {
+  async function recipientVerified(row: StoredRoutine, a: AutomationDetail, pass?: HealthPass | null) {
     try {
-      await checkRecipient(row, a, row.kind === 'ritual');
+      await checkRecipient(row, a, row.kind === 'ritual', pass);
       return true;
     } catch {
       return false;
@@ -453,12 +442,12 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   }
 
   async function refreshView(row: StoredRoutine, detail = false, pendingOp?: Operation | null, failedResult?: string | null,
-    live = true) {
+    live = true, pass?: HealthPass | null, showPending = true) {
     const target = pair(row);
-    const latest = () => (live ? owned : cachedOwned)({ assistantId: row.assistant_id, routineId: row.id });
+    const latest = () => (live ? owned : (key: Key) => cachedOwned(key, pass))({ assistantId: row.assistant_id, routineId: row.id });
     const withCheck = (current: StoredRoutine, a: AutomationDetail | null, health: RoutineView['health'],
-      check?: RoutineView['check'], sync = false) => view(current, a, health, true, sync, detail ? check : undefined,
-        pendingOp, failedResult);
+      check?: RoutineView['check'], sync = false) => view(current, a, health, showPending, sync, detail ? check : undefined,
+        pendingOp, failedResult, pass);
     if (!target || !row.project_id || row.state !== 'ready') {
       return withCheck(row, null, null, uncheckedCheck(healthOf(row)));
     }
@@ -468,9 +457,9 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if (current.revision !== row.revision || current.state !== row.state)
         return withCheck(current, null, null, uncheckedCheck(healthOf(current)));
       if (!a) return withCheck(current, null, 'NOT_FOUND', uncheckedCheck(healthOf(current), 'unavailable', now()));
-      const measured = await measuredEntry(healthOf(current), a, pauseSnap(current.id), now(),
-        (_healthRow, automation) => ritualExecutionDrift(current, automation),
-        async (_healthRow, automation) => recipientVerified(current, automation), 'full');
+      const measured = await measuredEntry(healthOf(current), a, pauseSnap(current.id, pass), now(),
+        (_healthRow, automation) => ritualExecutionDrift(current, automation, pass),
+        async (_healthRow, automation) => recipientVerified(current, automation, pass), 'full');
       const after = latest();
       if (after.revision !== current.revision || after.state !== current.state)
         return withCheck(after, null, null, uncheckedCheck(healthOf(after)));
@@ -616,18 +605,19 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
 
   type AgentExecution = Extract<AutomationExecution, { mode: 'agent' }>;
 
-  async function ritualExecution(row: StoredRoutine, spec: Extract<RoutineSpec, { kind: 'ritual' }>): Promise<AgentExecution | null> {
-    const thread = await root(row.assistant_id);
+  async function ritualExecution(row: StoredRoutine, spec: Extract<RoutineSpec, { kind: 'ritual' }>,
+    pass?: HealthPass | null): Promise<AgentExecution | null> {
+    const thread = await root(row.assistant_id, pass);
     if (!thread) return null;
     if (thread.projectId !== row.project_id) throw new WatchFault('TARGET_CHANGED');
     if (!thread.environmentId) return null;
     const [options, providers] = await Promise.all([
-      defaultExecutionOptions(thread.id),
-      listProviders(thread.environmentId),
+      defaultExecutionOptions(thread.id, pass),
+      listProviders(thread.environmentId, pass),
     ]).catch(() => {
       throw new WatchFault('UNAVAILABLE', 'Параметры исполнения исходного чата недоступны.');
     });
-    if (profile(row.assistant_id).root_thread_id !== thread.id) throw new WatchFault('TARGET_CHANGED');
+    if (profile(row.assistant_id, pass).root_thread_id !== thread.id) throw new WatchFault('TARGET_CHANGED');
     if (!options?.model || !thread.providerId) return null;
     const provider = providers.find(provider => provider.id === thread.providerId);
     if (!provider?.available) throw new WatchFault('UNAVAILABLE', 'Провайдер исходного чата недоступен в его окружении.');
@@ -640,11 +630,11 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       environment: { type: 'reuse', environmentId: thread.environmentId }, targetThreadId: thread.id };
   }
 
-  async function ritualExecutionDrift(row: StoredRoutine, a: AutomationDetail): Promise<boolean | null> {
+  async function ritualExecutionDrift(row: StoredRoutine, a: AutomationDetail, pass?: HealthPass | null): Promise<boolean | null> {
     const spec = specOf(row);
     if (spec?.kind !== 'ritual' || a.execution.mode !== 'agent') return false;
     try {
-      const desired = await ritualExecution(row, spec);
+      const desired = await ritualExecution(row, spec, pass);
       if (!desired) return false;
       const environment = a.execution.environment;
       const environmentDrift = environment?.type !== 'reuse' || desired.environment.type !== 'reuse'
@@ -660,43 +650,43 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     }
   }
 
-  async function readBoundRoot(assistantId: string) {
-    if (healthPass) {
-      let pending = healthPass.boundRoots.get(assistantId);
+  async function readBoundRoot(assistantId: string, pass?: HealthPass | null) {
+    if (pass) {
+      let pending = pass.boundRoots.get(assistantId);
       if (!pending) {
-        pending = readBoundRootUncached(assistantId);
-        healthPass.boundRoots.set(assistantId, pending);
+        pending = readBoundRootUncached(assistantId, pass);
+        pass.boundRoots.set(assistantId, pending);
       }
       return pending;
     }
     return readBoundRootUncached(assistantId);
   }
 
-  async function readBoundRootUncached(assistantId: string) {
-    const id = profile(assistantId).root_thread_id;
+  async function readBoundRootUncached(assistantId: string, pass?: HealthPass | null) {
+    const id = profile(assistantId, pass).root_thread_id;
     if (!id) return null;
     let thread;
     try { thread = await bb.sdk.threads.get({ threadId: id }); }
     catch { throw new WatchFault('UNAVAILABLE', 'Исходный чат недоступен.'); }
-    if (profile(assistantId).root_thread_id !== id || thread.id !== id || thread.deletedAt != null ||
+    if (profile(assistantId, pass).root_thread_id !== id || thread.id !== id || thread.deletedAt != null ||
       thread.parentThreadId != null || thread.sourceThreadId != null)
       throw new WatchFault('TARGET_CHANGED');
     return thread;
   }
 
-  async function checkRecipient(row: StoredRoutine, a: AutomationDetail, requireActiveRoot: boolean) {
+  async function checkRecipient(row: StoredRoutine, a: AutomationDetail, requireActiveRoot: boolean, pass?: HealthPass | null) {
     if (row.kind === 'watcher') {
       if (!ownedScript(a, row.id)) throw new WatchFault('TARGET_CHANGED');
-      if (requireActiveRoot) await root(row.assistant_id);
+      if (requireActiveRoot) await root(row.assistant_id, pass);
       return;
     }
-    const thread = requireActiveRoot ? await root(row.assistant_id) : null;
-    const threadId = thread?.id ?? profile(row.assistant_id).root_thread_id;
+    const thread = requireActiveRoot ? await root(row.assistant_id, pass) : null;
+    const threadId = thread?.id ?? profile(row.assistant_id, pass).root_thread_id;
     if (!threadId || (recipient(a) !== undefined && recipient(a) !== threadId) ||
       (row.kind === 'ritual' && (a.execution.mode !== 'agent' || a.execution.targetThreadId !== threadId)))
       throw new WatchFault('TARGET_CHANGED');
     if (row.kind === 'ritual') {
-      const expected = thread ?? await readBoundRoot(row.assistant_id);
+      const expected = thread ?? await readBoundRoot(row.assistant_id, pass);
       if (!expected || !managedRitualBound(a, expected, row.project_id)) throw new WatchFault('TARGET_CHANGED');
     }
   }
@@ -712,11 +702,16 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
   async function executeSteps(target: WatchTarget, steps: Step[], check?: (a: AutomationDetail) => Promise<void>,
     gate?: { expectedExternalVersion?: string; persist?: () => void }) {
     let a = await findAutomation(target);
-    const initial = a ? fingerprint(a) : null;
-    // A retry may observe the outcome of any previously submitted step.
-    let completedThrough = steps.length - 1;
-    while (completedThrough >= 0 && steps[completedThrough].after !== initial) completedThrough--;
-    for (const step of steps.slice(completedThrough + 1)) {
+    const pending = gate?.expectedExternalVersion
+      ? steps.filter(step => !(step.issued && a && fingerprint(a) === step.after))
+      : (() => {
+        const initial = a ? fingerprint(a) : null;
+        // A retry may observe the outcome of any previously submitted step.
+        let completedThrough = steps.length - 1;
+        while (completedThrough >= 0 && steps[completedThrough].after !== initial) completedThrough--;
+        return steps.slice(completedThrough + 1);
+      })();
+    for (const step of pending) {
       if (step.issued && a && fingerprint(a) === step.after) continue;
       if (!a || step.before !== fingerprint(a)) throw new WatchFault('CONFLICT');
       const m = step.mutation;
@@ -724,7 +719,6 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if (gate?.expectedExternalVersion) {
         const current = await findAutomation(target);
         if (!current) throw new WatchFault('NOT_FOUND');
-        if (check) await check(current);
         if (step.issued) {
           if (fingerprint(current) === step.after) {
             a = current;
@@ -733,11 +727,11 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
           if (externalVersionOf(current) !== gate.expectedExternalVersion) throw new WatchFault('CONFLICT');
         } else {
           if (externalVersionOf(current) !== gate.expectedExternalVersion) throw new WatchFault('CONFLICT');
+          if (fingerprint(current) !== step.before) throw new WatchFault('CONFLICT');
           step.issued = true;
           gate.persist?.();
         }
         a = current;
-        if (step.before !== fingerprint(a)) throw new WatchFault('CONFLICT');
       }
       if (m.type === 'enable' && m.enabled && readGlobalAutonomy(db).paused)
         throw new WatchFault('BUSY', 'Сначала снимите общую паузу.');
@@ -907,7 +901,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         if (!provider?.available) throw new WatchFault('UNAVAILABLE', 'Провайдер исходного чата недоступен в его окружении.');
         if (!provider.capabilities.permissionModes.includes(currentExecution.permissionMode))
           throw new WatchFault('INVALID_AUTOMATION', 'Провайдер не поддерживает режим разрешений исходного чата.');
-        assertSyncNonSyncedBaseline(row, existing, a);
+        assertSyncNonSyncedBaseline(row, existing, a, desired);
         const agent = { providerId: desired.providerId, model: desired.model, reasoningLevel: desired.reasoningLevel,
           serviceTier: desired.serviceTier ?? null };
         const execution = { ...currentExecution, providerId: desired.providerId, model: desired.model,
@@ -992,7 +986,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       const issued = (intent.steps ?? []).some(step => step.issued) || intent.phase === 'issued';
       if (issued) {
         if (!applied && externalVersionOf(current) !== expected) throw new WatchFault('CONFLICT');
-      } else if (externalVersionOf(current) !== expected) {
+      } else if (externalVersionOf(current) !== expected || (applied && (intent.steps ?? []).some(step => !step.issued))) {
         throw new WatchFault('CONFLICT');
       }
       if (!intent.steps?.length) {
@@ -1038,7 +1032,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if ((intent.action === 'sync' || intent.action === 'reconcile') && intent.localApplied) {
         const latest = readRoutine(db, op.routine_id);
         if (!latest) throw new WatchFault('NOT_FOUND');
-        const refreshed = await refreshView(latest);
+        const refreshed = await refreshView(latest, false, null, undefined, true, undefined, false);
         tx(() => markDone(operation(op.request_id)!, expose(refreshed)));
         return refreshed as T;
       }
@@ -1048,7 +1042,7 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if (intent.action === 'sync' || intent.action === 'reconcile') {
         const latest = readRoutine(db, op.routine_id);
         if (latest) {
-          const refreshed = await refreshView(latest);
+          const refreshed = await refreshView(latest, false, null, undefined, true, undefined, false);
           tx(() => markDone(operation(op.request_id)!, expose(refreshed)));
           return refreshed as T;
         }
@@ -1614,26 +1608,30 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     },
     activateSeed,
     async list({ assistantId, detail }: RpcInput<'routineList'>) {
-      return withHealthPass(async () => {
-        profile(assistantId);
+      return withHealthPass(async pass => {
+        profile(assistantId, pass);
         const rows = db.prepare("SELECT * FROM assistant_routines WHERE assistant_id=? AND state NOT IN ('detached','deleted') ORDER BY created_at,id")
           .all(assistantId) as StoredRoutine[];
-        const pendingOps = healthPass?.pendingOps ?? new Map<string, Operation>();
-        const failedResults = healthPass?.failedResults ?? new Map<string, string>();
+        const pendingOps = pass.pendingOps;
+        const failedResults = pass.failedResults;
         const views = [];
         for (const row of rows) views.push(await refreshView(row, detail === true, pendingOps.get(row.id) ?? null,
-          row.state === 'failed' ? failedResults.get(row.id) ?? null : undefined, false));
-        const live = new Map((db.prepare('SELECT id AS routineId, revision, state FROM assistant_routines WHERE assistant_id=?')
-          .all(assistantId) as { routineId: string; revision: number; state: string }[]).map(item => [item.routineId, item]));
-        for (let index = 0; index < views.length; index++) {
-          const current = live.get(views[index].routineId);
-          if (current && (current.revision !== views[index].revision || current.state !== views[index].state)) {
-            const latest = readRoutine(db, views[index].routineId);
-            if (latest) views[index] = await refreshView(latest, detail === true, pendingOps.get(latest.id) ?? null,
-              latest.state === 'failed' ? failedResults.get(latest.id) ?? null : undefined);
-          }
+          row.state === 'failed' ? failedResults.get(row.id) ?? null : undefined, false, pass));
+        const live = new Map((db.prepare('SELECT id AS routineId, assistant_id AS assistantId, revision, state FROM assistant_routines WHERE assistant_id=?')
+          .all(assistantId) as { routineId: string; assistantId: string; revision: number; state: StoredRoutine['state'] }[])
+          .map(item => [item.routineId, item]));
+        const kept = [];
+        for (const item of views) {
+          const current = live.get(item.routineId);
+          if (!current || finished({ state: current.state } as StoredRoutine) || current.assistantId !== assistantId) continue;
+          if (current.revision !== item.revision || current.state !== item.state) {
+            const latest = readRoutine(db, item.routineId);
+            if (!latest || finished(latest) || latest.assistant_id !== assistantId) continue;
+            kept.push(await refreshView(latest, detail === true, pendingOps.get(latest.id) ?? null,
+              latest.state === 'failed' ? failedResults.get(latest.id) ?? null : undefined, true, pass));
+          } else kept.push(item);
         }
-        return views;
+        return kept;
       });
     },
     get: (input: Key) => refreshView(owned(input), input.detail === true),
@@ -1681,17 +1679,17 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
     delete: (input: RpcInput<'routineDelete'>) => mutate(input, { action: 'delete' }),
     retry, resumeWaiting, executeWatcherTick, archivePreview, pauseForArchive, cloneDrafts, removeForProfileDeletion,
     reconcileRootLoss, deleteOwnedForProfile,
-    executionDrift: async (row: HealthRow, a: AutomationDetail) => {
+    executionDrift: async (row: HealthRow, a: AutomationDetail, pass?: unknown) => {
       const stored = { id: row.routineId, assistant_id: row.assistantId, kind: row.kind as StoredRoutine['kind'],
         project_id: row.projectId ?? '', automation_id: row.automationId, state: row.state as StoredRoutine['state'],
         revision: row.revision, desired_config_json: row.desiredJson, external_fingerprint: row.fingerprint };
-      return ritualExecutionDrift(stored, a);
+      return ritualExecutionDrift(stored, a, pass as HealthPass | undefined);
     },
-    recipientOk: async (row: HealthRow, a: AutomationDetail) => {
+    recipientOk: async (row: HealthRow, a: AutomationDetail, pass?: unknown) => {
       const stored = { id: row.routineId, assistant_id: row.assistantId, kind: row.kind as StoredRoutine['kind'],
         project_id: row.projectId ?? '', automation_id: row.automationId, state: row.state as StoredRoutine['state'],
         revision: row.revision, desired_config_json: row.desiredJson, external_fingerprint: row.fingerprint };
-      return recipientVerified(stored, a);
+      return recipientVerified(stored, a, pass as HealthPass | undefined);
     },
     withHealthPass,
     hasPending: (id: string) => !!unfinished(id),

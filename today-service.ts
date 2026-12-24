@@ -29,7 +29,7 @@ export function todayService(db: Database, {
   approvals, pause, quotas, adapter, invalidate, isSubmitting, isArchived, now = Date.now,
   executionDrift = async () => false,
   recipientOk = async () => false,
-  withHealthPass = async action => action(),
+  withHealthPass = async action => action(undefined),
 }: {
   approvals: Pick<ReturnType<typeof approvalService>, 'approvalGet'>;
   pause: Pick<ReturnType<typeof pauseService>, 'localSnapshot'>;
@@ -39,9 +39,9 @@ export function todayService(db: Database, {
   isSubmitting: (requestId: string) => boolean;
   isArchived: (threadId: string) => boolean;
   now?: () => number;
-  executionDrift?: (row: HealthRow, a: AutomationDetail) => Promise<boolean | null>;
-  recipientOk?: (row: HealthRow, a: AutomationDetail) => Promise<boolean>;
-  withHealthPass?: <T>(action: () => Promise<T>) => Promise<T>;
+  executionDrift?: (row: HealthRow, a: AutomationDetail, pass?: unknown) => Promise<boolean | null>;
+  recipientOk?: (row: HealthRow, a: AutomationDetail, pass?: unknown) => Promise<boolean>;
+  withHealthPass?: <T>(action: (pass?: unknown) => Promise<T>) => Promise<T>;
 }, getLocale = defaultServerLocale) {
   const text = serverTranslator(getLocale);
   const profiles = db.prepare(`SELECT id AS assistantId,name AS assistantName,autonomy_level AS level,
@@ -124,13 +124,15 @@ export function todayService(db: Database, {
   }
 
   async function refreshRoutines() {
-    await withHealthPass(async () => {
+    await withHealthPass(async pass => {
       const rows = readVisibleRoutines();
       const epoch = readGlobalAutonomy(db).epoch;
       const snaps = (db.prepare(`SELECT routine_id AS routineId,pause_result AS pauseResult,resumed_at AS resumedAt,
         paused_fingerprint AS pausedFingerprint FROM assistant_pause_routines WHERE resumed_at IS NULL AND epoch=?`)
         .all(epoch) as PauseSnap[]);
-      const entries = await refreshHealthCache(rows, adapter, snaps, now(), executionDrift, recipientOk,
+      const entries = await refreshHealthCache(rows, adapter, snaps, now(),
+        (row, automation) => executionDrift(row, automation, pass),
+        (row, automation) => recipientOk(row, automation, pass),
         () => new Map((db.prepare('SELECT id AS routineId, revision FROM assistant_routines')
           .all() as { routineId: string; revision: number }[]).map(row => [row.routineId, row.revision])));
       const at = now();

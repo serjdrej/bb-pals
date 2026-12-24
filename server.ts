@@ -466,8 +466,8 @@ export function registerAssistants(bb: BbPluginApi,
   const quotas = quotaService(bb, db, transaction, invalidate, options.now);
   const today = todayService(db, { approvals, pause, quotas, adapter, invalidate, now: options.now,
     isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived,
-    executionDrift: (row, a) => routines.executionDrift(row, a),
-    recipientOk: (row, a) => routines.recipientOk(row, a),
+    executionDrift: (row, a, pass) => routines.executionDrift(row, a, pass),
+    recipientOk: (row, a, pass) => routines.recipientOk(row, a, pass),
     withHealthPass: routines.withHealthPass }, getLocale);
   let warmupDisposed = false;
   let scanRetry: ReturnType<typeof setTimeout> | undefined;

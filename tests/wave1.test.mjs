@@ -1781,3 +1781,192 @@ test('R3-6 ProfileEditor create recovery trims inputs and distinguishes list fai
   await flush(); await flush();
   assert.equal(mismatchSaved.length, 0);
 });
+
+async function heldRoutineList(t) {
+  const h = await fixture(t, { root: true });
+  const a = unwrap(await h.create({ ...ritual, name: 'First' }));
+  const b = unwrap(await h.create({ ...ritual, name: 'Second' }));
+  h.db.prepare('UPDATE assistant_routines SET created_at=1 WHERE id=?').run(a.routineId);
+  h.db.prepare('UPDATE assistant_routines SET created_at=2 WHERE id=?').run(b.routineId);
+  let onEnter, release;
+  const enter = new Promise(resolve => { onEnter = resolve; });
+  let first = true;
+  h.overrides.automations_get = (input, get) => {
+    if (first && input.automationId === b.automationId) {
+      first = false;
+      onEnter();
+      return new Promise(resolve => { release = () => resolve(get(input)); });
+    }
+    return get(input);
+  };
+  const inflight = h.call('routineList', { assistantId, detail: true });
+  await enter;
+  return { h, a, b, inflight, release };
+}
+
+test('R4-1 overlapping list cache cannot authorize run or disclose prompt after root archive', async t => {
+  const runHold = await heldRoutineList(t);
+  const getRoot = runHold.h.threads.get;
+  runHold.h.threads.get = async input => ({ ...await getRoot(input), archivedAt: Date.now() });
+  const before = runHold.h.calls.filter(call => call.method === 'automations_run').length;
+  const run = await runHold.h.call('routineRunNow', cas(runHold.a));
+  runHold.release();
+  await runHold.inflight;
+  assert.deepEqual([run.code ?? (run.ok ? 'ok' : '?'),
+    runHold.h.calls.filter(call => call.method === 'automations_run').length - before], ['FORBIDDEN', 0]);
+
+  const detailHold = await heldRoutineList(t);
+  const getDetailRoot = detailHold.h.threads.get;
+  detailHold.h.threads.get = async input => ({ ...await getDetailRoot(input), archivedAt: Date.now() });
+  const detail = unwrap(await detailHold.h.call('routineGet', { ...key(detailHold.a), detail: true }));
+  detailHold.release();
+  await detailHold.inflight;
+  assert.equal(detail.check.externalPrompt, undefined);
+});
+
+test('R4-2 sync refuses mixed model and permission drift and still accepts model-only drift', async t => {
+  const mixed = await fixture(t, { root: true });
+  const mixedRow = unwrap(await mixed.create(ritual));
+  const remote = mixed.records.get(mixedRow.automationId);
+  remote.execution.permissionMode = 'auto';
+  remote.execution.model = 'external-model';
+  mixed.bb.sdk.providers.list = async () => [{ id: 'codex', available: true, capabilities: { permissionModes: ['accept-edits', 'auto'] } }];
+  const before = mixed.calls.filter(call => call.method === 'automations_update').length;
+  const mixedResult = await mixed.call('routineSyncExecution', cas(mixedRow));
+  assert.equal(mixedResult.code, 'CONFLICT');
+  assert.equal(mixed.calls.filter(call => call.method === 'automations_update').length - before, 0);
+  assert.equal(unwrap(await mixed.call('routineGet', { ...key(mixedRow), detail: true })).health, 'CONFLICT');
+
+  const modelOnly = await fixture(t, { root: true });
+  const modelRow = unwrap(await modelOnly.create(ritual));
+  modelOnly.records.get(modelRow.automationId).execution.model = 'external-model';
+  const synced = unwrap(await modelOnly.call('routineSyncExecution', cas(modelRow)));
+  assert.equal(synced.health, null);
+  assert.equal(modelOnly.records.get(modelRow.automationId).execution.model, 'model-from-root');
+
+  const rootDrift = await fixture(t, { root: true });
+  const rootRow = unwrap(await rootDrift.create(ritual));
+  rootDrift.threads.defaultExecutionOptions = async () => ({
+    model: 'model-from-root-v2', reasoningLevel: 'high', serviceTier: 'fast', permissionMode: 'accept-edits',
+  });
+  unwrap(await rootDrift.call('routineSyncExecution', cas(rootRow)));
+  assert.equal(rootDrift.records.get(rootRow.automationId).execution.model, 'model-from-root-v2');
+});
+
+test('R4-3 completed sync and restore receipts have no pending retry action', async t => {
+  const sync = await fixture(t, { root: true });
+  const syncRow = unwrap(await sync.create(ritual));
+  sync.records.get(syncRow.automationId).execution.prompt = 'External prompt';
+  const syncInput = cas(syncRow);
+  const completed = unwrap(await sync.call('routineSyncExecution', syncInput));
+  const replay = unwrap(await sync.call('routineSyncExecution', syncInput));
+  assert.deepEqual(completed, replay);
+  assert.equal(completed.health, 'CONFLICT');
+  assert.equal(completed.pendingRequestId, null);
+  assert.equal(completed.actions.includes('retry'), false);
+  assert.ok(completed.actions.includes('sync'));
+
+  const restore = await fixture(t, { root: true });
+  const restoreRow = unwrap(await restore.create(ritual));
+  restore.records.get(restoreRow.automationId).name = 'External name';
+  const view = unwrap(await restore.call('routineGet', { ...key(restoreRow), detail: true }));
+  const input = { ...cas(view), action: 'restore_local', field: 'name', confirm: true,
+    expectedExternalVersion: view.check.externalVersion };
+  let onEnter, release;
+  const enter = new Promise(resolve => { onEnter = resolve; });
+  let first = true;
+  const before = restore.calls.filter(call => call.method === 'automations_update').length;
+  restore.overrides.automations_get = (query, get) => {
+    const row = restore.db.prepare('SELECT state, intent_json AS intentJson FROM assistant_routine_ops WHERE request_id=?').get(input.requestId);
+    if (first && row && JSON.parse(row.intentJson).localApplied) {
+      first = false;
+      onEnter();
+      return new Promise(resolve => { release = () => resolve(get(query)); });
+    }
+    return get(query);
+  };
+  const inflight = restore.call('routineReconcile', input);
+  await enter;
+  restore.reload();
+  const recovered = unwrap(await restore.call('routineReconcile', input));
+  release();
+  assert.deepEqual(unwrap(await inflight), recovered);
+  assert.equal(restore.calls.filter(call => call.method === 'automations_update').length - before, 1);
+  assert.equal(recovered.health, null);
+  assert.equal(recovered.pendingRequestId, null);
+  assert.equal(recovered.actions.includes('retry'), false);
+  assert.ok(recovered.actions.includes('run'));
+  assert.deepEqual(unwrap(await restore.call('routineReconcile', input)), recovered);
+});
+
+test('R4-4 reconcile rejects version drift during recipient lookup and unissued matching state', async t => {
+  const lookup = await fixture(t, { root: true });
+  const lookupRow = unwrap(await lookup.create(ritual));
+  const lookupExt = lookup.records.get(lookupRow.automationId);
+  lookupExt.execution.prompt = 'External';
+  const lookupView = unwrap(await lookup.call('routineGet', { ...key(lookupRow), detail: true }));
+  const lookupInput = { ...cas(lookupView), action: 'restore_local', field: 'prompt', confirm: true,
+    expectedExternalVersion: lookupView.check.externalVersion };
+  let mutated = false;
+  const getRoot = lookup.threads.get;
+  lookup.threads.get = async input => {
+    const op = lookup.db.prepare('SELECT intent_json AS intentJson FROM assistant_routine_ops WHERE request_id=?').get(lookupInput.requestId);
+    const intent = op?.intentJson ? JSON.parse(op.intentJson) : null;
+    if (!mutated && intent?.phase === 'prepared' && intent.steps?.some(step => !step.issued)) {
+      mutated = true;
+      lookupExt.updatedAt++;
+    }
+    return getRoot(input);
+  };
+  const lookupBefore = lookup.calls.filter(call => call.method === 'automations_update').length;
+  const lookupOut = await lookup.call('routineReconcile', lookupInput);
+  assert.equal(mutated, true);
+  assert.deepEqual([lookupOut.code ?? (lookupOut.ok ? 'ok' : '?'),
+    lookup.calls.filter(call => call.method === 'automations_update').length - lookupBefore], ['CONFLICT', 0]);
+
+  const raced = await fixture(t, { root: true });
+  const racedRow = unwrap(await raced.create(ritual));
+  const racedExt = raced.records.get(racedRow.automationId);
+  racedExt.execution.prompt = 'External';
+  const racedView = unwrap(await raced.call('routineGet', { ...key(racedRow), detail: true }));
+  const racedInput = { ...cas(racedView), action: 'restore_local', field: 'prompt', confirm: true,
+    expectedExternalVersion: racedView.check.externalVersion };
+  let applied = false;
+  raced.overrides.automations_get = (input, get) => {
+    const op = raced.db.prepare('SELECT intent_json AS intentJson FROM assistant_routine_ops WHERE request_id=?').get(racedInput.requestId);
+    const intent = op?.intentJson ? JSON.parse(op.intentJson) : null;
+    if (!applied && intent?.phase === 'prepared' && intent.steps?.length && !intent.steps.some(step => step.issued)) {
+      applied = true;
+      racedExt.updatedAt++;
+      racedExt.execution.prompt = ritual.prompt;
+    }
+    return get(input);
+  };
+  const racedBefore = raced.calls.filter(call => call.method === 'automations_update').length;
+  const racedOut = await raced.call('routineReconcile', racedInput);
+  assert.equal(applied, true);
+  assert.equal(racedOut.code, 'CONFLICT');
+  assert.equal(raced.calls.filter(call => call.method === 'automations_update').length - racedBefore, 0);
+
+  const lost = await fixture(t, { root: true });
+  const lostRow = unwrap(await lost.create(ritual));
+  lost.records.get(lostRow.automationId).name = 'Other';
+  const lostView = unwrap(await lost.call('routineGet', { ...key(lostRow), detail: true }));
+  lost.overrides.automations_update = (input, ok) => { ok(input); throw timeout(); };
+  const lostInput = { ...cas(lostView), action: 'restore_local', field: 'name', confirm: true,
+    expectedExternalVersion: lostView.check.externalVersion };
+  const lostBefore = lost.calls.filter(call => call.method === 'automations_update').length;
+  assert.equal((await lost.call('routineReconcile', lostInput)).ok, false);
+  delete lost.overrides.automations_update;
+  lost.reload();
+  unwrap(await lost.call('routineReconcile', lostInput));
+  assert.equal(lost.calls.filter(call => call.method === 'automations_update').length, lostBefore + 1);
+});
+
+test('R4-5 routineList drops a row deleted while another listed automation was being read', async t => {
+  const { h, a, inflight, release } = await heldRoutineList(t);
+  h.db.prepare('DELETE FROM assistant_routines WHERE id=?').run(a.routineId);
+  release();
+  const out = unwrap(await inflight);
+  assert.equal(out.some(row => row.routineId === a.routineId), false);
+});
