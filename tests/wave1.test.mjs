@@ -1970,3 +1970,91 @@ test('R4-5 routineList drops a row deleted while another listed automation was b
   const out = unwrap(await inflight);
   assert.equal(out.some(row => row.routineId === a.routineId), false);
 });
+
+test('R5-1 paused restore_local does not mark an unissued enable as applied', async t => {
+  const h = await fixture(t, { root: true });
+  const row = unwrap(await h.create(ritual));
+  const remote = h.records.get(row.automationId);
+  remote.enabled = false;
+  const paused = unwrap(await h.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true, stopRunning: false }));
+  const view = unwrap(await h.call('routineGet', { ...key(row), detail: true }));
+  const input = { ...cas(view), action: 'restore_local', field: 'enabled', confirm: true,
+    expectedExternalVersion: view.check.externalVersion };
+  const before = h.calls.filter(call => call.method === 'automations_resume').length;
+  const blocked = await h.call('routineReconcile', input);
+  assert.equal(blocked.code, 'BUSY');
+  assert.equal(h.calls.filter(call => call.method === 'automations_resume').length, before);
+  const intent = JSON.parse(h.db.prepare('SELECT intent_json AS intentJson FROM assistant_routine_ops WHERE request_id=?')
+    .get(input.requestId).intentJson);
+  assert.equal(intent.steps[0].issued ?? false, false);
+  unwrap(await h.call('pauseSet', { requestId: rid(), expectedRevision: paused.revision, paused: false }));
+  remote.enabled = true;
+  remote.updatedAt++;
+  const replay = await h.call('routineReconcile', input);
+  assert.equal(replay.code, 'CONFLICT');
+  assert.equal(replay.ok, false);
+  assert.equal(h.calls.filter(call => call.method === 'automations_resume').length, before);
+});
+
+test('R5-2 pre-write updatedAt conflict frees the routine for a fresh preview', async t => {
+  const h = await fixture(t, { root: true });
+  const row = unwrap(await h.create(ritual));
+  const remote = h.records.get(row.automationId);
+  remote.execution.prompt = 'External';
+  const view = unwrap(await h.call('routineGet', { ...key(row), detail: true }));
+  const input = { ...cas(view), action: 'restore_local', field: 'prompt', confirm: true,
+    expectedExternalVersion: view.check.externalVersion };
+  let changed = false;
+  h.overrides.automations_get = (query, get) => {
+    const op = h.db.prepare('SELECT intent_json AS intentJson FROM assistant_routine_ops WHERE request_id=?').get(input.requestId);
+    const intent = op?.intentJson ? JSON.parse(op.intentJson) : null;
+    if (!changed && intent?.phase === 'prepared' && intent.steps?.length && !intent.steps.some(step => step.issued)) {
+      changed = true;
+      remote.updatedAt++;
+    }
+    return get(query);
+  };
+  const writes = h.calls.filter(call => call.method === 'automations_update').length;
+  const rejected = await h.call('routineReconcile', input);
+  assert.equal(changed, true);
+  assert.equal(rejected.code, 'CONFLICT');
+  assert.equal(h.calls.filter(call => call.method === 'automations_update').length, writes);
+  const saved = h.db.prepare('SELECT state, intent_json AS intentJson FROM assistant_routine_ops WHERE request_id=?').get(input.requestId);
+  assert.equal(saved.state, 'done');
+  assert.equal(JSON.parse(saved.intentJson).steps[0].issued ?? false, false);
+  delete h.overrides.automations_get;
+  const fresh = unwrap(await h.call('routineGet', { ...key(row), detail: true }));
+  const retried = unwrap(await h.call('routineReconcile', { ...cas(fresh), action: 'restore_local', field: 'prompt',
+    confirm: true, expectedExternalVersion: fresh.check.externalVersion }));
+  assert.equal(retried.health, null);
+  assert.equal(h.records.get(row.automationId).execution.prompt, ritual.prompt);
+});
+
+test('R5-3 routineList drops a later row deleted during re-read of an earlier changed row', async t => {
+  const h = await fixture(t, { root: true });
+  const first = unwrap(await h.create({ ...ritual, name: 'First' }));
+  const second = unwrap(await h.create({ ...ritual, name: 'Second' }));
+  h.db.prepare('UPDATE assistant_routines SET created_at=1 WHERE id=?').run(first.routineId);
+  h.db.prepare('UPDATE assistant_routines SET created_at=2 WHERE id=?').run(second.routineId);
+  let bumped = false, deleted = false, readsFirst = 0;
+  h.overrides.automations_get = (input, get) => {
+    if (!bumped && input.automationId === second.automationId) {
+      bumped = true;
+      h.db.prepare('UPDATE assistant_routines SET revision=revision+1 WHERE id=?').run(first.routineId);
+    }
+    if (input.automationId === first.automationId && ++readsFirst === 2 && bumped) {
+      deleted = true;
+      h.db.prepare('DELETE FROM assistant_routines WHERE id=?').run(second.routineId);
+    }
+    return get(input);
+  };
+  const out = unwrap(await h.call('routineList', { assistantId, detail: true }));
+  assert.equal(bumped, true);
+  assert.equal(deleted, true);
+  assert.equal(out.some(row => row.routineId === second.routineId), false);
+  const keptFirst = out.find(row => row.routineId === first.routineId);
+  assert.ok(keptFirst);
+  assert.equal(keptFirst.revision, h.db.prepare('SELECT revision FROM assistant_routines WHERE id=?').get(first.routineId).revision);
+  assert.equal(keptFirst.check.configAligned, 'unchecked');
+  assert.equal(keptFirst.check.checkDepth, 'none');
+});

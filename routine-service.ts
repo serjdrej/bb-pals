@@ -716,6 +716,10 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       if (!a || step.before !== fingerprint(a)) throw new WatchFault('CONFLICT');
       const m = step.mutation;
       if (check) await check(a);
+      const refusePausedEnable = () => {
+        if (m.type === 'enable' && m.enabled && readGlobalAutonomy(db).paused)
+          throw new WatchFault('BUSY', 'Сначала снимите общую паузу.');
+      };
       if (gate?.expectedExternalVersion) {
         const current = await findAutomation(target);
         if (!current) throw new WatchFault('NOT_FOUND');
@@ -728,13 +732,13 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         } else {
           if (externalVersionOf(current) !== gate.expectedExternalVersion) throw new WatchFault('CONFLICT');
           if (fingerprint(current) !== step.before) throw new WatchFault('CONFLICT');
+          refusePausedEnable();
           step.issued = true;
           gate.persist?.();
         }
         a = current;
       }
-      if (m.type === 'enable' && m.enabled && readGlobalAutonomy(db).paused)
-        throw new WatchFault('BUSY', 'Сначала снимите общую паузу.');
+      refusePausedEnable();
       try {
         if (m.type === 'delete') await adapter.delete(target);
         else if (m.type === 'enable') await adapter.setEnabled(target, m.enabled);
@@ -1053,7 +1057,9 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
       const latest = operation(op.request_id);
       if (latest?.state === 'done') return completed<T>(latest);
       if (f.code === 'BUSY') throw error;
-      const issued = (intent.action === 'create' && !!intent.issued) || ('steps' in intent && !!intent.steps?.length);
+      const issued = (intent.action === 'create' && !!intent.issued)
+        || (intent.action === 'reconcile' && (intent.steps ?? []).some(step => step.issued === true))
+        || (intent.action !== 'reconcile' && 'steps' in intent && !!intent.steps?.length);
       const rejected = error instanceof RejectedMutation && intent.action !== 'create';
       if ((issued && !rejected) || (intent.action === 'run' && ['TIMEOUT', 'UNAVAILABLE', 'INTERNAL', 'INCOMPATIBLE'].includes(f.code))) {
         tx(() => {
@@ -1617,6 +1623,19 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
         const views = [];
         for (const row of rows) views.push(await refreshView(row, detail === true, pendingOps.get(row.id) ?? null,
           row.state === 'failed' ? failedResults.get(row.id) ?? null : undefined, false, pass));
+        const measured = new Map((db.prepare('SELECT id AS routineId, assistant_id AS assistantId, revision, state FROM assistant_routines WHERE assistant_id=?')
+          .all(assistantId) as { routineId: string; assistantId: string; revision: number; state: StoredRoutine['state'] }[])
+          .map(item => [item.routineId, item]));
+        for (const item of views) {
+          const current = measured.get(item.routineId);
+          if (!current || finished({ state: current.state } as StoredRoutine) || current.assistantId !== assistantId) continue;
+          if (current.revision !== item.revision || current.state !== item.state) {
+            const latest = readRoutine(db, item.routineId);
+            if (!latest || finished(latest) || latest.assistant_id !== assistantId) continue;
+            await refreshView(latest, detail === true, pendingOps.get(latest.id) ?? null,
+              latest.state === 'failed' ? failedResults.get(latest.id) ?? null : undefined, true, pass);
+          }
+        }
         const live = new Map((db.prepare('SELECT id AS routineId, assistant_id AS assistantId, revision, state FROM assistant_routines WHERE assistant_id=?')
           .all(assistantId) as { routineId: string; assistantId: string; revision: number; state: StoredRoutine['state'] }[])
           .map(item => [item.routineId, item]));
@@ -1627,8 +1646,8 @@ export function routineService(bb: BbPluginApi, db: Database, tx: Transaction, a
           if (current.revision !== item.revision || current.state !== item.state) {
             const latest = readRoutine(db, item.routineId);
             if (!latest || finished(latest) || latest.assistant_id !== assistantId) continue;
-            kept.push(await refreshView(latest, detail === true, pendingOps.get(latest.id) ?? null,
-              latest.state === 'failed' ? failedResults.get(latest.id) ?? null : undefined, true, pass));
+            kept.push(view(latest, null, null, true, false, detail === true ? uncheckedCheck(healthOf(latest)) : undefined,
+              pendingOps.get(latest.id) ?? null, latest.state === 'failed' ? failedResults.get(latest.id) ?? null : undefined, pass));
           } else kept.push(item);
         }
         return kept;
