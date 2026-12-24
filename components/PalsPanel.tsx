@@ -193,7 +193,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   const editorOpener = useRef<{ path: string; focus: string } | undefined>(undefined);
   const itemOpener = useRef<{ itemId: string; path: string } | undefined>(undefined);
   const workOpener = useRef<{ id: string; path: string; focus: string } | undefined>(undefined);
-  const inboxCursors = useRef(new Map<string, readonly (string | undefined)[]>());
+  const inboxCursors = useRef(new Map<string, { cursors: readonly (string | undefined)[]; search: string }>());
   const newReturn = useRef<string | undefined>(undefined);
   const retrying = useRef(false);
 
@@ -410,7 +410,9 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
     const path = inboxPath(route.status, selectedId);
     body = <>
       <InboxPanel key={path} status={route.status} assistantId={selectedId}
-        initialCursors={inboxCursors.current.get(path)} onPage={cursors => inboxCursors.current.set(path, cursors)}
+        initialCursors={inboxCursors.current.get(path)?.cursors}
+        initialSearch={inboxCursors.current.get(path)?.search}
+        onPage={(cursors, search) => inboxCursors.current.set(path, { cursors, search })}
         profiles={profiles} threads={byThread} now={now} onItem={openItem} onWork={openItemWork}
         countsError={inboxCounts.error} counts={inboxCounts.data} retryCounts={inboxCounts.refetch}
         onStatus={status => open(inboxPath(status, selectedId), 'inbox-tab:' + status)} />

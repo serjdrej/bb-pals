@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { redactSecrets, WatchFault } from './automations-adapter.ts';
 import type { Database, Invalidate, Transaction } from './assistant-storage.ts';
@@ -114,17 +114,20 @@ export function writeInboxItem(db: Database, input: InboxWrite, now: number, onW
 const position = z.strictObject({ assistantId: z.string().nullable(), status: z.enum(['open','snoozed','resolved']),
   kind: z.enum(['event','launch_proposal','work_result']).nullish(),
   importance: z.enum(['normal','urgent']), updatedAt: z.int().nonnegative(), id: z.string().min(1).max(128),
-  search: z.string().max(200).optional() });
-type InboxFilter = { assistantId: string | null; status: string; kind: string | null; search: string };
+  search: z.string().max(400).optional(), searchHash: z.string().max(64).optional() });
+type InboxFilter = { assistantId: string | null; status: string; kind: string | null; search: string; searchHash: string };
+function hashSearch(search: string) {
+  return search ? createHash('sha256').update(search).digest('hex') : '';
+}
 function parseCursor(cursor: string, filter: InboxFilter) {
   try {
     const bytes = Buffer.from(cursor, 'base64url');
     if (bytes.toString('base64url') !== cursor) throw Error();
     const pos = position.parse(JSON.parse(bytes.toString('utf8')));
-    const cursorSearch = pos.search ?? '';
+    const cursorHash = pos.searchHash ?? hashSearch(pos.search ?? '');
     if (pos.assistantId === filter.assistantId && pos.status === filter.status && (pos.kind ?? null) === filter.kind
-      && (cursorSearch === filter.search || (cursorSearch === '' && filter.search === ''))) return pos;
-    if (!filter.search && pos.search === undefined
+      && cursorHash === filter.searchHash) return pos;
+    if (!filter.search && pos.search === undefined && pos.searchHash === undefined
       && pos.assistantId === filter.assistantId && pos.status === filter.status && (pos.kind ?? null) === filter.kind)
       return pos;
   } catch { /* Return the same error for malformed or mismatched cursors. */ }
@@ -153,8 +156,11 @@ export function inboxService(db: Database, transaction: Transaction, invalidate:
     groupedCounts,
     list({ assistantId, status, kind, cursor, limit, search }: RpcInput<'inboxList'>) {
       const serverNow = wake();
-      const normalized = (search ?? '').trim().toLocaleLowerCase();
-      const filter = { assistantId: assistantId ?? null, status, kind: kind ?? null, search: normalized };
+      const trimmed = (search ?? '').trim();
+      if (trimmed.length > 200) throw new WatchFault('INVALID_CONFIG');
+      const normalized = trimmed.toLowerCase();
+      const filter = { assistantId: assistantId ?? null, status, kind: kind ?? null, search: normalized,
+        searchHash: hashSearch(normalized) };
       const pos = cursor && parseCursor(cursor, filter);
       const where = ['i.status=?'];
       const args: (string | number)[] = [status];
@@ -177,7 +183,8 @@ export function inboxService(db: Database, transaction: Transaction, invalidate:
       if (items.length > limit) {
         items.pop();
         const { importance, updatedAt, id } = items[limit - 1];
-        nextCursor = Buffer.from(JSON.stringify({ ...filter, importance, updatedAt, id })).toString('base64url');
+        nextCursor = Buffer.from(JSON.stringify({ assistantId: filter.assistantId, status: filter.status, kind: filter.kind,
+          searchHash: filter.searchHash, importance, updatedAt, id })).toString('base64url');
       }
       const { nextWakeAt } = db.prepare(`SELECT min(snoozed_until) AS nextWakeAt FROM assistant_inbox_items
         WHERE status='snoozed'`).get() as { nextWakeAt: number | null };

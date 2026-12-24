@@ -469,5 +469,8 @@ CREATE TABLE assistant_routine_seed_reservations (
 ALTER TABLE assistant_routines ADD COLUMN last_tick_kind TEXT
   CHECK(last_tick_kind IS NULL OR last_tick_kind IN ('quiet','changed','stale'));
 ALTER TABLE assistant_routines ADD COLUMN last_tick_at INTEGER
-  CHECK(last_tick_at IS NULL OR (typeof(last_tick_at)='integer' AND last_tick_at>=0));`,
+  CHECK(last_tick_at IS NULL OR (typeof(last_tick_at)='integer' AND last_tick_at>=0));
+ALTER TABLE assistant_global_state ADD COLUMN pending_stop_failures_revision INTEGER NOT NULL DEFAULT 0
+  CHECK(typeof(pending_stop_failures_revision)='integer' AND pending_stop_failures_revision>=0);
+UPDATE assistant_profiles SET archived_at=NULL WHERE archived_at=0;`,
 ];

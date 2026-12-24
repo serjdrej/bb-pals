@@ -21,9 +21,9 @@ type RoleOf = (thread: ThreadRoleInput['thread'], metadata: ThreadRoleInput['plu
 
 export function registerAssistantTools(bb: BbPluginApi, db: Database, transaction: Transaction, roleOf: RoleOf,
   memory: ReturnType<typeof memoryService>, evaluate: (items: PushItem[]) => Promise<void>, getLocale = defaultServerLocale,
-  cachedRoutine: (assistantId: string, routineId: string) => RoutineExternal | undefined = () => undefined,
+  cachedRoutine: (assistantId: string, routineId: string, row?: import('./routine-health.ts').HealthRow) => RoutineExternal | undefined = () => undefined,
   invalidate: Invalidate = tags => bb.rpc.experimental_invalidate(tags),
-  cachedCheck: (assistantId: string, routineId: string) => RoutineCheck | undefined = () => undefined) {
+  cachedCheck: (assistantId: string, routineId: string, row?: import('./routine-health.ts').HealthRow) => RoutineCheck | undefined = () => undefined) {
   db.exec('CREATE TEMP TABLE IF NOT EXISTS assistant_tool_writes (root TEXT NOT NULL, at INTEGER NOT NULL)');
   const text = serverTranslator(getLocale);
   const presentation = (pending: string, completed: string) => ({
@@ -80,11 +80,12 @@ export function registerAssistantTools(bb: BbPluginApi, db: Database, transactio
     const view = memory.list({ assistantId }, getLocale());
     const activeBlocks = view.blocks.filter(block => block.active);
     const stateBlocks = view.blocks.filter(block => block.source === 'assistant_state');
-    const routines = loadHealthRows(db, { watch: text('Наблюдение'), routine: text('Рутина') })
-      .filter(row => row.assistantId === assistantId)
+    const rows = loadHealthRows(db, { watch: text('Наблюдение'), routine: text('Рутина') })
+      .filter(row => row.assistantId === assistantId);
+    const routines = rows
       .map(row => {
-        const check = cachedCheck(assistantId, row.routineId);
-        const cached = cachedRoutine(assistantId, row.routineId);
+        const check = cachedCheck(assistantId, row.routineId, row);
+        const cached = cachedRoutine(assistantId, row.routineId, row);
         const actual = cached && cached !== 'unavailable' ? cached : null;
         const enabled = check?.externalEnabled ?? actual?.enabled ?? row.enabled === 1;
         const health = check?.configAligned === 'unavailable' || cached === 'unavailable' ? 'UNAVAILABLE'

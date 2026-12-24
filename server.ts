@@ -466,7 +466,8 @@ export function registerAssistants(bb: BbPluginApi,
   const quotas = quotaService(bb, db, transaction, invalidate, options.now);
   const today = todayService(db, { approvals, pause, quotas, adapter, invalidate, now: options.now,
     isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived,
-    executionDrift: (row, a) => routines.executionDrift(row.assistantId, row.routineId, a) }, getLocale);
+    executionDrift: (row, a) => routines.executionDrift(row, a),
+    recipientOk: (row, a) => routines.recipientOk(row, a) }, getLocale);
   let warmupDisposed = false;
   let scanRetry: ReturnType<typeof setTimeout> | undefined;
   bb.onDispose(() => {
@@ -576,17 +577,14 @@ export function registerAssistants(bb: BbPluginApi,
 
   type ProfileUpdate = {
     id: string; name: string; instructions: string; preferences: AssistantPreferences; avatarJson: string | null;
-    expectedInstructionsRevision?: number; expectedProfileRevision?: number;
+    expectedInstructionsRevision?: number; expectedProfileRevision?: number; mode?: 'create' | 'update';
   };
   async function updateProfile({ id, name, instructions, preferences: selected, avatarJson,
-    expectedInstructionsRevision, expectedProfileRevision }: ProfileUpdate) {
+    expectedInstructionsRevision, expectedProfileRevision, mode }: ProfileUpdate) {
     if (operations.has(id)) throw new WatchFault('BUSY', 'Подождите, пока откроется чат помощника.');
     const previous = transaction(() => {
       const row = readProfile.get(id) as ProfileRow | undefined;
-      if (expectedProfileRevision !== undefined && expectedProfileRevision !== (row?.profile_revision ?? 0))
-        throw new WatchFault('CONFLICT');
-      if (expectedInstructionsRevision !== undefined && expectedInstructionsRevision !== (row?.instructions_revision ?? 0))
-        throw new WatchFault('CONFLICT');
+      lifecycle.assertSave(row, { mode, expectedProfileRevision, expectedInstructionsRevision });
       writeProfile(id, name, instructions, selected, avatarJson);
       return row;
     });
@@ -673,8 +671,8 @@ export function registerAssistants(bb: BbPluginApi,
     start: (id, request) => launchRoot(id, request, true),
   }, getLocale);
   registerAssistantTools(bb, db, transaction, roleOf, memory, push.evaluate, getLocale,
-    (assistantId, routineId) => today.cachedRoutine(assistantId, routineId), invalidateConfiguration,
-    (assistantId, routineId) => today.cachedCheck(assistantId, routineId));
+    (assistantId, routineId, row) => today.cachedRoutine(assistantId, routineId, row), invalidateConfiguration,
+    (assistantId, routineId, row) => today.cachedCheck(assistantId, routineId, row));
   registerWorkReport(bb, db, transaction, roles, work.linkInTransaction, prRefresh, push.evaluate, guard, getLocale);
   registerAutonomyTools(bb, db, gate, approvals, roles, roleOf, options.now, getLocale);
   registerArchitectTools(bb, db, architect, models, routines, roleOf, confirmedRoots, getLocale);
@@ -996,10 +994,8 @@ export function registerAssistants(bb: BbPluginApi,
     save: input => localizeFault(async () => {
       const { id, avatar, mode, ...rest } = input;
       const row = readProfile.get(id) as ProfileRow | undefined;
-      lifecycle.assertSave(row, { mode, expectedProfileRevision: rest.expectedProfileRevision,
-        expectedInstructionsRevision: rest.expectedInstructionsRevision });
       return updateProfile({
-        id, ...rest,
+        id, ...rest, mode,
         avatarJson: avatar === undefined ? (row?.avatar_json ?? null) : avatar === null ? null : JSON.stringify(avatar),
       });
     }),
@@ -1037,29 +1033,25 @@ export function registerAssistants(bb: BbPluginApi,
     routineBadges: ({ ids }) =>
       result(async () => {
         const owners = new Set(ids);
-        const rows = (db.prepare(`SELECT id AS routineId,assistant_id AS assistantId,state,project_id AS projectId,
-          automation_id AS automationId,json_extract(desired_config_json,'$.enabled') AS enabled,
-          EXISTS(SELECT 1 FROM assistant_routine_ops o WHERE o.routine_id=r.id AND o.state IN ('pending','uncertain') AND o.state='uncertain') AS uncertain
-          FROM assistant_routines r WHERE state NOT IN ('detached','deleted') ORDER BY assistant_id,id`).all() as {
-          routineId: string; assistantId: string; state: string; projectId: string;
-          automationId: string | null; enabled: number | null; uncertain: number }[])
-          .filter(row => owners.has(row.assistantId));
+        await today.refreshRoutines({ detail: true }).catch(() => undefined);
+        const rows = today.healthRows().filter(row => owners.has(row.assistantId));
         const projects = [...new Set(rows.flatMap(row => row.projectId && row.automationId ? [row.projectId] : []))];
         const summaries = new Map(
           await Promise.all(projects.map(async p => [p, await adapter.badges(p).catch(() => null)] as const)),
         );
         return {
           items: rows.map(row => {
+            const check = today.cachedCheck(row.assistantId, row.routineId, row);
             const bound = !!(row.projectId && row.automationId);
-            const projectMap = bound ? summaries.get(row.projectId) : undefined;
+            const projectMap = bound ? summaries.get(row.projectId!) : undefined;
             const badge = bound ? projectMap?.get(row.automationId!) : undefined;
             const missing = bound && projectMap !== null && !badge;
-            const unavailable = bound && projectMap === null;
-            const conflict = row.state === 'uncertain' || !!row.uncertain;
-            const paused = !missing && (!!badge?.paused || row.enabled === 0);
+            const unavailable = bound && (projectMap === null || check?.configAligned === 'unavailable' && !missing);
+            const conflict = check?.configAligned === 'conflict' || row.state === 'uncertain' || !!row.uncertain;
+            const paused = !missing && (!!badge?.paused || check?.localEnabled === false || row.enabled === 0);
             const attention = missing || unavailable || conflict || row.state === 'failed' || row.state === 'waiting_root' || !!badge?.failed;
             return { assistantId: row.assistantId, routineId: row.routineId,
-              enabled: !!badge && !badge.paused, paused, missing, unavailable, conflict, attention };
+              enabled: !!badge && !badge.paused, paused, missing, unavailable: !!unavailable, conflict: !!conflict, attention };
           }),
         };
       }),

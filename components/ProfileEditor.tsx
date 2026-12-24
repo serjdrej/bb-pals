@@ -345,9 +345,20 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         }));
       } catch (cause) {
         // The legacy save RPC returns its success shape directly. Confirm conflicts by reading the saved revision.
-        const latest = profile && (await rpc.call('list', {}).catch(() => undefined))?.find(item => item.id === id);
+        const listed = await rpc.call('list', {}).catch(() => undefined);
+        const latest = listed?.find(item => item.id === id);
+        if (!profile && latest && latest.name === name.trim()) {
+          clearTabConfirmation();
+          toast.success(t('settingsSaved'));
+          await onSaved(id);
+          return;
+        }
+        if (profile && !latest) throw new ProfileActionError(t('profileDeleted'));
         if (!latest || (latest.instructionsRevision === instructionsBase.revision &&
-          latest.profileRevision === instructionsBase.profileRevision)) throw cause;
+          latest.profileRevision === instructionsBase.profileRevision)) {
+          if (profile && latest) throw new ProfileActionError(t('profileChanged'));
+          throw cause;
+        }
         setInstructionsConflict(latest);
         return;
       }

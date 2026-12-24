@@ -12,11 +12,18 @@ export function effectiveInboxStatus(row: { status: string; snoozedUntil?: numbe
   return row.status as 'open' | 'snoozed' | 'resolved';
 }
 
-export function registerUnicodeLower(db: { function?: (name: string, fn: (value: unknown) => string) => unknown }) {
+export function registerUnicodeLower(db: object) {
+  const sqlite = db as {
+    function?: (this: unknown, name: string, options: { deterministic: boolean },
+      fn: (value: unknown) => string) => unknown;
+  };
+  if (typeof sqlite.function !== 'function') return;
   try {
-    db.function?.('unicode_lower', (value: unknown) => typeof value === 'string' ? value.toLocaleLowerCase() : '');
-  } catch {
-    // Already registered on this connection.
+    sqlite.function('unicode_lower', { deterministic: true },
+      (value: unknown) => typeof value === 'string' ? value.toLowerCase() : '');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/already exists|duplicate/i.test(message)) throw error;
   }
 }
 

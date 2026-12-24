@@ -101,7 +101,7 @@ test('migration #13 detaches bound watch targets into legacy routines and preser
     '5e4ceafd8067d60625ea70effd1de42e6e83ea4fccac653b298642a5eac195e0',
     '99fa95e37c2bd962ed5fdbb86d77e53ca64244ea5c43250378c9f0781c4d83b1',
     '80f082f3b3234d38d0d6632936e361601313f55d6340d582e543f5f408a5c6a9',
-    '9acbb11d7f333653f2067b504ebaf72ffca1da9045705e896dde95f74ea84849',
+    '10b74cb41f4a2523363c5347ad28dcbcd61d316d7706d78fcba6d7a5080f7d14',
   ];
   assert.deepEqual(storageMigrations.map(sql => createHash('sha256').update(sql).digest('hex')), hashes);
   const db = new DatabaseSync(':memory:');

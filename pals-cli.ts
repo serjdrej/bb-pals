@@ -1023,8 +1023,10 @@ export function registerPalsCli(bb: BbPluginApi, deps: Deps) {
           return guard(async () => {
             if (positionals.palId) existingProfile(positionals.palId);
             const limit = options.limit ?? 30;
+            const search = options.search?.trim();
+            if (search && search.length > 200) throw new WatchFault('INVALID_CONFIG');
             const page = deps.inbox.list({ assistantId: positionals.palId, status: options.status ?? 'open', kind: options.kind, limit,
-              ...(options.cursor ? { cursor: options.cursor } : {}), ...(options.search ? { search: options.search } : {}) });
+              ...(options.cursor ? { cursor: options.cursor } : {}), ...(search ? { search } : {}) });
             const human = page.items.map((item: any) => `${item.id}\t${item.assistantId}\t${item.kind}\t${item.status}\t${item.title}`).join('\n') + (page.items.length ? '\n' : '');
             return output(page, options.json, human);
           });

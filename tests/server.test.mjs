@@ -204,7 +204,7 @@ test('migration through v13 preserves the profile and all pinned SQL hashes', as
     '5e4ceafd8067d60625ea70effd1de42e6e83ea4fccac653b298642a5eac195e0',
     '99fa95e37c2bd962ed5fdbb86d77e53ca64244ea5c43250378c9f0781c4d83b1',
     '80f082f3b3234d38d0d6632936e361601313f55d6340d582e543f5f408a5c6a9',
-    '9acbb11d7f333653f2067b504ebaf72ffca1da9045705e896dde95f74ea84849',
+    '10b74cb41f4a2523363c5347ad28dcbcd61d316d7706d78fcba6d7a5080f7d14',
   ]);
 });
 
@@ -1046,7 +1046,7 @@ test('routineBadges distinguishes missing automation, unavailable Automations an
     missing: false, unavailable: false, conflict: false, attention: false, ...patch });
   assert.deepEqual(result, { ok: true, data: { items: [
     item('routine_00000000000000000000000000000001'),
-    item('routine_00000000000000000000000000000002', { enabled: false, paused: true }),
+    item('routine_00000000000000000000000000000002', { enabled: false, paused: true, conflict: true, attention: true }),
     item('routine_00000000000000000000000000000003', { paused: true }),
     item('routine_00000000000000000000000000000004', { enabled: false, missing: true, attention: true }),
     item('routine_00000000000000000000000000000005', { attention: true }),

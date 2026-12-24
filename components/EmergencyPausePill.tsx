@@ -37,7 +37,25 @@ export function EmergencyPausePill() {
       const result = await rpc.call('pauseSet', todayInputs.pause(data.revision, crypto.randomUUID(), next, next ? stopRunning : false));
       if (!result.ok) setError(rpcMessage(result));
       else {
-        setOpen(false);
+        if (!(result.data.stopFailures?.length > 0)) setOpen(false);
+        await query.refetch();
+      }
+    } catch {
+      setError(t('operationFailed'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryStop() {
+    if (!data || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await rpc.call('pauseSet', todayInputs.pause(data.revision, crypto.randomUUID(), true, true));
+      if (!result.ok) setError(rpcMessage(result));
+      else {
+        if (!(result.data.stopFailures?.length > 0)) setOpen(false);
         await query.refetch();
       }
     } catch {
@@ -67,7 +85,8 @@ export function EmergencyPausePill() {
     <PopoverTrigger asChild>
       <button type="button" className="pals-header-pause" data-paused={paused} disabled={!data && !failed}
         aria-label={label} title={paused ? t('manualChatsStillWork') : t('pauseDescription')}>
-        <PanelIcon name={paused ? 'alert' : 'aperture'} size={14} /><span>{label}</span>
+        <PanelIcon name={paused || pendingFailures.length > 0 ? 'alert' : 'aperture'} size={14} /><span>{label}</span>
+        {pendingFailures.length > 0 && <span className="assistants-hint">{pendingFailures.length}</span>}
       </button>
     </PopoverTrigger>
     <PopoverContent className="pals-pause-popover assistants-overlay-tokens" align="end">
@@ -85,7 +104,7 @@ export function EmergencyPausePill() {
         {pendingFailures.length > 0 && <>
           <p role="status">{t('pendingStopFailures', { count: pendingFailures.length })}</p>
           <div className="assistants-actions">
-            <button type="button" className="assistants-button" disabled={busy} onClick={() => void setPaused(true)}>{t('retryStop')}</button>
+            {paused && <button type="button" className="assistants-button" disabled={busy} onClick={() => void retryStop()}>{t('retryStop')}</button>}
             <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={() => void ackFailures()}>{t('ackStopFailures')}</button>
           </div>
         </>}

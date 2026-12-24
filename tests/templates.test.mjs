@@ -262,7 +262,7 @@ test('an explicitly activated ritual waits for root while untouched seeds stay l
   assert.equal(h.createAutomation.mock.callCount(), 0);
   assert.deepEqual(unwrap(await h.call('routineSeedActivate', input)), waiting);
   assert.deepEqual(unwrap(await h.call('routineSeedList', { assistantId })), []);
-  assert.deepEqual(seedCountsAtInvalidation.slice(0, 2), [1, 0]);
+  assert.deepEqual(seedCountsAtInvalidation.slice(0, 1), [0]);
 });
 
 test('a failed automation create keeps the activated seed available', async t => {

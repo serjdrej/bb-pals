@@ -84,7 +84,10 @@ async function fixture(t, { root = false, extraProjects = [], push, locale } = {
       const value = read(input);
       if (input.name) value.name = input.name;
       if (input.trigger) value.trigger = input.trigger;
-      if (input.agent) Object.assign(value.execution, input.agent);
+      if (input.agent) {
+        Object.assign(value.execution, input.agent);
+        if (input.agent.serviceTier === null) delete value.execution.serviceTier;
+      }
       if (input.execution) value.execution = structuredClone(input.execution);
       return value;
     },
@@ -404,7 +407,7 @@ test('routineSyncExecution normalizes empty reasoning and repairs conflict plus 
   assert.equal(record.execution.model, 'externally-changed');
 
   const input = cas(conflicted);
-  const updates = () => h.calls.filter(call => call.method === 'automations_update' && call.input.execution).length;
+  const updates = () => h.calls.filter(call => call.method === 'automations_update' && (call.input.execution || call.input.agent)).length;
   const before = updates();
   const synced = unwrap(await h.call('routineSyncExecution', input));
   assert.equal(synced.health, null);

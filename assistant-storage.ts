@@ -102,6 +102,7 @@ export interface StoredRoutine {
   revision: number;
   desired_config_json: string | null;
   external_fingerprint: string | null;
+  last_tick_kind?: 'quiet' | 'changed' | 'stale' | null;
 }
 
 export function readRoutine(db: Database, id: string) {

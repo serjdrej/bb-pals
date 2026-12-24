@@ -33,6 +33,7 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
   const [partialResume, setPartialResume] = useState<{ done: number; total: number }>();
   const action = useTodayAction(refetch);
   const pending = routines.filter(row => row.wasEnabled && row.resumedAt === null || row.pauseResult === 'failed' || row.pauseResult === 'missing');
+  const pendingFailures = snapshot.pendingStopFailures ?? [];
   const eligible = new Set(pending.filter(row => row.wasEnabled && row.pauseResult === 'paused').map(row => row.routineId));
   const selected = selection.epoch === epoch ? selection.ids.filter(id => eligible.has(id)) : [];
   const names = new Map(routines.map(row => [row.routineId, `${row.assistantName} · ${row.name}`]));
@@ -101,6 +102,15 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
       {t('pausedSince')} <time dateTime={new Date(pausedAt).toISOString()}>{fullTime(pausedAt, locale)}</time>
       {' · '}{t(pluralKey(locale, unresumedCount, { one: 'unresumedCountOne', few: 'unresumedCountFew', many: 'unresumedCountMany' }), { count: unresumedCount })}
     </p>}
+    {pendingFailures.length > 0 && <div className="assistants-console-line">
+      <p role="status">{t('pendingStopFailures', { count: pendingFailures.length })}</p>
+      {paused && <button className="assistants-button" type="button" disabled={action.busy}
+        onClick={() => void action.run(`pause-retry:${revision}`,
+          id => rpc.call('pauseSet', todayInputs.pause(revision, id, true, true)))}>{t('retryStop')}</button>}
+      <button className="assistants-button assistants-quiet" type="button" disabled={action.busy}
+        onClick={() => void action.run(`pause-ack:${revision}`,
+          () => rpc.call('pauseAckStopFailures', { epoch, expectedRevision: revision }))}>{t('ackStopFailures')}</button>
+    </div>}
     {paused && failed > 0 && <div className="assistants-console-line">
       <p role="status">{t('pauseRoutinesFailed', { count: failed })}</p>
       <button className="assistants-button" type="button" disabled={action.busy}

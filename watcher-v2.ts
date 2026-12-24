@@ -272,7 +272,7 @@ export function compareRepoPulls(current: V2SnapshotMaps, previous: V2SnapshotMa
       const object = { repo, number: Number(key), url: after.url };
       if (!before) {
         if (after.state === 'OPEN' && after.createdAt && previousCheckedAt
-          && Date.parse(after.createdAt) >= Date.parse(previousCheckedAt)) {
+          && Date.parse(after.createdAt) >= Math.floor(Date.parse(previousCheckedAt) / 1000) * 1000) {
           events.push({ kind: 'pr_opened', evidence: { head: after.head }, object });
           const reviewIds = sortedUnique(after.changesRequested);
           if (reviewIds.length || after.reviewDecision === 'CHANGES_REQUESTED')

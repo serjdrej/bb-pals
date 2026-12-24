@@ -278,6 +278,7 @@ const pauseState = globalState.pick({ paused: true, epoch: true, revision: true,
   activeAutonomousCount: revision, routines: z.array(pauseRoutine),
   activeCountUnavailable: z.boolean().optional(),
   pendingStopFailures: z.array(pauseStopFailure).optional(),
+  stopFailuresRevision: revision.optional(),
 });
 const pauseSetResult = pauseState.extend({
   stoppedCount: revision, stopFailures: z.array(pauseStopFailure),
@@ -1159,7 +1160,8 @@ export const assistantsRpc = defineRpcContract({
   },
   pauseGet: { tags: () => ['pause'], input: z.strictObject(detailFlag), output: resultSchema(pauseState) },
   pauseAckStopFailures: {
-    input: z.strictObject({ epoch: revision, expectedRevision: revision }),
+    input: z.strictObject({ epoch: revision, expectedRevision: revision,
+      expectedStopFailuresRevision: revision.optional() }),
     output: resultSchema(z.strictObject({ acknowledged: z.literal(true) })),
   },
   todayGet: {

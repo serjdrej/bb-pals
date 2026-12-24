@@ -4,7 +4,7 @@ import { hashDto, readAutonomyReceipt, writeAutonomyReceipt, type Database, type
 import { WatchFault, type AutomationDetail, type automationsAdapter } from './automations-adapter.ts';
 import { readGlobalAutonomy } from './autonomy-service.ts';
 import { recordDecision } from './decision-log.ts';
-import { fingerprint } from './routine-service.ts';
+import { fingerprint, ownedScript } from './routine-service.ts';
 import type { RpcData, RpcInput, WatchTarget } from './rpc.ts';
 
 type PauseState = RpcData<'pauseGet'>;
@@ -21,6 +21,7 @@ type ResumeIntent = {
   epoch: number; routineId: string; projectId: string; automationId: string; localRevision: number;
   bindingDigest: string; beforeExternalVersion: string; expectedAfterFingerprint: string; createdAt: number;
 };
+type ResumeReceipt = ResumeResult & { completed?: boolean };
 const pauseReason = 'Автономность остановлена пользователем.';
 const tags = ['pause', 'autonomy-global', 'approvals', 'attention', 'decisions', 'routines', 'session'];
 const externalVersion = (a: Parameters<typeof fingerprint>[0] & { createdAt: number; updatedAt: number }) =>
@@ -28,6 +29,23 @@ const externalVersion = (a: Parameters<typeof fingerprint>[0] & { createdAt: num
 const targetOf = (row: Binding): WatchTarget | null => row.projectId && row.automationId
   ? { projectId: row.projectId, automationId: row.automationId } : null;
 const liveSnapshot = (row: Routine) => row.liveState !== null && row.liveState !== 'deleted' && row.liveState !== 'detached';
+
+export function bindingDigest(row: Pick<Binding, 'routineId' | 'assistantId' | 'projectId' | 'automationId' | 'revision' | 'fingerprint' | 'state'>) {
+  return hashDto({
+    routineId: row.routineId, assistantId: row.assistantId, projectId: row.projectId, automationId: row.automationId,
+    revision: row.revision, fingerprint: row.fingerprint, state: row.state,
+  });
+}
+
+function trustedFingerprint(row: Binding, before: AutomationDetail) {
+  return row.fingerprint === fingerprint(before)
+    || row.fingerprint === fingerprint({ ...before, enabled: true })
+    || row.fingerprint === fingerprint({ ...before, enabled: false });
+}
+
+function publicResume(receipt: ResumeReceipt): ResumeResult {
+  return { epoch: receipt.epoch, items: receipt.items };
+}
 
 export function pauseService(bb: BbPluginApi, db: Database, transaction: Transaction,
   adapter: ReturnType<typeof automationsAdapter>, invalidate: Invalidate, {
@@ -86,9 +104,14 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
     return result;
   }
 
+  function readStopState() {
+    return db.prepare(`SELECT pending_stop_failures_epoch AS epoch, pending_stop_failures_json AS json,
+      pending_stop_failures_revision AS revision FROM assistant_global_state WHERE id=1`)
+      .get() as { epoch: number; json: string; revision: number };
+  }
+
   function readPendingStopFailures(epoch: number): StopFailure[] {
-    const row = db.prepare(`SELECT pending_stop_failures_epoch AS epoch, pending_stop_failures_json AS json
-      FROM assistant_global_state WHERE id=1`).get() as { epoch: number; json: string };
+    const row = readStopState();
     if (row.epoch !== epoch) return [];
     try {
       const parsed = JSON.parse(row.json) as StopFailure[];
@@ -99,8 +122,25 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
   }
 
   function writePendingStopFailures(epoch: number, failures: StopFailure[]) {
-    db.prepare(`UPDATE assistant_global_state SET pending_stop_failures_epoch=?, pending_stop_failures_json=? WHERE id=1`)
+    db.prepare(`UPDATE assistant_global_state SET pending_stop_failures_epoch=?, pending_stop_failures_json=?,
+      pending_stop_failures_revision=pending_stop_failures_revision+1 WHERE id=1`)
       .run(epoch, JSON.stringify(failures));
+  }
+
+  function mergeStopFailures(previous: StopFailure[], next: StopFailure[], confirmedStopped: Set<string>, activeIds: Set<string> | null) {
+    const kept = previous.filter(item => {
+      if (!item.threadId) return item.code !== 'interrupted';
+      if (confirmedStopped.has(item.threadId)) return false;
+      if (activeIds && !activeIds.has(item.threadId)) return false;
+      return true;
+    });
+    const merged = [...kept];
+    for (const item of next) {
+      if (item.threadId && merged.some(row => row.threadId === item.threadId && row.code === item.code)) continue;
+      if (!item.threadId && merged.some(row => row.threadId === null && row.code === item.code)) continue;
+      merged.push(item);
+    }
+    return merged;
   }
 
   function view(activeAutonomousCount: number, interrupted = false, detail = false, unavailable = false): PauseState {
@@ -110,7 +150,9 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
         ...row, wasEnabled: !!row.wasEnabled, pauseResult: interrupted && row.pauseResult === 'pending' ? 'failed' : row.pauseResult,
       })) };
     if (!detail) return state;
-    return { ...state, activeCountUnavailable: unavailable, pendingStopFailures: readPendingStopFailures(epoch) };
+    const stop = readStopState();
+    return { ...state, activeCountUnavailable: unavailable, pendingStopFailures: readPendingStopFailures(epoch),
+      stopFailuresRevision: stop.revision };
   }
 
   async function activeThreads() {
@@ -145,9 +187,34 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
   }
 
   function persistToggle(row: Binding, before: AutomationDetail, after: AutomationDetail) {
-    if (row.fingerprint === fingerprint(before))
-      upsertFingerprint.run(fingerprint(after), now(), row.routineId, row.revision);
+    if (row.fingerprint === fingerprint(after) || row.fingerprint === null) {
+      adapter.invalidate(before.projectId);
+      return;
+    }
+    if (row.fingerprint !== fingerprint(before)) throw new WatchFault('TARGET_CHANGED');
+    const saved = upsertFingerprint.run(fingerprint(after), now(), row.routineId, row.revision);
+    if (Number(saved.changes) !== 1) throw new WatchFault('TARGET_CHANGED');
     adapter.invalidate(before.projectId);
+  }
+
+  async function verifyAutomationTrust(row: Binding, before: AutomationDetail) {
+    if (!trustedFingerprint(row, before)) return false;
+    if (row.kind === 'watcher') return ownedScript(before, row.routineId);
+    const profile = db.prepare('SELECT archived_at AS archivedAt, root_thread_id AS rootThreadId FROM assistant_profiles WHERE id=?')
+      .get(row.assistantId) as { archivedAt: number | null; rootThreadId: string | null } | undefined;
+    if (!profile?.rootThreadId || (profile.archivedAt !== null && profile.archivedAt !== 0)) return false;
+    if (before.execution.mode !== 'agent' || before.execution.targetThreadId !== profile.rootThreadId) return false;
+    if (before.projectId !== row.projectId) return false;
+    try {
+      const thread = await bb.sdk.threads.get({ threadId: profile.rootThreadId });
+      if (thread.id !== profile.rootThreadId || thread.deletedAt != null || thread.archivedAt != null) return false;
+      const environment = before.execution.environment;
+      if (environment?.type === 'reuse' && thread.environmentId && environment.environmentId !== thread.environmentId)
+        return false;
+      return true;
+    } catch {
+      throw new WatchFault('UNAVAILABLE');
+    }
   }
 
   async function pauseRoutine(epoch: number, row: Binding) {
@@ -156,8 +223,8 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
         checkLive();
         const target = targetOf(row);
         if (!target) throw new WatchFault('NOT_FOUND');
-        const digest = hashDto(row);
-        if (busyRoutine.get(row.routineId) || hashDto(binding(row.routineId) ?? null) !== digest) throw new WatchFault('BUSY');
+        const digest = bindingDigest(row);
+        if (busyRoutine.get(row.routineId) || bindingDigest(binding(row.routineId) ?? row) !== digest) throw new WatchFault('BUSY');
         const before = await readAutomation(target);
         checkLive();
         const expectedPaused = fingerprint({ ...before, enabled: false });
@@ -173,9 +240,16 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
         const after = before.enabled ? await readAutomation(target) : before;
         if (after.enabled || fingerprint(after) !== expectedPaused) throw new WatchFault('TARGET_CHANGED');
         transaction(() => {
-          if (before.enabled || recovering) persistToggle(row, { ...before, enabled: true }, after);
+          if (before.enabled || recovering) {
+            try { persistToggle(row, { ...before, enabled: true }, after); }
+            catch (error) {
+              if (!(error instanceof WatchFault && error.code === 'TARGET_CHANGED' && row.fingerprint !== fingerprint({ ...before, enabled: true })
+                && row.fingerprint !== fingerprint(after) && row.fingerprint !== null)) throw error;
+            }
+          }
+          const live = binding(row.routineId);
           finishPause.run(before.enabled || recovering ? 'paused' : 'already_paused', externalVersion(after),
-            hashDto(binding(row.routineId) ?? null), epoch, row.routineId);
+            live ? bindingDigest(live) : digest, epoch, row.routineId);
         });
       });
     } catch (error) {
@@ -196,11 +270,20 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       && intent.localRevision === row.revision && intent.bindingDigest === snapshot.bindingDigest;
   }
 
-  function commitResume(epoch: number, row: Binding, before: AutomationDetail, after: AutomationDetail) {
+  function commitResume(epoch: number, row: Binding, before: AutomationDetail, after: AutomationDetail,
+    receipt?: { requestId: string; result: ResumeReceipt; item: ResumeResult['items'][number] }) {
     transaction(() => {
+      const global = readGlobalAutonomy(db);
+      if (global.epoch !== epoch || global.paused) throw new WatchFault('CONFLICT');
+      const live = binding(row.routineId);
+      if (!live || live.revision !== row.revision) throw new WatchFault('TARGET_CHANGED');
       persistToggle(row, before, after);
       db.prepare('UPDATE assistant_pause_routines SET resumed_at=?, resume_intent_json=NULL WHERE epoch=? AND routine_id=?')
         .run(now(), epoch, row.routineId);
+      if (receipt) {
+        receipt.item.status = 'resumed';
+        updateReceipt.run(JSON.stringify(receipt.result), receipt.requestId);
+      }
     });
   }
 
@@ -208,33 +291,39 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
     const profile = db.prepare('SELECT archived_at AS archivedAt, root_thread_id AS rootThreadId FROM assistant_profiles WHERE id=?')
       .get(row.assistantId) as { archivedAt: number | null; rootThreadId: string | null } | undefined;
     if (!profile) return 'missing' as const;
-    if (profile.archivedAt !== null) return 'archived' as const;
+    if (profile.archivedAt !== null && profile.archivedAt !== 0) return 'archived' as const;
     if (row.kind === 'watcher' && !profile.rootThreadId) return null;
     try { if (!await checkRoot(row.assistantId)) return 'changed' as const; }
     catch (error) { if (error instanceof WatchFault && error.code === 'FORBIDDEN') return 'archived' as const; throw error; }
     return null;
   }
 
-  async function resumeRoutine(epoch: number, snapshot: Routine): Promise<ResumeResult['items'][number]['status']> {
+  async function resumeRoutine(epoch: number, snapshot: Routine,
+    receipt?: { requestId: string; result: ResumeReceipt; item: ResumeResult['items'][number] }): Promise<ResumeResult['items'][number]['status']> {
     if (!liveSnapshot(snapshot)) return 'missing';
-    if (snapshot.resumedAt !== null) return 'already_resumed';
+    if (snapshot.resumedAt !== null) return receipt?.item.status === 'resumed' ? 'resumed' : 'already_resumed';
     if (!snapshot.wasEnabled || snapshot.pauseResult !== 'paused') return 'ineligible';
     return withProfileOperation(snapshot.assistantId, async () => {
       checkLive();
       const row = binding(snapshot.routineId);
       if (!row) return 'missing';
       const target = targetOf(row);
-      if (!target || hashDto(row) !== snapshot.bindingDigest || busyRoutine.get(row.routineId)) return 'changed';
+      if (!target || bindingDigest(row) !== snapshot.bindingDigest || busyRoutine.get(row.routineId)) return 'changed';
       const rootStatus = await verifyResumeRoot(row);
       if (rootStatus) return rootStatus;
       checkLive();
       let before: AutomationDetail;
       try { before = await readAutomation(target); }
       catch { return 'failed'; }
+      try {
+        if (!await verifyAutomationTrust(row, before)) return 'changed';
+      } catch {
+        return 'failed';
+      }
       const intent = readIntent(snapshot.resumeIntentJson);
       if (before.enabled) {
         if (intentMatches(intent, epoch, snapshot, row, target) && fingerprint(before) === intent!.expectedAfterFingerprint) {
-          commitResume(epoch, row, { ...before, enabled: false }, before);
+          commitResume(epoch, row, { ...before, enabled: false }, before, receipt);
           return 'resumed';
         }
         return 'changed';
@@ -243,7 +332,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       const expectedAfter = fingerprint({ ...before, enabled: true });
       const nextIntent: ResumeIntent = {
         epoch, routineId: row.routineId, projectId: target.projectId, automationId: target.automationId,
-        localRevision: row.revision, bindingDigest: snapshot.bindingDigest ?? hashDto(row),
+        localRevision: row.revision, bindingDigest: snapshot.bindingDigest ?? bindingDigest(row),
         beforeExternalVersion: externalVersion(before), expectedAfterFingerprint: expectedAfter, createdAt: now(),
       };
       db.prepare('UPDATE assistant_pause_routines SET resume_intent_json=? WHERE epoch=? AND routine_id=?')
@@ -259,7 +348,12 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       catch { return 'failed'; }
       if (!after.enabled) return 'failed';
       if (fingerprint(after) !== expectedAfter) return 'changed';
-      commitResume(epoch, row, before, after);
+      try {
+        if (!await verifyAutomationTrust(row, after)) return 'changed';
+      } catch {
+        return 'failed';
+      }
+      commitResume(epoch, row, before, after, receipt);
       return 'resumed';
     }).catch(error => {
       if (error instanceof WatchFault && error.code === 'NOT_FOUND') return 'missing';
@@ -270,7 +364,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
 
   let retrying = Promise.resolve();
   const service = {
-    localSnapshot: (count: number, detail = false) => view(count, false, detail, false),
+    localSnapshot: (count: number, detail = false) => view(count, false, detail, detail),
     retryAfterOperation(assistantId: string) {
       if (lifetime.signal.aborted) return;
       const { paused, epoch } = readGlobalAutonomy(db);
@@ -289,12 +383,17 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
       catch { throw new WatchFault('UNAVAILABLE', 'Не удалось прочитать локальное состояние паузы.'); }
       const { found, unavailable } = await activeThreads();
       checkLive();
-      return view(found.length, false, input.detail === true, unavailable);
+      try { return view(found.length, false, input.detail === true, unavailable); }
+      catch { throw new WatchFault('UNAVAILABLE', 'Не удалось прочитать локальное состояние паузы.'); }
     },
-    ackStopFailures({ epoch, expectedRevision }: RpcInput<'pauseAckStopFailures'>) {
+    ackStopFailures({ epoch, expectedRevision, expectedStopFailuresRevision }: RpcInput<'pauseAckStopFailures'>) {
+      if (inFlight) throw new WatchFault('BUSY');
       const global = readGlobalAutonomy(db);
       if (global.revision !== expectedRevision) throw new WatchFault('CONFLICT', undefined, global.revision);
       if (global.epoch !== epoch) throw new WatchFault('CONFLICT', undefined, global.revision);
+      const stop = readStopState();
+      if (expectedStopFailuresRevision !== undefined && stop.revision !== expectedStopFailuresRevision)
+        throw new WatchFault('CONFLICT', undefined, global.revision);
       writePendingStopFailures(epoch, []);
       invalidate(['pause']);
       return { acknowledged: true as const };
@@ -335,13 +434,13 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
               const insert = db.prepare(`INSERT INTO assistant_pause_routines(epoch,routine_id,assistant_id,was_enabled,pause_result,created_at)
                 VALUES (?,?,?,0,'pending',?)`);
               for (const row of rows) insert.run(epoch, row.routineId, row.assistantId, at);
-            } else {
-              writePendingStopFailures(epoch, []);
             }
             recordDecision(db, { epoch, action: paused ? 'pause' : 'resume', policy: 'global_pause',
               outcome: paused ? 'stopped' : 'allowed', reason: paused ? pauseReason : 'Общая пауза снята пользователем.' }, at);
           }
           const interrupted = paused && stopRunning ? [{ threadId: null, code: 'interrupted' as const }] : [];
+          if (paused && stopRunning) writePendingStopFailures(epoch, mergeStopFailures(
+            readPendingStopFailures(epoch), interrupted, new Set(), null));
           writeAutonomyReceipt(db, requestId, hash, { ...view(0, true), stoppedCount: 0, stopFailures: interrupted }, at);
           return { changed, epoch, rows };
         });
@@ -350,6 +449,7 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
         if (change.changed && !paused) recheck();
         const stopFailures: PauseResult['stopFailures'] = [];
         let stoppedCount = 0, count = 0, stopComplete = false;
+        const confirmedStopped = new Set<string>();
         const getResult = (interrupted = false) => ({ ...view(count - stoppedCount, interrupted), stoppedCount,
           stopFailures: [...stopFailures].sort((a, b) => (a.threadId ?? '').localeCompare(b.threadId ?? '')) });
         function saveProgress() {
@@ -357,11 +457,18 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
           const partial = getResult(true);
           if (!stopComplete && paused && stopRunning) partial.stopFailures.push({ threadId: null, code: 'interrupted' });
           updateReceipt.run(JSON.stringify(partial), requestId);
+          if (paused && stopRunning) {
+            const remaining = mergeStopFailures(readPendingStopFailures(change.epoch),
+              partial.stopFailures.filter(item => item.code !== 'interrupted' || !stopComplete),
+              confirmedStopped, null);
+            writePendingStopFailures(change.epoch, remaining);
+          }
           invalidate(['pause']);
         }
         const stop = async () => {
           const { found, unavailable } = await activeThreads();
           count = found.length;
+          const activeIds = unavailable ? null : new Set(found.map(row => row.id));
           if (unavailable) stopFailures.push({ threadId: null, code: 'unavailable' });
           if (paused && stopRunning) await Promise.all(found.map(async ({ id }) => {
             try {
@@ -370,10 +477,15 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
               const reply = await bb.sdk.threads.stop({ threadId: id, signal });
               if (!reply.ok) throw new WatchFault('UNAVAILABLE');
               stoppedCount++;
+              confirmedStopped.add(id);
             } catch { stopFailures.push({ threadId: id, code: 'failed' }); }
             saveProgress();
           }));
           stopComplete = true;
+          if (paused && stopRunning) {
+            const remaining = mergeStopFailures(readPendingStopFailures(change.epoch), stopFailures, confirmedStopped, activeIds);
+            writePendingStopFailures(change.epoch, remaining.filter(item => item.code !== 'interrupted'));
+          }
           saveProgress();
         };
         const groups = new Map<string, Binding[]>();
@@ -389,11 +501,6 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
           }
         })]);
         checkLive();
-        if (paused && stopRunning) {
-          const remaining = stopFailures.filter(item => item.code !== 'interrupted');
-          if (!remaining.length) writePendingStopFailures(change.epoch, []);
-          else writePendingStopFailures(change.epoch, remaining);
-        }
         const result = getResult();
         updateReceipt.run(JSON.stringify(result), requestId);
         invalidate(tags);
@@ -402,32 +509,46 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
     },
     resume({ epoch, requestId, routineIds }: RpcInput<'pauseResumeRoutines'>) {
       const hash = hashDto({ method: 'pauseResumeRoutines', epoch, routineIds });
-      return once<ResumeResult>(requestId, hash, async () => {
+      if (inFlight?.requestId === requestId) {
+        if (inFlight.hash !== hash) throw new WatchFault('CONFLICT');
+        return inFlight.result as Promise<ResumeResult>;
+      }
+      const replay = readAutonomyReceipt<ResumeReceipt>(db, requestId, hash);
+      if (replay && replay.completed !== false) return Promise.resolve(publicResume(replay));
+      if (inFlight) throw new WatchFault('BUSY');
+      const resultPromise = Promise.resolve().then(async () => {
         checkLive();
         const { rows, result } = transaction(() => {
           const global = readGlobalAutonomy(db);
           if (global.epoch !== epoch || epoch === 0 || global.paused)
             throw new WatchFault('CONFLICT', 'Обновите снимок или сначала снимите общую паузу.', global.revision);
           const rows = new Map(list(epoch).map(row => [row.routineId, row]));
-          const result: ResumeResult = { epoch,
+          const previous = replay ?? readAutonomyReceipt<ResumeReceipt>(db, requestId, hash);
+          const result: ResumeReceipt = previous && previous.completed === false ? previous : { epoch, completed: false,
             items: routineIds.map(routineId => {
               const snapshot = rows.get(routineId);
               return { routineId, status: !snapshot || !liveSnapshot(snapshot) ? 'missing' : 'failed' };
             }) };
-          writeAutonomyReceipt(db, requestId, hash, result, now());
+          if (!previous) writeAutonomyReceipt(db, requestId, hash, result, now());
+          else updateReceipt.run(JSON.stringify(result), requestId);
           return { rows, result };
         });
         for (const item of result.items) {
           checkLive();
-          const snapshot = rows.get(item.routineId);
+          if (item.status === 'resumed' || item.status === 'already_resumed') continue;
+          const snapshot = rows.get(item.routineId) ?? list(epoch).find(row => row.routineId === item.routineId);
           if (!snapshot || !liveSnapshot(snapshot)) continue;
-          item.status = await resumeRoutine(epoch, snapshot);
+          item.status = await resumeRoutine(epoch, snapshot, { requestId, result, item });
           checkLive();
           updateReceipt.run(JSON.stringify(result), requestId);
         }
+        result.completed = result.items.every(item => item.status !== 'failed');
+        updateReceipt.run(JSON.stringify(result), requestId);
         invalidate(['pause', 'attention', 'routines']);
-        return result;
-      });
+        return publicResume(result);
+      }).finally(() => { inFlight = undefined; });
+      inFlight = { requestId, hash, result: resultPromise };
+      return resultPromise;
     },
   };
   return service;

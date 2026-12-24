@@ -108,6 +108,8 @@ test('RPC failures and model advice use localized copy without replacing custom 
   assert.equal(rpcFailureText('en', failure), en.rpcConflict);
   assert.equal(rpcFailureText('ru', failure), failure.message);
   assert.equal(rpcFailureText('en', { ...failure, message: 'The expected revision was 9.' }), 'The expected revision was 9.');
+  assert.equal(rpcFailureText('en', { code: 'SELECTION_MISMATCH', message: 'x', reason: 'selection_required' }), en.inboxSelectionRequired);
+  assert.equal(rpcFailureText('ru', { code: 'SELECTION_MISMATCH', message: 'x', reason: 'selection_changed' }), ru.inboxSelectionChanged);
 
   const reason = { code: 'manual_unavailable', message: ru.modelReasonManualUnavailable };
   assert.equal(modelReasonText('en', reason), en.modelReasonManualUnavailable);

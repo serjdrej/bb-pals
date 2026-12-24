@@ -27,9 +27,9 @@ export function mentionProvider(db: Database, readContext: ReturnType<typeof mem
   getLocale = defaultServerLocale, isUnverified: (assistantId: string) => boolean = () => false): PluginMentionProviderRegistration {
   const text = serverTranslator(getLocale);
   const searchProfiles = db.prepare(`SELECT id, name, instructions, root_thread_id, autonomy_level, autonomy_tripped_at
-    FROM assistant_profiles WHERE archived_at IS NULL ORDER BY updated_at DESC, name ASC, id ASC`);
+    FROM assistant_profiles WHERE archived_at IS NULL OR archived_at=0 ORDER BY updated_at DESC, name ASC, id ASC`);
   const resolveProfile = db.prepare(`SELECT name, autonomy_level, autonomy_tripped_at
-    FROM assistant_profiles WHERE id=? AND archived_at IS NULL`);
+    FROM assistant_profiles WHERE id=? AND (archived_at IS NULL OR archived_at=0)`);
   const countOpen = db.prepare(`SELECT count(*) AS total FROM assistant_inbox_items i
     WHERE i.assistant_id=? AND ${effectiveOpenSql('i')}`);
   const listOpen = db.prepare(`SELECT title FROM assistant_inbox_items i WHERE i.assistant_id=? AND ${effectiveOpenSql('i')}

@@ -153,6 +153,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
   const priorityCount = approvals.length + urgent.trips.length + urgent.items.length + routinesHealth.issues.length;
   const chatAttention = todayChatAttention(profiles, attention);
   const pauseNeedsAttention = pause.paused || pause.unresumedCount > 0
+    || (pause.pendingStopFailures?.length ?? 0) > 0
     || pause.routines.some(routine => routine.pauseResult === 'failed' || routine.pauseResult === 'missing');
   return <div className="assistants-main-scroll today-scroll">
     <div className="today-shell" data-view={view} data-paused={pause.paused}>

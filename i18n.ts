@@ -823,6 +823,9 @@ export const en = {
   githubTargets: 'GitHub targets',
 
   handoffSelectionChanged: 'The selection no longer matches the source. Preview the whole message to continue.',
+  inboxSelectionRequired: 'Confirm the exact set of inbox cards before closing them.',
+  inboxSelectionChanged: 'The inbox selection changed. Review the cards and try again.',
+  profileDeleted: 'This profile was deleted.',
   hourly: 'Hourly',
   inactive: 'Inactive',
   inactiveLowerSuffix: '· inactive',
@@ -2074,6 +2077,9 @@ export const ru = {
   githubTargets: 'Цели GitHub',
 
   handoffSelectionChanged: 'Выделение не совпало с исходным текстом. Можно отдельно предпросмотреть целое сообщение.',
+  inboxSelectionRequired: 'Подтвердите точный состав карточек перед закрытием.',
+  inboxSelectionChanged: 'Состав карточек изменился. Проверьте список и повторите.',
+  profileDeleted: 'Этот профиль удалён.',
   hourly: 'Каждый час',
   inactive: 'Неактивен',
   inactiveLowerSuffix: '· неактивен',
@@ -2581,7 +2587,9 @@ export function rpcFailureCodeText(locale: Locale, code: RpcFailure['code']) {
   return t(locale, rpcErrorKeys[code]);
 }
 
-export function rpcFailureText(locale: Locale, { code, message }: Pick<RpcFailure, 'code' | 'message'>) {
+export function rpcFailureText(locale: Locale, { code, message, reason }: Pick<RpcFailure, 'code' | 'message' | 'reason'>) {
+  if (code === 'SELECTION_MISMATCH' && reason === 'selection_required') return t(locale, 'inboxSelectionRequired');
+  if (code === 'SELECTION_MISMATCH' && reason === 'selection_changed') return t(locale, 'inboxSelectionChanged');
   return locale === 'en' && /\p{Script=Cyrillic}/u.test(message) ? t(locale, rpcErrorKeys[code]) : message;
 }
 

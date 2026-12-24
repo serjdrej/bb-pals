@@ -23,7 +23,7 @@ const pinnedHashes = [
   '5e4ceafd8067d60625ea70effd1de42e6e83ea4fccac653b298642a5eac195e0',
   '99fa95e37c2bd962ed5fdbb86d77e53ca64244ea5c43250378c9f0781c4d83b1',
   '80f082f3b3234d38d0d6632936e361601313f55d6340d582e543f5f408a5c6a9',
-  '9acbb11d7f333653f2067b504ebaf72ffca1da9045705e896dde95f74ea84849',
+  '10b74cb41f4a2523363c5347ad28dcbcd61d316d7706d78fcba6d7a5080f7d14',
 ];
 
 function tableColumns(db, table) {
@@ -153,6 +153,7 @@ function assertHealthy(db, profileId, expectedBaseRoutines, version) {
   assert.ok(tableColumns(db, 'assistant_pause_routines').has('resume_intent_json'));
   assert.ok(tableColumns(db, 'assistant_routine_seed_reservations').has('request_id'));
   assert.ok(tableColumns(db, 'assistant_routines').has('last_tick_kind'));
+  assert.ok(tableColumns(db, 'assistant_global_state').has('pending_stop_failures_revision'));
   if (expectedAutonomyRows) {
     assert.equal(scalar(db, 'SELECT allowed_tell_threads_json AS value FROM assistant_profiles WHERE id=?', profileId).value, '["thr_ops"]');
   }

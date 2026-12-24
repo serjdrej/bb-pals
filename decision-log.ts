@@ -142,8 +142,14 @@ export function pruneOperationalTables(db: Database, now: number): number {
   total += pruneBatched(db.prepare(`DELETE FROM assistant_routine_seed_reservations WHERE rowid IN (
     SELECT r.rowid FROM assistant_routine_seed_reservations r
     WHERE r.created_at<? AND NOT EXISTS (SELECT 1 FROM assistant_routine_ops o WHERE o.request_id=r.request_id AND o.state IN ('pending','uncertain'))
+      AND NOT EXISTS (SELECT 1 FROM assistant_routine_seeds s WHERE s.assistant_id=r.assistant_id AND s.id=r.seed_id AND s.revision=r.revision)
     ORDER BY r.created_at LIMIT ?)`), now - 30 * dayMs, batchSize);
-  for (const table of ['assistant_autonomy_receipts', 'assistant_template_receipts', 'assistant_watch_receipts'] as const)
+  total += pruneBatched(db.prepare(`DELETE FROM assistant_template_receipts WHERE rowid IN (
+    SELECT t.rowid FROM assistant_template_receipts t
+    WHERE t.created_at<? AND NOT EXISTS (
+      SELECT 1 FROM assistant_routine_ops o WHERE o.request_id=t.request_id AND o.state IN ('pending','uncertain'))
+    ORDER BY t.created_at LIMIT ?)`), now - 30 * dayMs, batchSize);
+  for (const table of ['assistant_autonomy_receipts', 'assistant_watch_receipts'] as const)
     total += pruneBatched(db.prepare(`DELETE FROM ${table} WHERE rowid IN (
       SELECT rowid FROM ${table} WHERE created_at<? ORDER BY created_at LIMIT ?)`), now - 30 * dayMs, batchSize);
   total += pruneBatched(db.prepare(`DELETE FROM assistant_push_deliveries WHERE rowid IN (

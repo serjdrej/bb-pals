@@ -185,7 +185,7 @@ function InboxReadState({ error, fetching, retry }: {
 }
 
 export function InboxPanel({ status, assistantId, onStatus, profiles, threads, now, onItem, onWork, countsError, retryCounts,
-  initialCursors, onPage }: CardListProps & {
+  initialCursors, initialSearch, onPage }: CardListProps & {
   status: Status;
   assistantId?: string;
   onStatus(status: Status): void;
@@ -193,15 +193,17 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
   counts?: RpcData<'inboxCounts'>;
   retryCounts(): Promise<void>;
   initialCursors?: readonly (string | undefined)[];
-  onPage(cursors: readonly (string | undefined)[]): void;
+  initialSearch?: string;
+  onPage(cursors: readonly (string | undefined)[], search: string): void;
 }) {
   const { locale, t, rpcMessage } = useLocale();
   const [cursors, setCursors] = useState<readonly (string | undefined)[]>(initialCursors ?? [undefined]);
   const activeTab = useRef<HTMLButtonElement>(null);
   const cursor = cursors.at(-1);
   // The host validates query input as JSON before looking it up in the cache.
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearch ?? '');
   const trimmedSearch = searchQuery.trim();
+  const scopeKey = `${status}:${assistantId ?? ''}:${trimmedSearch}:${cursors.length}`;
   const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxList', input: {
     status,
     ...(assistantId === undefined ? {} : { assistantId }),
@@ -214,6 +216,7 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
   const [bulkBusy, setBulkBusy] = useState(false);
   const [confirmingBulk, setConfirmingBulk] = useState(false);
   const [bulkItems, setBulkItems] = useState<{ itemId: string; expectedRevision: number }[] | null>(null);
+  const [bulkScope, setBulkScope] = useState('');
   const visibleItems = page?.items ?? [];
   const pageNonUrgent = visibleItems.filter(item => item.status === 'open' && item.importance !== 'urgent')
     .slice(0, 200).map(item => ({ itemId: item.id, expectedRevision: item.revision }));
@@ -229,10 +232,12 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
     setCursors([undefined]);
     setConfirmingBulk(false);
     setBulkItems(null);
+    setBulkScope('');
+    onPage([undefined], trimmedSearch);
   }, [trimmedSearch, status, assistantId]);
 
   async function closeNonUrgent() {
-    if (!bulkItems?.length || bulkBusy || !confirmingBulk) return;
+    if (!bulkItems?.length || bulkBusy || !confirmingBulk || bulkScope !== scopeKey) return;
     setBulkBusy(true);
     try {
       const resultBulk = await rpcBulk.call('inboxBulkResolve', {
@@ -262,7 +267,7 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
     setConfirmingBulk(false);
     setBulkItems(null);
     setCursors(next);
-    onPage(next);
+    onPage(next, trimmedSearch);
   }
 
   return (
@@ -277,9 +282,17 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
         </nav>
         <div className="assistants-inbox-toolbar">
           <input className="assistants-control" type="search" value={searchQuery} placeholder={t('searchInbox')}
-            aria-label={t('searchInbox')} onChange={event => setSearchQuery(event.target.value)} />
+            maxLength={200} aria-label={t('searchInbox')} onChange={event => {
+              const next = event.target.value.slice(0, 200);
+              setSearchQuery(next);
+              setCursors([undefined]);
+              setConfirmingBulk(false);
+              setBulkItems(null);
+              setBulkScope('');
+              onPage([undefined], next.trim());
+            }} />
           {status === 'open' && openNonUrgentCount > 0 && !confirmingBulk && <button type="button" className="assistants-button"
-            disabled={bulkBusy} onClick={() => { setBulkItems(pageNonUrgent); setConfirmingBulk(true); }}>{t('closeNonUrgent')}</button>}
+            disabled={bulkBusy} onClick={() => { setBulkItems(pageNonUrgent); setConfirmingBulk(true); setBulkScope(scopeKey); }}>{t('closeNonUrgent')}</button>}
           {status === 'open' && confirmingBulk && <span className="assistants-confirm" role="group" aria-label={t('closeNonUrgent')}>
             <span>{t('confirmCloseNonUrgent', { count: bulkItems?.length ?? 0 })}</span>
             <button type="button" className="assistants-button assistants-danger" disabled={bulkBusy || !bulkItems?.length}

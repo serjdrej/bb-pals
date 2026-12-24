@@ -28,6 +28,7 @@ const oneDayMs = 86_400_000;
 export function todayService(db: Database, {
   approvals, pause, quotas, adapter, invalidate, isSubmitting, isArchived, now = Date.now,
   executionDrift = async () => false,
+  recipientOk = async () => false,
 }: {
   approvals: Pick<ReturnType<typeof approvalService>, 'approvalGet'>;
   pause: Pick<ReturnType<typeof pauseService>, 'localSnapshot'>;
@@ -38,6 +39,7 @@ export function todayService(db: Database, {
   isArchived: (threadId: string) => boolean;
   now?: () => number;
   executionDrift?: (row: HealthRow, a: AutomationDetail) => Promise<boolean | null>;
+  recipientOk?: (row: HealthRow, a: AutomationDetail) => Promise<boolean>;
 }, getLocale = defaultServerLocale) {
   const text = serverTranslator(getLocale);
   const profiles = db.prepare(`SELECT id AS assistantId,name AS assistantName,autonomy_level AS level,
@@ -66,19 +68,17 @@ export function todayService(db: Database, {
     LEFT JOIN assistant_work_launches l ON l.thread_id=i.work_thread_id AND l.assistant_id=i.assistant_id
     WHERE i.kind='work_result' AND i.work_outcome<>'needs_input' AND i.last_seen_at BETWEEN ? AND ?
     ORDER BY at DESC,itemId`);
-  const pauseSnaps = db.prepare(`SELECT routine_id AS routineId,pause_result AS pauseResult,resumed_at AS resumedAt,
-    paused_fingerprint AS pausedFingerprint FROM assistant_pause_routines WHERE resumed_at IS NULL`);
   const fallbacks = () => ({ watch: text('Наблюдение'), routine: text('Рутина') });
   const readRoutines = () => loadHealthRows(db, fallbacks());
   const visibleOwners = () => new Set((profiles.all() as Profile[])
-    .filter(row => row.archivedAt === null)
+    .filter(row => row.archivedAt === null || row.archivedAt === 0)
     .map(row => row.assistantId));
   const readVisibleRoutines = () => {
     const visible = visibleOwners();
     return readRoutines().filter(row => visible.has(row.assistantId));
   };
   let cached: { at: number; entries: Map<string, CacheEntry> } | undefined;
-  let refreshing: Promise<RoutineHealth> | undefined;
+  let refreshing: Promise<void> | undefined;
 
   function problemOf(row: HealthRow, check: RoutineCheck, snapshot: { pauseResult: string } | undefined) {
     if (row.state === 'uncertain' || row.uncertain) return 'uncertain' as const;
@@ -118,41 +118,49 @@ export function todayService(db: Database, {
     return { routinesHealth: health, upcomingRoutines };
   }
 
-  async function refreshRoutines(detail = false) {
+  async function refreshRoutines() {
     const rows = readVisibleRoutines();
-    const snaps = pauseSnaps.all() as PauseSnap[];
-    const entries = await refreshHealthCache(rows, adapter, snaps, now(), executionDrift);
+    const epoch = readGlobalAutonomy(db).epoch;
+    const snaps = (db.prepare(`SELECT routine_id AS routineId,pause_result AS pauseResult,resumed_at AS resumedAt,
+      paused_fingerprint AS pausedFingerprint FROM assistant_pause_routines WHERE resumed_at IS NULL AND epoch=?`)
+      .all(epoch) as PauseSnap[]);
+    const liveRevisions = () => new Map((db.prepare('SELECT id AS routineId, revision FROM assistant_routines')
+      .all() as { routineId: string; revision: number }[]).map(row => [row.routineId, row.revision]));
+    const entries = await refreshHealthCache(rows, adapter, snaps, now(), executionDrift, recipientOk,
+      row => liveRevisions().get(row.routineId));
     const at = now();
     const hadCache = cached !== undefined;
     cached = { at, entries };
     if (entries.size || hadCache) invalidate(['today']);
-    return routineSnapshot(readVisibleRoutines(), pause.localSnapshot(0), detail).routinesHealth;
   }
 
   return {
-    refreshRoutines: (input: RpcInput<'todayRefreshRoutines'> = {}) =>
-      refreshing ??= refreshRoutines(input.detail === true).finally(() => { refreshing = undefined; }),
-    cachedRoutine(assistantId: string, routineId: string) {
-      const row = readRoutines().find(entry => entry.assistantId === assistantId && entry.routineId === routineId);
-      if (!row) return undefined;
+    refreshRoutines: async (input: RpcInput<'todayRefreshRoutines'> = {}) => {
+      refreshing ??= refreshRoutines().finally(() => { refreshing = undefined; });
+      await refreshing;
+      return routineSnapshot(readVisibleRoutines(), pause.localSnapshot(0), input.detail === true).routinesHealth;
+    },
+    cachedRoutine(assistantId: string, routineId: string, row?: HealthRow) {
+      const current = row ?? readRoutines().find(entry => entry.assistantId === assistantId && entry.routineId === routineId);
+      if (!current) return undefined;
       const measured = cached?.entries.get(cacheKey(assistantId, routineId));
-      if (!measured || measured.bindingKey !== `${row.assistantId}:${row.projectId}:${row.automationId}:${row.revision}`) return undefined;
+      if (!measured || measured.bindingKey !== `${current.assistantId}:${current.projectId}:${current.automationId}:${current.revision}`) return undefined;
       if (measured.check.configAligned === 'unavailable') return 'unavailable' as const;
       return {
         name: measured.name, nextRunAt: measured.nextRunAt, hasSchedule: measured.hasSchedule,
         problem: measured.problem, enabled: measured.enabled, lastRunStatus: measured.lastRunStatus,
       };
     },
-    cachedCheck(assistantId: string, routineId: string) {
-      const row = readRoutines().find(entry => entry.assistantId === assistantId && entry.routineId === routineId);
-      if (!row) return undefined;
-      return lookupCheck(row, cached?.entries, cached?.at ?? null);
+    cachedCheck(assistantId: string, routineId: string, row?: HealthRow) {
+      const current = row ?? readRoutines().find(entry => entry.assistantId === assistantId && entry.routineId === routineId);
+      if (!current) return undefined;
+      return lookupCheck(current, cached?.entries, cached?.at ?? null);
     },
     healthRows: readRoutines,
     get(input: RpcInput<'todayGet'> = {}): TodaySnapshot {
       const asOf = now();
       const detail = input.detail === true;
-      const owners = (profiles.all() as Profile[]).filter(row => row.archivedAt === null);
+      const owners = (profiles.all() as Profile[]).filter(row => row.archivedAt === null || row.archivedAt === 0);
       const visible = new Set(owners.map(row => row.assistantId));
       const names = new Map(owners.map(row => [row.assistantId, row.assistantName]));
       const pending = pendingApprovalSignals(db, asOf);
@@ -179,6 +187,7 @@ export function todayService(db: Database, {
       if (!detail) {
         delete (pauseView as { activeCountUnavailable?: boolean }).activeCountUnavailable;
         delete (pauseView as { pendingStopFailures?: unknown }).pendingStopFailures;
+        delete (pauseView as { stopFailuresRevision?: number }).stopFailuresRevision;
       }
       return {
         asOf,

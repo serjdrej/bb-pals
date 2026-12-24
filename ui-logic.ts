@@ -54,7 +54,7 @@ export function routineTime(row: TodaySnapshot['upcomingRoutines'][number], asOf
 }
 
 export const todayInputs = {
-  snapshot: (): RpcInput<'todayGet'> => ({}),
+  snapshot: (): RpcInput<'todayGet'> => ({ detail: true }),
   routines: (): RpcInput<'todayRefreshRoutines'> => ({}),
   quotas: (): RpcInput<'quotaList'> => ({ refresh: true }),
   approval: (approvalId: string, expectedRevision: number, requestId: string,
