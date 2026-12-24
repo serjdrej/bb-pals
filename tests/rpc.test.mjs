@@ -1188,6 +1188,8 @@ test('Wave 5B contracts are strict, bounded and expose invalidation tags', () =>
   assert.equal(bulk.safeParse({ items: [{ itemId: 'item_1', expectedRevision: 0 }, { itemId: 'item_1', expectedRevision: 1 }] }).success, false);
   const efficiency = assistantsRpc.efficiencyGet.input;
   assert.deepEqual(efficiency.parse({}), {});
+  assert.deepEqual(efficiency.parse({ detail: true }), { detail: true });
+  assert.equal(efficiency.safeParse({ detail: false }).success, false);
   assert.equal(efficiency.safeParse({ days: 0 }).success, false);
   assert.equal(efficiency.safeParse({ days: 31 }).success, false);
   assert.equal(efficiency.safeParse({ days: 1, extra: true }).success, false);

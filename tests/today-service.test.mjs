@@ -411,6 +411,41 @@ test('efficiencyGet counts exact 7-day cutoff buckets and top Pals from existing
   assert.deepEqual(summary.topPals, [{ assistantId, assistantName: profileInput.name, launches: 1, workDone: 1, approvals: 1 }]);
   const thirty = await h.rpc('efficiencyGet', { days: 30 });
   assert.equal(thirty.windowDays, 30);
+  const legacy = await h.rpc('efficiencyGet', {});
+  assert.deepEqual(Object.keys(legacy).sort(), ['approvals', 'egress', 'launches', 'since', 'topPals', 'until', 'watchEvents', 'windowDays', 'workOutcomes']);
+  assert.deepEqual(Object.keys(legacy.workOutcomes).sort(), ['blocked', 'done', 'failed', 'settled']);
+  const detail = await h.rpc('efficiencyGet', { detail: true });
+  assert.equal(typeof detail.retentionDays, 'number');
+  assert.equal(typeof detail.windowTruncated, 'boolean');
+  assert.deepEqual(Object.keys(detail.approvalOutcomes).sort(), ['awaiting', 'executed', 'failed', 'uncertain']);
+  assert.equal(detail.workOutcomes.needs_input, 0);
+  assert.equal(detail.workOutcomes.needs_decision, 0);
+});
+
+test('efficiencyGet detail keeps failed and uncertain approvals out of executed outcomes', async t => {
+  const h = fixture(t);
+  const approval = (status, index) => {
+    const approvalId = randomUUID();
+    const decisionId = recordDecision(h.db, { epoch: 0, assistantId, level: 'L3', action: 'approval', policy: 'test',
+      outcome: 'pending', reason: 'test', threadId: 'thr_detail_' + status + index, metadata: {} }, now - 100);
+    h.db.prepare(`INSERT INTO assistant_approvals(id,decision_id,assistant_id,thread_id,kind,title,payload_json,
+      payload_hash,nonce,status,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      approvalId, decisionId, assistantId, 'thr_detail_' + status + index, 'file_edit', 'title', '{"kind":"file_edit","title":"title","plan":["x"],"risk":"x"}',
+      'hash-' + approvalId, randomUUID(), status, now + 100, now - 100);
+  };
+  approval('executed', 0);
+  approval('failed', 1);
+  approval('uncertain', 2);
+  approval('approved', 3);
+  const legacy = await h.rpc('efficiencyGet', {});
+  assert.equal(legacy.approvals.approved, 4);
+  assert.equal('approvalOutcomes' in legacy, false);
+  const detail = await h.rpc('efficiencyGet', { detail: true });
+  assert.deepEqual(detail.approvalOutcomes, { executed: 1, failed: 1, uncertain: 1, awaiting: 1 });
+  h.db.prepare('UPDATE assistant_global_state SET decision_retention_days=7 WHERE id=1').run();
+  const truncated = await h.rpc('efficiencyGet', { days: 30, detail: true });
+  assert.equal(truncated.retentionDays, 7);
+  assert.equal(truncated.windowTruncated, true);
 });
 
 test('efficiencyGet counts the full approval execution lifecycle and ranks top Pals deterministically', async t => {

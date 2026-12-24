@@ -4,7 +4,7 @@ import type { CSSProperties } from 'react';
 import { experimental_useSidebarThreads, useBbNavigate } from '@get-bb/plugin-sdk/app';
 import { avatarColorHex, resolveAvatarDisplay } from '../avatars.ts';
 import type { AssistantProfile, AttentionCounts, AttentionSummary, TodaySnapshot } from '../rpc.ts';
-import { inboxPath, rootAttention, routineTime, type profileStatus } from '../ui-logic.ts';
+import { inboxPath, rootAttention, routinePath, routineTime, type profileStatus } from '../ui-logic.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { PanelIcon, PanelLink, StatusGlyph } from './PanelUi.tsx';
 
@@ -102,7 +102,8 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
         return <tr key={p.id} data-attention={chatTone}><td><div className="today-person">{avatar(p, 42)}<div>
           <PanelLink subPath={p.id} onNavigate={() => onOpen(p.id)} className="today-person-link"><strong>{p.name}</strong></PanelLink>
           {status(p, st, chatTone)}</div></div></td><td>{level(p)}</td>
-          <td>{next ? <PanelLink subPath={p.id + '/routines'} onNavigate={() => onOpen(p.id + '/routines')}>
+          <td>{next ? <PanelLink subPath={routinePath(p.id, next.routineId)} data-today-origin={routinePath(p.id, next.routineId)}
+            onNavigate={() => onOpen(routinePath(p.id, next.routineId))}>
             {routineTime(next, data.asOf, locale)}<small>{next.name}</small></PanelLink> : '—'}</td>
           <td>{link(p.id, t('palChatLink', { name: p.name }), 'chat')}{shortcuts(p, att)}</td></tr>;
       })}</tbody></table> : <div className="today-cards" data-dense={active.length > 6}>{active.map(({ p, att, chatTone, st }) =>

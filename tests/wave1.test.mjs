@@ -1075,7 +1075,7 @@ function pauseUi(name, data) {
   };
   const rpc = { call: async (method, input) => { sent.push({ method, input }); return { ok: true, data: { acknowledged: true } }; } };
   const mocks = {
-    react: hooks, '../ui-logic.ts': { todayInputs: { pause: (revision, requestId, paused, stopRunning = true) => ({ expectedRevision: revision, requestId, paused, ...(paused ? { stopRunning } : {}) }), resume: () => ({}), snapshot: () => ({ detail: true }) }, pluralKey: () => 'x', fullTime: () => '', chunkIds: ids => [ids] },
+    react: hooks, '../ui-logic.ts': { todayInputs: { pause: (revision, requestId, paused, stopRunning = true) => ({ expectedRevision: revision, requestId, paused, ...(paused ? { stopRunning } : {}) }), resume: () => ({}), snapshot: () => ({ detail: true }) }, pluralKey: () => 'x', fullTime: () => '', chunkIds: ids => [ids], pauseAckInput: snapshot => snapshot.stopFailuresRevision === undefined ? undefined : { epoch: snapshot.epoch, expectedRevision: snapshot.revision, expectedStopFailuresRevision: snapshot.stopFailuresRevision } },
     '../rpc.ts': { assistantsRpc },
     '@get-bb/plugin-sdk/app': { useRpc: () => rpc, useBbNavigate: () => ({}), experimental_useRpcQuery: ({ input }) => { queries.push(input); return { data: { ok: true, data }, refetch: noop, isFetching: false }; } },
     '../today-view-store.ts': { usePendingPauseConfirm: () => null, consumePauseConfirm: () => false },

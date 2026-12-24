@@ -4,7 +4,7 @@ import {
   type PluginNavPanelProps,
 } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type AttentionCounts } from '../rpc.ts';
-import { assistantRoute, groupProfiles, inboxPath, profileStatus, rootAttention } from '../ui-logic.ts';
+import { assistantRoute, groupProfiles, inboxPath, profileStatus, rootAttention, sidebarPauseState } from '../ui-logic.ts';
 import { useAttentionSummary, useInboxCounts } from '../use-assistant-attention.ts';
 import { requestPauseConfirm } from '../today-view-store.ts';
 import { useLocale } from './LocaleContext.tsx';
@@ -71,7 +71,7 @@ export function PalsSidebar({ subPath }: PluginNavPanelProps) {
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
   const inbox = useInboxCounts();
   const attention = useAttentionSummary();
-  const pause = experimental_useRpcQuery({ contract: assistantsRpc, method: 'pauseGet', input: {} });
+  const pause = experimental_useRpcQuery({ contract: assistantsRpc, method: 'pauseGet', input: { detail: true } });
   const { threads } = experimental_useSidebarThreads();
   const [filter, setFilter] = useState('');
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -81,7 +81,10 @@ export function PalsSidebar({ subPath }: PluginNavPanelProps) {
   const groups = useMemo(() => groupProfiles(profiles), [profiles]);
   const byThread = useMemo(() => new Map(threads.map(thread => [thread.id, thread])), [threads]);
   const selectedId = (route.kind === 'profile' || route.kind === 'inbox') && 'id' in route ? route.id : undefined;
-  const paused = pause.data?.ok ? pause.data.data.paused : false;
+  const pauseView = sidebarPauseState(pause);
+  const pauseLabel = pauseView.kind === 'checking' ? t('pauseChecking')
+    : pauseView.kind === 'unknown' ? t('pauseStatusUnknown')
+    : pauseView.paused ? t('emergencyPauseOn') : t('autonomyActive');
 
   function statusOf(profile: AssistantProfile) {
     return profileStatus(profile, profile.threadId ? byThread.get(profile.threadId) : undefined, locale);
@@ -144,13 +147,20 @@ export function PalsSidebar({ subPath }: PluginNavPanelProps) {
       <button type="button" className="pals-sidebar-new" onClick={() => open('new')} aria-keyshortcuts={shortcut?.ariaKeyshortcuts}>
         <PanelIcon name="plus" /><span>{t('newPal')}</span>{shortcut && <kbd>{shortcut.label}</kbd>}
       </button>
-      <button type="button" className="pals-sidebar-autonomy" data-paused={paused} onClick={() => {
-        requestPauseConfirm();
-        open('today');
-      }}>
-        <span className="pals-sidebar-autonomy-dot" aria-hidden="true" />
-        <span>{paused ? t('emergencyPauseOn') : t('autonomyActive')}</span>
-      </button>
+      <div className="pals-sidebar-autonomy-wrap">
+        <button type="button" className="pals-sidebar-autonomy" data-paused={pauseView.paused} data-state={pauseView.kind} onClick={() => {
+          requestPauseConfirm();
+          open('today');
+        }}>
+          {(pauseView.kind === 'active' || pauseView.kind === 'paused') &&
+            <span className="pals-sidebar-autonomy-dot" aria-hidden="true" />}
+          <span>{pauseLabel}</span>
+          {pauseView.pending > 0 && <span className="pals-sidebar-count" data-tone="critical"
+            aria-label={t('pausePendingFailures', { count: pauseView.pending })}>{pauseView.pending}</span>}
+        </button>
+        {pauseView.kind === 'unknown' && <button type="button" className="assistants-button assistants-quiet"
+          disabled={pause.isFetching} onClick={() => void pause.refetch()}>{t('retry')}</button>}
+      </div>
     </footer>
   </div>;
 }

@@ -1,12 +1,14 @@
 import { useLocale } from './LocaleContext.tsx';
 import { VoiceInputGuardProvider, VoiceInputTextarea } from './VoiceInputTextarea.tsx';
-import { useCallback, useId, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import {
   assistantsRpc, routineSeed, routineSpec, routineTrigger, type AssistantProfile, type Result,
   type RoutineSeedView, type RoutineView, type RpcData, type WatchConfig, type WatchTrigger,
 } from '../rpc.ts';
-import { localDateTime, routineHealthLabel, routineInputs, routineStatusLabel, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
+import { checkDepthLabel, lastOutcomeLabel, lastTickLabel, localDateTime, routineConflictReason, routineHealthLabel, routineInputs,
+  routineStatusLabel, runOutcome, watchSchedule, watchTime } from '../ui-logic.ts';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { useVisiblePolling } from '../use-visible-polling.ts';
 import { AutomationLink, DryRunReport, RunTable } from './RoutineRunWidgets.tsx';
 import { WatchTargetEditor, type WatchTargetEditorHandle } from './WatchTargets.tsx';
@@ -46,6 +48,7 @@ export function useRoutineAction(onChange: () => void) {
         setError(rpcMessage(response));
         if (!['ROUTINE_UNCERTAIN', 'BUSY', 'CONFLICT', 'TARGET_CHANGED'].includes(response.code)) requests.current.delete(key);
       }
+      return response;
     } catch {
       setError(t('operationUnconfirmed'));
     } finally {
@@ -234,9 +237,122 @@ function RoutineHistory({ row, timezone }: { row: RoutineView; timezone: string 
   </div>;
 }
 
-function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
+type ReconcileField = 'name' | 'trigger' | 'enabled' | 'prompt';
+type ReconcileDraft = { action: 'accept_external' | 'restore_local' | 'detach_local' | 'sync'; field?: ReconcileField };
+
+function fieldText(value: unknown, locale: Parameters<typeof watchSchedule>[1]) {
+  if (value === undefined || value === null) return '—';
+  if (typeof value === 'boolean') return value ? 'on' : 'off';
+  if (typeof value === 'object' && value && 'triggerType' in (value as WatchTrigger))
+    return watchSchedule(value as WatchTrigger, locale);
+  return String(value);
+}
+
+function RoutineConflict({ row, profile, onChange }: { row: RoutineView; profile: AssistantProfile; onChange(): void }) {
+  const { locale, t } = useLocale();
+  const rpc = useRpc<typeof assistantsRpc>();
+  const action = useRoutineAction(onChange);
+  const [draft, setDraft] = useState<ReconcileDraft>();
+  const [expanded, setExpanded] = useState(false);
+  const check = row.check;
+  const spec = row.spec;
+  const automation = row.automation;
+  const recipientUnconfirmed = row.health === 'UNBOUND' || row.health === 'NO_THREAD' || !profile.threadId;
+  const promptVisible = row.kind === 'ritual' && check?.externalPrompt !== undefined && !recipientUnconfirmed;
+  const fields: { field: ReconcileField; saved: string; active: string }[] = [
+    { field: 'name', saved: spec?.name ?? '—', active: automation?.name ?? '—' },
+    { field: 'trigger', saved: spec?.trigger ? watchSchedule(spec.trigger, locale) : '—',
+      active: automation?.trigger ? watchSchedule(automation.trigger, locale) : '—' },
+    { field: 'enabled', saved: spec ? String(spec.enabled) : '—', active: check?.externalEnabled == null ? '—' : String(check.externalEnabled) },
+    ...(promptVisible ? [{ field: 'prompt' as const, saved: spec?.kind === 'ritual' ? spec.prompt : '—', active: check!.externalPrompt! }] : []),
+  ];
+  const changed = new Set(check?.changedFields ?? []);
+  const version = check?.externalVersion;
+  const conflict = check?.configAligned === 'conflict' || row.health === 'CONFLICT';
+  const reason = routineConflictReason(row.health);
+
+  async function confirmDraft() {
+    if (!draft || !version || action.busy) return;
+    const reconcileAction = draft.action;
+    const field = draft.field;
+    if (reconcileAction === 'sync') {
+      const synced = await action.run(['sync', row.revision, version], id => rpc.call('routineSyncExecution', routineInputs.syncExecution(row, id)),
+        () => setDraft(undefined));
+      if (synced && !synced.ok && synced.code === 'CONFLICT') setDraft(undefined);
+      return;
+    }
+    const response = await action.run(['reconcile', reconcileAction, field, row.revision, version], id =>
+      rpc.call('routineReconcile', routineInputs.reconcile(row, id, reconcileAction, version, field)),
+      () => setDraft(undefined));
+    if (response && !response.ok && response.code === 'CONFLICT') setDraft(undefined);
+  }
+
+  if (!check && !conflict && !reason) return null;
+  return <section className="assistants-routine-diff" aria-label={t('savedInPals')}>
+    {check && <p className="assistants-hint">
+      {check.checkedAt != null ? t('checkedAtLabel', { time: watchTime(check.checkedAt, 'UTC', locale) }) : t('noData')}
+      {' · '}{checkDepthLabel(check.checkDepth, locale)}
+      {check.configAligned === 'conflict' ? ' · ' + t('bindingMismatch') : ''}
+    </p>}
+    {reason && <p role="alert">{t(reason)}</p>}
+    {check?.configAligned === 'conflict' && changed.size === 0 && <p>{t('bindingMismatch')}</p>}
+    {check?.executionDrift === true && <p>{t('executionDriftSeparate')}</p>}
+    {fields.map(item => {
+      const long = item.field === 'prompt' && (item.saved.length > 240 || item.active.length > 240);
+      const saved = long && !expanded ? item.saved.slice(0, 240) : item.saved;
+      const active = long && !expanded ? item.active.slice(0, 240) : item.active;
+      return <div className="assistants-routine-diff-field" key={item.field} data-changed={changed.has(item.field)}>
+        <strong>{item.field === 'name' ? t('name') : item.field === 'trigger' ? t('schedule') : item.field === 'enabled' ? t('active') : t('prompt')}</strong>
+        <span>{changed.has(item.field) ? t('fieldChanged') : t('fieldUnchanged')}</span>
+        <p><small>{t('savedInPals')}</small> {saved}</p>
+        <p><small>{t('activeInAutomations')}</small> {active}</p>
+        {conflict && version && changed.has(item.field) && !profile.archived && <>
+          <button type="button" className="assistants-button" disabled={action.busy}
+            onClick={() => setDraft({ action: 'accept_external', field: item.field })}>{t('useAutomationsValue')}</button>
+          <button type="button" className="assistants-button" disabled={action.busy || (item.field === 'prompt' && !promptVisible)}
+            onClick={() => setDraft({ action: 'restore_local', field: item.field })}>{t('restorePalsValue')}</button>
+        </>}
+        {long && <button type="button" className="assistants-button assistants-quiet" onClick={() => setExpanded(open => !open)}>
+          {expanded ? t('hideFullText') : t('showFullText')}</button>}
+      </div>;
+    })}
+    <div className="assistants-actions">
+      {row.actions.includes('sync') && version && <button type="button" className="assistants-button" disabled={action.busy}
+        onClick={() => setDraft({ action: 'sync' })}>{t('syncExecutionSettings')}</button>}
+      {conflict && version && <button type="button" className="assistants-button" disabled={action.busy}
+        onClick={() => setDraft({ action: 'detach_local' })}>{t('unlinkFromPals')}</button>}
+    </div>
+    {check && <p>{t('latestOutcome')}: {lastOutcomeLabel(check.lastOutcome, locale)} · {lastTickLabel(check.lastTick, locale)}</p>}
+    {action.error && <p role="alert" className="assistants-error">{action.error}</p>}
+    <Dialog open={!!draft} onOpenChange={open => { if (!open && !action.busy) setDraft(undefined); }}>
+      <DialogContent className="assistants-overlay-tokens">
+        <DialogTitle>{draft?.action === 'accept_external' ? t('useAutomationsValue')
+          : draft?.action === 'restore_local' ? t('restorePalsValue')
+          : draft?.action === 'sync' ? t('syncExecutionSettings') : t('unlinkFromPals')}</DialogTitle>
+        {draft?.action === 'accept_external' && <p>{t('confirmAcceptExternal')}</p>}
+        {draft?.action === 'restore_local' && <p>{t('confirmRestoreLocal')}
+          {draft.field === 'enabled' && spec?.enabled === true ? ' ' + t('restoreEnableWarning') : ''}</p>}
+        {draft?.action === 'sync' && <p>{t('confirmSyncExecution')}</p>}
+        {draft?.action === 'detach_local' && <p>{t('confirmUnlink')}</p>}
+        {draft?.field && <>
+          <p>{t('savedInPals')}: {fieldText(draft.field === 'name' ? spec?.name : draft.field === 'trigger' ? spec?.trigger
+            : draft.field === 'enabled' ? spec?.enabled : spec?.kind === 'ritual' ? spec.prompt : undefined, locale)}</p>
+          <p>{t('activeInAutomations')}: {fieldText(draft.field === 'name' ? automation?.name : draft.field === 'trigger' ? automation?.trigger
+            : draft.field === 'enabled' ? check?.externalEnabled : check?.externalPrompt, locale)}</p>
+        </>}
+        <div className="assistants-actions">
+          <button type="button" className="assistants-button assistants-quiet" disabled={action.busy} onClick={() => setDraft(undefined)}>{t('cancel')}</button>
+          <button type="button" className="assistants-button assistants-primary" disabled={action.busy || !version}
+            onClick={() => void confirmDraft()}>{t('confirm')}</button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  </section>;
+}
+
+function RoutineCard({ row, profile, projects, onOpenRoot, onChange, selected }: {
   row: RoutineView; profile: AssistantProfile; projects: Projects;
-  onOpenRoot(): void; onChange(): void;
+  onOpenRoot(): void; onChange(): void; selected?: boolean;
 }) {
   const { locale, t } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
@@ -273,10 +389,21 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
     },
   });
 
-  return <article className="assistants-watch-section assistants-routine-card">
+  const detail = experimental_useRpcQuery({ contract: assistantsRpc, method: 'routineGet',
+    input: routineInputs.get(profile.id, row.routineId), enabled: selected === true });
+  const live = detail.data?.ok && detail.data.data.routineId === row.routineId ? detail.data.data : row;
+  const card = useRef<HTMLElement>(null);
+  const refreshCard = () => { onChange(); void detail.refetch(); };
+  useEffect(() => {
+    if (selected) card.current?.focus();
+  }, [selected, row.routineId]);
+
+  return <article ref={card} tabIndex={selected ? -1 : undefined} data-routine-id={row.routineId}
+    className="assistants-watch-section assistants-routine-card" data-selected={selected || undefined}>
     <div className="assistants-routine-heading">
-      <h3><span className="assistants-status-dot" data-tone={row.health || row.state === 'failed' || row.state === 'uncertain' ? 'error' : !enabled ? 'paused' : row.state === 'ready' ? 'ready' : 'muted'} aria-hidden="true" />{name}</h3><span className="assistants-hint">{t(kinds[row.kind])} · {state}</span>
+      <h3><span className="assistants-status-dot" data-tone={row.health || row.state === 'failed' || row.state === 'uncertain' ? 'error' : !enabled ? 'paused' : row.state === 'ready' ? 'ready' : 'muted'} aria-hidden="true" />{profile.name} · {name}</h3><span className="assistants-hint">{t(kinds[row.kind])} · {state}</span>
     </div>
+    <RoutineConflict row={live} profile={profile} onChange={refreshCard} />
     <dl className="assistants-watch-meta">
       <div><dt>{t('schedule')}</dt><dd>{trigger ? watchSchedule(trigger, locale) : t('unlinked')}</dd></div>
       {row.projectId && <div><dt>{t('project')}</dt><dd>{projects.find(p => p.id === row.projectId)?.name ?? row.projectId}</dd></div>}
@@ -302,7 +429,7 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
             rpc.call('routineRetry', routineInputs.retry(row, id)))}>{row.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
       <Popover>
         <PopoverTrigger asChild><button type="button" className="assistants-button assistants-quiet" aria-label={t('moreActions')}>…</button></PopoverTrigger>
-        <PopoverContent className="assistants-routine-menu assistants-overlay-tokens">
+        <PopoverContent className="assistants-routine-menu assistants-overlay-tokens" mobileTitle={t('moreActions')}>
           {has('open_root') && <button type="button" className="assistants-button assistants-quiet" onClick={onOpenRoot}>
             {profile.threadId ? t('openChat') : t('openFirstChat')}</button>}
           {!profile.archived && has('update') && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy || !!editing}
@@ -319,7 +446,8 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange }: {
           {!profile.archived && has('sync') && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
             onClick={() => void action.run(['sync', row.revision], id =>
               rpc.call('routineSyncExecution', routineInputs.syncExecution(row, id)))}>{t('syncExecution')}</button>}
-          {has('detach') && target && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
+          {has('detach') && target && row.health !== 'CONFLICT' && live.check?.configAligned !== 'conflict' &&
+            <button type="button" className="assistants-button assistants-quiet" disabled={action.busy}
             onClick={() => void action.run(['detach', row.revision], id => rpc.call('routineDetach', routineInputs.detach(row, id)))}>{t('unlink')}</button>}
           {target && <AutomationLink target={target} />}
           {has('delete') && <button type="button" className="assistants-button assistants-quiet assistants-danger" disabled={action.busy || confirm}
@@ -475,8 +603,8 @@ function RoutineSeedsPanel({ profile, projects, personalProjectId, onChange }: {
   </section>;
 }
 
-export function RoutinesPanel({ profile, onOpenRoot }: {
-  profile: AssistantProfile; onOpenRoot(): void;
+export function RoutinesPanel({ profile, routineId, onOpenRoot, onBackToList }: {
+  profile: AssistantProfile; routineId?: string; onOpenRoot(): void; onBackToList?(): void;
 }) {
   const { t, rpcMessage } = useLocale();
   const [form, setForm] = useState<'create' | 'attach'>();
@@ -512,8 +640,13 @@ export function RoutinesPanel({ profile, onOpenRoot }: {
       </div>}
       {!routines && !error && <p role="status">{t('loadingRoutines')}</p>}
       {!form && routines?.length === 0 && <p className="assistants-hint">{t('noPalRoutines')}</p>}
-      {routines?.map(row => <RoutineCard key={row.routineId} row={row} profile={profile} projects={projects}
-        onOpenRoot={onOpenRoot} onChange={refresh} />)}
+      {routineId && routines && !routines.some(row => row.routineId === routineId) && <div role="alert">
+        <p>{t('routineUnavailable')}</p>
+        <button type="button" className="assistants-button" onClick={onBackToList}>{t('routineBackToList')}</button>
+      </div>}
+      {routines?.filter(row => !routineId || row.routineId === routineId)
+        .map(row => <RoutineCard key={row.routineId} row={row} profile={profile} projects={projects}
+        onOpenRoot={onOpenRoot} onChange={refresh} selected={routineId === row.routineId} />)}
     </div>
   </div>;
 }

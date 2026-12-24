@@ -53,9 +53,26 @@ export function routineTime(row: TodaySnapshot['upcomingRoutines'][number], asOf
   });
 }
 
+export function displayTimezone(locale: Locale = 'ru') {
+  const iana = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  try {
+    const short = new Intl.DateTimeFormat(locale === 'ru' ? 'ru-RU' : 'en-US', {
+      timeZone: iana, timeZoneName: 'short', hour: '2-digit',
+    }).formatToParts(Date.now()).find(part => part.type === 'timeZoneName')?.value;
+    return short && short !== iana ? short + ' · ' + iana : iana;
+  } catch {
+    return iana;
+  }
+}
+
+export function routineTimeLabel(row: TodaySnapshot['upcomingRoutines'][number], asOf: number, locale: Locale = 'ru') {
+  const time = routineTime(row, asOf, locale);
+  return row.nextRunAt === null ? time : time + ' · ' + displayTimezone(locale);
+}
+
 export const todayInputs = {
   snapshot: (): RpcInput<'todayGet'> => ({ detail: true }),
-  routines: (): RpcInput<'todayRefreshRoutines'> => ({}),
+  routines: (): RpcInput<'todayRefreshRoutines'> => ({ detail: true }),
   quotas: (): RpcInput<'quotaList'> => ({ refresh: true }),
   approval: (approvalId: string, expectedRevision: number, requestId: string,
     choice: RpcInput<'approvalDecide'>['choice'], note: string): RpcInput<'approvalDecide'> => {
@@ -290,25 +307,57 @@ export function inboxTabLabels(locale: Locale = 'ru') {
 
 export const inboxTabs = inboxTabLabels();
 
-export function inboxPath(status: InboxItem['status'], assistantId?: string) {
+const inboxKinds = ['event', 'launch_proposal', 'work_result'] as const;
+export type InboxKindFilter = (typeof inboxKinds)[number];
+
+export function inboxPath(status: InboxItem['status'], assistantId?: string, kind?: InboxKindFilter) {
   const base = assistantId ? assistantId + '/inbox' : 'inbox';
-  return status === 'open' ? base : base + '/' + status;
+  const statusPath = status === 'open' ? (kind ? base + '/open' : base) : base + '/' + status;
+  return kind ? statusPath + '/' + kind : statusPath;
 }
 
-function inboxRoute(suffix: string | undefined, id?: string) {
+function inboxKind(value: string | undefined): InboxKindFilter | undefined {
+  return inboxKinds.find(kind => kind === value);
+}
+
+function inboxRoute(suffix: string | undefined, id?: string, kind?: string) {
+  if (kind !== undefined && !inboxKind(kind)) return { kind: 'missing' } as const;
+  if (suffix === 'open') {
+    if (!kind) return { kind: 'missing' } as const;
+    return id ? { kind: 'inbox', id, status: 'open', filter: kind } as const
+      : { kind: 'inbox', status: 'open', filter: kind } as const;
+  }
   if (suffix !== undefined && suffix !== 'snoozed' && suffix !== 'resolved') {
     return { kind: 'missing' } as const;
   }
   const status = suffix ?? 'open';
-  return id ? { kind: 'inbox', id, status } as const : { kind: 'inbox', status } as const;
+  const filter = inboxKind(kind);
+  if (id) return filter ? { kind: 'inbox', id, status, filter } as const : { kind: 'inbox', id, status } as const;
+  return filter ? { kind: 'inbox', status, filter } as const : { kind: 'inbox', status } as const;
+}
+
+export function routinePath(assistantId: string, routineId?: string) {
+  return routineId ? assistantId + '/routines/' + routineId : assistantId + '/routines';
+}
+
+export function inboxFilterOf(route: ReturnType<typeof assistantRoute>): InboxKindFilter | undefined {
+  if (route.kind !== 'inbox' || !('filter' in route)) return undefined;
+  return inboxKind(route.filter);
 }
 
 export function assistantRoute(subPath: string) {
   if (!subPath) return { kind: 'root' } as const;
   const missing = { kind: 'missing' } as const;
+  const [rawPath, rawQuery] = subPath.split('?');
+  let queryKind: string | undefined;
+  if (rawQuery) {
+    const params = new URLSearchParams(rawQuery);
+    queryKind = params.get('kind') ?? undefined;
+    if ([...params.keys()].some(key => key !== 'kind')) return missing;
+  }
   let segments: string[];
   try {
-    segments = subPath.split('/').map(decodeURIComponent);
+    segments = rawPath.split('/').map(decodeURIComponent);
   } catch {
     return missing;
   }
@@ -329,17 +378,28 @@ export function assistantRoute(subPath: string) {
     return missing;
   }
   if (id === 'inbox') {
-    if (segments.length <= 2) return inboxRoute(view);
+    if (segments.length <= 2) {
+      const route = inboxRoute(view, undefined, queryKind);
+      return route;
+    }
+    if (view === 'open' && segments.length === 3) return inboxRoute('open', undefined, suffix);
     if (view !== 'item' || suffix.length > 128) return missing;
     if (segments.length === 3) return { kind: 'item', itemId: suffix } as const;
     return segments.length === 4 && action === 'work' ? { kind: 'item-work', itemId: suffix } as const : missing;
   }
   if (!profileId.safeParse(id).success) return missing;
-  if (view === 'inbox') return segments.length <= 3 ? inboxRoute(suffix, id) : missing;
+  if (view === 'inbox') {
+    if (segments.length <= 3) return inboxRoute(suffix, id, segments.length === 3 ? queryKind : queryKind);
+    if (segments.length === 4 && suffix === 'open') return inboxRoute('open', id, action);
+    if (segments.length === 4 && (suffix === 'snoozed' || suffix === 'resolved')) return inboxRoute(suffix, id, action);
+    return missing;
+  }
   if (segments.length === 1) return { kind: 'profile', id, view: 'chat' } as const;
   if (segments.length === 2 && (view === 'watch' || view === 'routines' || view === 'edit' || view === 'memory' || view === 'work' || view === 'adapt')) {
     return { kind: 'profile', id, view: view === 'watch' ? 'routines' : view } as const;
   }
+  if (segments.length === 3 && view === 'routines' && suffix && suffix.length <= 128)
+    return { kind: 'profile', id, view: 'routines', routineId: suffix } as const;
   return missing;
 }
 
@@ -743,7 +803,7 @@ function routinePatchInput(spec: RoutineSpec | Pick<RoutineSpec, 'name' | 'trigg
 }
 
 export const routineInputs = {
-  list: (assistantId: string): RpcInput<'routineList'> => ({ assistantId }),
+  list: (assistantId: string): RpcInput<'routineList'> => ({ assistantId, detail: true }),
   create: (assistantId: string, requestId: string, spec: RoutineSpec): RpcInput<'routineCreate'> => ({ assistantId, requestId, spec }),
   attach: (assistantId: string, requestId: string, target: WatchTarget): RpcInput<'routineAttach'> => ({ assistantId, requestId, target }),
   update: (row: RoutineView, requestId: string, spec: Parameters<typeof routinePatchInput>[0], includeTrigger: boolean): RpcInput<'routineUpdate'> =>
@@ -756,6 +816,10 @@ export const routineInputs = {
   dryStart: routineCas,
   dryGet: (row: RoutineView, jobId: string): RpcInput<'routineDryGet'> => ({ ...routineKey(row), jobId }),
   detach: routineCas,
+  get: (assistantId: string, routineId: string): RpcInput<'routineGet'> => ({ assistantId, routineId, detail: true }),
+  reconcile: (row: RoutineView, requestId: string, action: RpcInput<'routineReconcile'>['action'],
+    expectedExternalVersion: string, field?: RpcInput<'routineReconcile'>['field']): RpcInput<'routineReconcile'> =>
+    ({ ...routineCas(row, requestId), expectedExternalVersion, action, confirm: true, ...(field ? { field } : {}) }),
   delete: (row: RoutineView, requestId: string): RpcInput<'routineDelete'> => ({ ...routineCas(row, requestId), confirm: true }),
   retry: (row: RoutineView, requestId: string): RpcInput<'routineRetry'> => ({ ...routineKey(row), requestId: row.pendingRequestId ?? requestId }),
   candidates: (id: string, projectId: string): RpcInput<'routineCandidates'> => ({ id, ...(projectId ? { projectId } : {}) }),
@@ -976,6 +1040,122 @@ type ScheduleMarkerBase = { nextRunAt: number };
 export type ScheduleMarkerCluster<T extends ScheduleMarkerBase> = {
   at: number; position: number; count: number; items: T[];
 };
+
+export function compactPanel(width: number) {
+  return width > 0 && width <= 430;
+}
+
+export type SidebarPauseKind = 'checking' | 'unknown' | 'active' | 'paused';
+
+export function sidebarPauseState(query: {
+  data?: Result<RpcData<'pauseGet'>> | undefined;
+  error?: unknown;
+}): { kind: SidebarPauseKind; pending: number; paused: boolean } {
+  if (!query.data && !query.error) return { kind: 'checking', pending: 0, paused: false };
+  if (!query.data || query.data.ok !== true) return { kind: 'unknown', pending: 0, paused: false };
+  const pending = query.data.data.pendingStopFailures?.length ?? 0;
+  return { kind: query.data.data.paused ? 'paused' : 'active', pending, paused: query.data.data.paused };
+}
+
+export function pauseAckInput(snapshot: Pick<RpcData<'pauseGet'>, 'epoch' | 'revision' | 'stopFailuresRevision'>) {
+  if (snapshot.stopFailuresRevision === undefined) return undefined;
+  return { epoch: snapshot.epoch, expectedRevision: snapshot.revision, expectedStopFailuresRevision: snapshot.stopFailuresRevision };
+}
+
+type HealthCheck = NonNullable<TodaySnapshot['routinesHealth']['checks']>[number];
+
+export function uniqueHealthCounts(checks: readonly HealthCheck[] | undefined, globallyPaused = false) {
+  if (!checks) return undefined;
+  const conflict = new Set<string>(), paused = new Set<string>(), unchecked = new Set<string>(), unavailable = new Set<string>();
+  for (const check of checks) {
+    if (check.configAligned === 'conflict') conflict.add(check.routineId);
+    if (check.configAligned === 'unchecked') unchecked.add(check.routineId);
+    if (check.configAligned === 'unavailable') unavailable.add(check.routineId);
+    if (globallyPaused || check.localEnabled === false || check.externalEnabled === false) paused.add(check.routineId);
+  }
+  const overlap = [...conflict].some(id => paused.has(id));
+  return { conflict: conflict.size, paused: paused.size, unchecked: unchecked.size, unavailable: unavailable.size, overlap };
+}
+
+export function schedulePauseKind(check: HealthCheck | undefined, globallyPaused: boolean) {
+  if (globallyPaused) return 'global' as const;
+  if (check?.localEnabled === false) return 'local' as const;
+  if (check?.externalEnabled === false) return 'external' as const;
+  return undefined;
+}
+
+export function lastTickLabel(tick: HealthCheck['lastTick'], locale: Locale = 'ru') {
+  if (tick === 'quiet') return t(locale, 'noChanges');
+  if (tick === 'stale') return t(locale, 'staleData');
+  if (tick === null || tick === undefined) return t(locale, 'noData');
+  return tick;
+}
+
+export function lastOutcomeLabel(outcome: HealthCheck['lastOutcome'], locale: Locale = 'ru') {
+  if (outcome === 'running') return t(locale, 'running');
+  if (outcome === 'succeeded') return t(locale, 'completed');
+  if (outcome === 'failed') return t(locale, 'error');
+  if (outcome === 'skipped') return t(locale, 'skipped');
+  if (outcome === 'cancelled') return t(locale, 'cancelled');
+  return t(locale, 'noData');
+}
+
+export function checkDepthLabel(depth: HealthCheck['checkDepth'] | undefined, locale: Locale = 'ru') {
+  if (depth === 'none') return t(locale, 'checkDepthNone');
+  if (depth === 'summary') return t(locale, 'checkDepthSummary');
+  if (depth === 'full') return t(locale, 'checkDepthFull');
+  return t(locale, 'noData');
+}
+
+export function l1OnlyTeam(team: TodaySnapshot['team'], approvals: readonly unknown[]) {
+  return approvals.length === 0 && !team.some(row => row.effectiveLevel === 'L2' || row.effectiveLevel === 'L3');
+}
+
+export function inboxOtherOpen(counts: { open: number; urgent: number }) {
+  return Math.max(0, counts.open - counts.urgent);
+}
+
+export function bulkCloseEnabled(input: {
+  status: InboxItem['status']; search: string; countsError: boolean; counts?: { open: number };
+  page?: { items: readonly InboxItem[] }; nonUrgentCount: number;
+}) {
+  return input.status === 'open' && input.search.trim() === '' && !input.countsError && input.counts !== undefined
+    && input.page !== undefined && input.nonUrgentCount > 0;
+}
+
+export function freezeBulkItems(items: readonly InboxItem[]) {
+  const seen = new Set<string>();
+  const frozen: { itemId: string; expectedRevision: number }[] = [];
+  for (const item of items) {
+    if (item.status !== 'open' || item.importance === 'urgent' || seen.has(item.id)) continue;
+    seen.add(item.id);
+    frozen.push({ itemId: item.id, expectedRevision: item.revision });
+    if (frozen.length === 200) break;
+  }
+  return frozen;
+}
+
+export function approvalOutcomeKey(status: string): MessageKey {
+  if (status === 'approved') return 'approvedAwaiting';
+  if (status === 'executing') return 'executingApproval';
+  if (status === 'executed') return 'executedApproval';
+  if (status === 'failed') return 'executionFailed';
+  if (status === 'uncertain') return 'outcomeUnconfirmed';
+  if (status === 'denied') return 'deniedApproval';
+  if (status === 'expired') return 'expiredApproval';
+  if (status === 'cancelled') return 'cancelledApproval';
+  return 'approval';
+}
+
+export function routineConflictReason(code: string | null | undefined): MessageKey | undefined {
+  if (code === 'TARGET_CHANGED') return 'routineReasonTargetChanged';
+  if (code === 'INVALID_AUTOMATION') return 'routineReasonInvalid';
+  if (code === 'UNBOUND') return 'routineReasonUnbound';
+  if (code === 'NO_THREAD') return 'routineReasonNoThread';
+  if (code === 'UNAVAILABLE') return 'routineReasonUnavailable';
+  if (code === 'ROUTINE_UNCERTAIN') return 'routineReasonUncertain';
+  return undefined;
+}
 
 /** Cluster timeline markers whose centers are closer than the axis percentage threshold. */
 export function clusterScheduleMarkers<T extends ScheduleMarkerBase>(rows: readonly T[], left: number, span: number, thresholdPercent = 4): ScheduleMarkerCluster<T>[] {

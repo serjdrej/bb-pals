@@ -1,5 +1,5 @@
 import type { Database } from './assistant-storage.ts';
-import type { EfficiencySummary, RpcInput } from './rpc.ts';
+import type { EfficiencyDetail, EfficiencySummary, RpcInput } from './rpc.ts';
 
 const dayMs = 86_400_000;
 const zero = <T extends string>(keys: readonly T[]) => Object.fromEntries(keys.map(key => [key, 0])) as Record<T, number>;
@@ -8,7 +8,7 @@ function grouped(db: Database, sql: string, since: number, until: number) {
   return db.prepare(sql).all(since, until) as { key: string; count: number }[];
 }
 
-export function readEfficiency(db: Database, { days }: RpcInput<'efficiencyGet'>, now = Date.now()): EfficiencySummary {
+export function readEfficiency(db: Database, { days, detail }: RpcInput<'efficiencyGet'>, now = Date.now()): EfficiencySummary | EfficiencyDetail {
   const windowDays = days ?? 7;
   const until = now;
   const since = until - windowDays * dayMs;
@@ -17,9 +17,12 @@ export function readEfficiency(db: Database, { days }: RpcInput<'efficiencyGet'>
     WHERE action='launch' AND created_at>=? AND created_at<=? GROUP BY outcome`, since, until))
     if (row.key in launches) launches[row.key as keyof typeof launches] = row.count;
   const workOutcomes = zero(['done', 'blocked', 'failed', 'settled'] as const);
+  const extraWork = zero(['needs_input', 'needs_decision'] as const);
   for (const row of grouped(db, `SELECT work_outcome AS key,count(*) AS count FROM assistant_inbox_items
-    WHERE kind='work_result' AND last_seen_at>=? AND last_seen_at<=? GROUP BY work_outcome`, since, until))
+    WHERE kind='work_result' AND last_seen_at>=? AND last_seen_at<=? GROUP BY work_outcome`, since, until)) {
     if (row.key in workOutcomes) workOutcomes[row.key as keyof typeof workOutcomes] = row.count;
+    if (row.key in extraWork) extraWork[row.key as keyof typeof extraWork] = row.count;
+  }
   const approvals = zero(['approved', 'denied', 'expired'] as const);
   const approvedStatuses = new Set(['approved', 'executing', 'executed', 'failed', 'uncertain']);
   for (const row of grouped(db, `SELECT status AS key,count(*) AS count FROM assistant_approvals
@@ -64,5 +67,16 @@ export function readEfficiency(db: Database, { days }: RpcInput<'efficiencyGet'>
     b.approvals - a.approvals || a.assistantName.localeCompare(b.assistantName) || a.assistantId.localeCompare(b.assistantId))
     .slice(0, 5).map(({ total: _total, ...row }) => row);
 
-  return { windowDays, since, until, launches, workOutcomes, approvals, egress, watchEvents, topPals };
+  const summary = { windowDays, since, until, launches, workOutcomes, approvals, egress, watchEvents, topPals };
+  if (detail !== true) return summary;
+  const retentionDays = (db.prepare('SELECT decision_retention_days AS days FROM assistant_global_state WHERE id=1').get() as { days: number }).days;
+  const approvalOutcomes = zero(['executed', 'failed', 'uncertain', 'awaiting'] as const);
+  for (const row of grouped(db, `SELECT status AS key,count(*) AS count FROM assistant_approvals
+    WHERE created_at>=? AND created_at<=? GROUP BY status`, since, until)) {
+    if (row.key === 'executed' || row.key === 'failed' || row.key === 'uncertain')
+      approvalOutcomes[row.key] = row.count;
+    else if (row.key === 'approved' || row.key === 'executing') approvalOutcomes.awaiting += row.count;
+  }
+  return { ...summary, workOutcomes: { ...workOutcomes, ...extraWork }, retentionDays,
+    windowTruncated: retentionDays < windowDays, approvalOutcomes };
 }

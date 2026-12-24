@@ -41,23 +41,27 @@ export function ActionApprovalCard({ payload, expiresAt, showTarget = true, chil
   const expires = new Date(expiresAt);
   return <section lang={locale} className="assistants-approval" aria-label={t('approvalRequest')}>
     <header><strong>{title}</strong></header>
+    <p>{t('action')}: {t(labels[payload.kind])}</p>
     {showTarget && <ActionApprovalTarget payload={payload} />}
+    {plan[0] && <p>{t('expectedConsequence')}: {plan[0]}</p>}
+    <div><strong>{t('risk')}</strong><p>{risk}</p></div>
+    <small>{t('replyBy')} <time dateTime={expires.toISOString()}>{fullTime(expiresAt, locale)}</time></small>
     {payload.kind === 'pr_ready' && payload.target?.repo && payload.target.prNumber && <p role="note" className="assistants-hint">
       {t('manualPrReadyNote')}{' '}
       <UrlLink href={`https://github.com/${payload.target.repo}/pull/${payload.target.prNumber}`} target="_blank" rel="noreferrer">
         {t('openPullRequest')}
       </UrlLink>
     </p>}
-    <div><strong>{t('plan')}</strong><ol>{plan.map((step, index) => <li key={index}>{step}</li>)}</ol></div>
-    {!!files?.length && <details><summary>{t('affectedFiles', { count: files.length })}</summary>
-      <ul>{files.map((file, index) => <li key={index}><code>{file}</code></li>)}</ul>
-    </details>}
-    {diff.patch && <details><summary>{t('diffExcerpt')}</summary>
-      <Diff path={diff.path} patch={diff.patch} overflow="scroll" />
-    </details>}
-    <div><strong>{t('risk')}</strong><p>{risk}</p></div>
-    {rollback && <div><strong>{t('rollback')}</strong><p>{rollback}</p></div>}
-    <small>{t('replyBy')} <time dateTime={expires.toISOString()}>{fullTime(expiresAt, locale)}</time></small>
+    <details><summary>{t('planAndRisk')}</summary>
+      <div><strong>{t('plan')}</strong><ol>{plan.map((step, index) => <li key={index}>{step}</li>)}</ol></div>
+      {!!files?.length && <details><summary>{t('affectedFiles', { count: files.length })}</summary>
+        <ul>{files.map((file, index) => <li key={index}><code>{file}</code></li>)}</ul>
+      </details>}
+      {diff.patch && <details><summary>{t('diffExcerpt')}</summary>
+        <Diff path={diff.path} patch={diff.patch} overflow="scroll" />
+      </details>}
+      {rollback && <div><strong>{t('rollback')}</strong><p>{rollback}</p></div>}
+    </details>
     {children}
   </section>;
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.2]
+
+### Changed
+
+- Today reads operational blocks first: pause, needs-attention, upcoming runs, in-progress work, and recent results, with Pal catalog and 7-day activity below.
+- Pause, sidebar, and schedule states stay honest when counts, checks, or snapshots are missing, and routine links open `<assistantId>/routines/<routineId>`.
+- Conflicted routines show a field-by-field Saved in Pals vs Active in Automations diff with confirmed reconcile actions.
+- Inbox uses Close notification / Close non-urgent on this page, kind filters before pagination, and an accessible bulk-close dialog.
+- Narrow 320–430px panels keep Stop visible, move secondary actions into More, and keep 40–44px touch targets.
+
 ## [1.0.1]
 
 ### Changed

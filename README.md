@@ -6,7 +6,7 @@ Pals gives you persistent, named AI assistants in BB. Each Pal has its own chat,
 
 ![Studio on a calm day in the light BB theme, with Pal cards and upcoming routines](docs/pals-studio-calm.png)
 
-> Current release: **1.0.1** — native BB 0.51 shell with a resizable Pal directory, command shortcuts, lazy UI surfaces, Studio and Pulse 2.0, compact 420px thread-tab launching, and migration-verified controlled autonomy.
+> Current release: **1.0.2** — honest pause and Today status, routine deep-links with a Saved-in-Pals vs Active-in-Automations diff, inbox close/kind filters, L3 approval outcome tracking, and compact 320–430px panels.
 
 ## Install in BB
 

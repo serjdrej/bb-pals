@@ -1809,3 +1809,24 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .assistants-launch-card dd { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .assistants-launch-card .assistants-actions { display: grid; gap: 7px; }
 .assistants-launch-card .assistants-button { justify-content: center; width: 100%; }
+
+.pals-sidebar-autonomy-wrap { display: grid; gap: 6px; }
+.pals-sidebar-autonomy[data-state="checking"] .pals-sidebar-autonomy-dot,
+.pals-sidebar-autonomy[data-state="unknown"] .pals-sidebar-autonomy-dot { display: none; }
+.pals-sidebar-autonomy[data-state="checking"],
+.pals-sidebar-autonomy[data-state="unknown"] { color: var(--muted-foreground); }
+.pals-body-sections, .pals-body-view-switch { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; }
+.pals-body-sections button, .pals-body-view-switch button, .pals-header-more, .pals-header-pause,
+.assistants-emergency-button, .assistants-approval-actions button { min-height: 44px; min-width: 44px; }
+.assistants-routine-diff { display: grid; gap: 8px; min-width: 0; }
+.assistants-routine-diff-field { display: grid; gap: 4px; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.assistants-routine-diff-field[data-changed="true"] { border-color: var(--assistants-watch-amber); }
+.assistants-routine-card[data-selected="true"] { outline: 2px solid var(--ring, var(--foreground)); }
+.assistants-panel, .today-shell, .today-body, .assistants-routine-card, .assistants-inbox-card { min-width: 0; overflow-wrap: anywhere; }
+.assistants-panel :is(a, button, input, summary, [tabindex]):focus-visible { outline: 2px solid var(--ring, var(--foreground)); outline-offset: 2px; scroll-margin-top: 48px; }
+@container (max-width: 430px) {
+  .pals-header-sections, .pals-header-content .pals-header-view-switch { display: none; }
+  .today-run, .assistants-routine-diff-field, .assistants-inbox-toolbar { display: grid; gap: 6px; }
+  .assistants-button, .today-icon, .assistants-item-actions button { min-height: 40px; min-width: 40px; }
+}
+.pals-header-content[data-compact="true"] .pals-header-pause span { display: inline; }

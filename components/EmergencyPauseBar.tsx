@@ -3,7 +3,7 @@ import { useId, useState } from 'react';
 import { experimental_useRpcQuery, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData, type TodaySnapshot } from '../rpc.ts';
 import { pluralKey, type MessageKey } from '../i18n.ts';
-import { chunkIds, fullTime, todayInputs } from '../ui-logic.ts';
+import { chunkIds, fullTime, pauseAckInput, todayInputs } from '../ui-logic.ts';
 import { PanelIcon } from './PanelUi.tsx';
 import { useTodayAction } from './use-today-action.ts';
 
@@ -34,6 +34,8 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
   const action = useTodayAction(refetch);
   const pending = routines.filter(row => row.wasEnabled && row.resumedAt === null || row.pauseResult === 'failed' || row.pauseResult === 'missing');
   const pendingFailures = snapshot.pendingStopFailures ?? [];
+  const countUnavailable = snapshot.activeCountUnavailable === true
+    || (live.data?.ok === true && live.data.data.activeCountUnavailable === true);
   const eligible = new Set(pending.filter(row => row.wasEnabled && row.pauseResult === 'paused').map(row => row.routineId));
   const selected = selection.epoch === epoch ? selection.ids.filter(id => eligible.has(id)) : [];
   const names = new Map(routines.map(row => [row.routineId, `${row.assistantName} · ${row.name}`]));
@@ -102,16 +104,27 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
       {t('pausedSince')} <time dateTime={new Date(pausedAt).toISOString()}>{fullTime(pausedAt, locale)}</time>
       {' · '}{t(pluralKey(locale, unresumedCount, { one: 'unresumedCountOne', few: 'unresumedCountFew', many: 'unresumedCountMany' }), { count: unresumedCount })}
     </p>}
+    {paused && <p role="status">{t('newLaunchesPaused')}</p>}
+    {countUnavailable && <p role="status">{t('activeCountUnavailable')}</p>}
     {pendingFailures.length > 0 && <div className="assistants-console-line">
-      <p role="status">{t('pendingStopFailures', { count: pendingFailures.length })}</p>
+      <p role="status">{t('unconfirmedThreadStops')} · {pendingFailures.length}</p>
       {paused && <button className="assistants-button" type="button" disabled={action.busy}
         onClick={() => void action.run(`pause-retry:${revision}`,
           id => rpc.call('pauseSet', todayInputs.pause(revision, id, true, true)))}>{t('retryStop')}</button>}
       <button className="assistants-button assistants-quiet" type="button" disabled={action.busy}
-        onClick={() => void action.run(`pause-ack:${revision}`,
-          () => rpc.call('pauseAckStopFailures', { epoch, expectedRevision: revision,
-            expectedStopFailuresRevision: snapshot.stopFailuresRevision ?? (live.data?.ok ? live.data.data.stopFailuresRevision ?? 0 : 0) }))}>{t('ackStopFailures')}</button>
+        onClick={() => {
+          const input = pauseAckInput(snapshot);
+          if (!input) {
+            void refetch();
+            return;
+          }
+          void action.run(`pause-ack:${revision}:${input.expectedStopFailuresRevision}`,
+            () => rpc.call('pauseAckStopFailures', input));
+        }}>{t('ackStopFailures')}</button>
     </div>}
+    {pendingFailures.length > 0 && snapshot.stopFailuresRevision === undefined &&
+      <p role="alert">{t('refreshStopFailures')} <button type="button" className="assistants-button" onClick={() => void refetch()}>{t('retry')}</button></p>}
+    {paused && unresumedCount > 0 && <p>{t('pausedRoutinesWaiting')}</p>}
     {paused && failed > 0 && <div className="assistants-console-line">
       <p role="status">{t('pauseRoutinesFailed', { count: failed })}</p>
       <button className="assistants-button" type="button" disabled={action.busy}
@@ -121,7 +134,7 @@ export function EmergencyPauseBar({ snapshot, refetch }: {
       <p>{t('pauseDescription')}</p>
       <label className="assistants-console-check">
         <input type="checkbox" checked={stopRunning} disabled={action.busy} onChange={e => setStopRunning(e.target.checked)} />
-        {t('stopActiveThreads')}{live.data?.ok ? (live.data.data.activeCountUnavailable ? ` (${t('activeCountUnavailable')})` : ` (${live.data.data.activeAutonomousCount})`) : ''}
+        {t('stopActiveThreads')}{live.data?.ok ? (live.data.data.activeCountUnavailable ? ` · ${t('stopAttemptHint')}` : ` (${live.data.data.activeAutonomousCount})`) : ''}
       </label>
       <div className="assistants-console-actions">
         <button type="button" className="assistants-button assistants-emergency-button" disabled={action.busy}

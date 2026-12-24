@@ -21,8 +21,9 @@ import { prepareTemplateInterview } from '../panel-session.ts';
 import { assistantsRpc, type AssistantProfile } from '../rpc.ts';
 import { WorkLaunchPanel } from './WorkLaunchPanel.tsx';
 
-import { assistantRoute, groupProfiles, inboxPath, profileStatus, resolveProfile, sessionApplyInput,
+import { assistantRoute, compactPanel, groupProfiles, inboxFilterOf, inboxPath, profileStatus, resolveProfile, sessionApplyInput,
   sidebarViewport, templatePath, type TemplateAdaptationInput } from '../ui-logic.ts';
+import { rememberTodayReturn, setPanelWidth, takeTodayReturn, useTodayView } from '../today-view-store.ts';
 import { useAttentionSummary, useInboxCounts } from '../use-assistant-attention.ts';
 import { ru, type MessageKey } from '../i18n.ts';
 
@@ -173,14 +174,21 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   const attention = useAttentionSummary();
   const live = experimental_useSidebarThreads();
   const [viewport, setViewport] = useState<'mobile' | 'narrow' | 'wide'>('wide');
+  const [panelPx, setPanelPx] = useState(0);
+  const compact = compactPanel(panelPx);
   const mobile = viewport === 'mobile';
+  const [todayView] = useTodayView();
   const [now, setNow] = useState(Date.now);
   const [startedThreads, setStartedThreads] = useState<ReadonlyMap<string, string>>(() => new Map());
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
-    const update = () => setViewport(sidebarViewport(element.clientWidth));
+    const update = () => {
+      setViewport(sidebarViewport(element.clientWidth));
+      setPanelPx(element.clientWidth);
+      setPanelWidth(element.clientWidth);
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(element);
@@ -263,12 +271,27 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
     if (focusFrame.current !== undefined) window.cancelAnimationFrame(focusFrame.current);
   }, []);
 
+  useLayoutEffect(() => {
+    if (route.kind !== 'today' && route.kind !== 'root') return;
+    const saved = takeTodayReturn();
+    if (!saved) return;
+    const scroller = root.current?.querySelector<HTMLElement>('.today-scroll');
+    if (scroller) scroller.scrollTop = saved.scrollTop;
+    const origin = root.current?.querySelector<HTMLElement>(`[data-today-origin="${CSS.escape(saved.focus)}"]`);
+    origin?.focus();
+  }, [route.kind, subPath]);
+
   function statusOf(profile: AssistantProfile) {
     return profileStatus(profile, profile.threadId ? byThread.get(profile.threadId) : undefined, locale);
   }
 
   function open(path = '', ...focus: string[]) {
     if (path.split('/').map(encodeURIComponent).join('/') === subPath) return;
+    const fromToday = route.kind === 'today' || route.kind === 'root';
+    if (fromToday && path.includes('/routines/')) {
+      const scroller = root.current?.querySelector<HTMLElement>('.today-scroll');
+      rememberTodayReturn({ view: todayView, scrollTop: scroller?.scrollTop ?? 0, focus: path });
+    }
     nextFocus.current = focus;
     navigate.toPluginPanel('pals', path ? { subPath: path } : undefined);
   }
@@ -407,15 +430,15 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   } else if (route.kind === 'decisions') {
     body = <DecisionsPanel key={subPath} profiles={ordered} assistantId={'assistantId' in route ? route.assistantId : undefined} onItem={openItem} />;
   } else if (route.kind === 'inbox' && (!route.id || selected)) {
-    const path = inboxPath(route.status, selectedId);
+    const path = inboxPath(route.status, selectedId, inboxFilterOf(route));
     body = <>
-      <InboxPanel key={path} status={route.status} assistantId={selectedId}
+      <InboxPanel key={path} status={route.status} assistantId={selectedId} kind={inboxFilterOf(route)}
         initialCursors={inboxCursors.current.get(path)?.cursors}
         initialSearch={inboxCursors.current.get(path)?.search}
         onPage={(cursors, search) => inboxCursors.current.set(path, { cursors, search })}
         profiles={profiles} threads={byThread} now={now} onItem={openItem} onWork={openItemWork}
         countsError={inboxCounts.error} counts={inboxCounts.data} retryCounts={inboxCounts.refetch}
-        onStatus={status => open(inboxPath(status, selectedId), 'inbox-tab:' + status)} />
+        onStatus={status => open(inboxPath(status, selectedId, inboxFilterOf(route)), 'inbox-tab:' + status)} />
     </>;
   } else if (route.kind === 'item' || route.kind === 'item-work') {
     const { itemId } = route;
@@ -440,7 +463,9 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
         onBack={() => backFromWork(profile.id, profile.id, 'header-actions')} />
       <WorkLaunchPanel key={profile.id} assistantId={profile.id} />
     </> : <>
-      {view === 'routines' ? <RoutinesPanel key={profile.id} profile={profile}
+      {view === 'routines' ? <RoutinesPanel key={profile.id + ':' + ('routineId' in route ? route.routineId ?? '' : '')} profile={profile}
+        routineId={'routineId' in route ? route.routineId : undefined}
+        onBackToList={() => open(profile.id + '/routines', 'heading')}
         onOpenRoot={() => open(profile.id, 'heading')} /> :
         view === 'memory' ? <MemoryPanel key={selected.id} assistantId={selected.id} sopChars={selected.instructions.length} /> : selected.threadId ? (
         <>
@@ -466,6 +491,15 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
 
   return (
     <div ref={root} lang={locale} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute} data-container-width={viewport}>
+      {compact && selected && !editing && <nav className="pals-body-sections" aria-label={t('profileSections')}>
+        {[
+          { key: 'chat', label: t('chat'), path: selected.id },
+          { key: 'inbox', label: t('inbox'), path: inboxPath('open', selected.id) },
+          { key: 'routines', label: t('routines'), path: selected.id + '/routines' },
+          { key: 'memory', label: t('memory'), path: selected.id + '/memory' },
+          { key: 'settings', label: t('settings'), path: selected.id + '/edit' },
+        ].map(section => <button type="button" key={section.key} onClick={() => open(section.path, 'heading')}>{section.label}</button>)}
+      </nav>}
       <main className="assistants-main" aria-label={t('workspace')}>{body}</main>
 
     </div>

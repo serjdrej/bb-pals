@@ -912,7 +912,14 @@ export const efficiencySummary = z.strictObject({
   topPals: z.array(z.strictObject({ ...owner, assistantName: z.string(),
     launches: revision, workDone: revision, approvals: revision })).max(5),
 });
+export const efficiencyDetail = efficiencySummary.extend({
+  retentionDays: z.int().min(7).max(365),
+  windowTruncated: z.boolean(),
+  approvalOutcomes: efficiencyCounts(['executed', 'failed', 'uncertain', 'awaiting'] as const),
+  workOutcomes: efficiencyCounts(['done', 'blocked', 'failed', 'settled', 'needs_input', 'needs_decision'] as const),
+});
 export type EfficiencySummary = z.infer<typeof efficiencySummary>;
+export type EfficiencyDetail = z.infer<typeof efficiencyDetail>;
 
 export const localeState = z.strictObject({
   preference: z.enum(localePreferences),
@@ -1171,7 +1178,8 @@ export const assistantsRpc = defineRpcContract({
   },
   todayRefreshRoutines: { input: z.strictObject(detailFlag), output: resultSchema(todayRoutinesHealth) },
   efficiencyGet: { tags: () => ['today', 'decisions', 'inbox', 'approvals'],
-    input: z.strictObject({ days: z.int().min(1).max(30).optional() }), output: resultSchema(efficiencySummary) },
+    input: z.strictObject({ days: z.int().min(1).max(30).optional(), ...detailFlag }),
+    output: resultSchema(z.union([efficiencyDetail, efficiencySummary])) },
   pauseSet: {
     input: z.strictObject({ expectedRevision: revision, requestId: uuid, paused: z.boolean(), stopRunning: z.boolean().optional() }),
     output: resultSchema(pauseSetResult),

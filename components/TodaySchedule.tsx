@@ -1,7 +1,8 @@
 import { useLocale } from './LocaleContext.tsx';
 import { formatClock } from '../i18n.ts';
 import type { TodaySnapshot } from '../rpc.ts';
-import { clusterScheduleMarkers, routineTime } from '../ui-logic.ts';
+import { checkDepthLabel, clusterScheduleMarkers, displayTimezone, lastOutcomeLabel, lastTickLabel, routinePath, routineTimeLabel,
+  schedulePauseKind, uniqueHealthCounts } from '../ui-logic.ts';
 import { PanelLink } from './PanelUi.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
@@ -11,12 +12,13 @@ const problems = {
 } as const;
 const hour = 3_600_000;
 
-export function TodaySchedule({ data, pulse, onOpen, check, busy, error }: {
+export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCheckedAt }: {
   data: TodaySnapshot; pulse: boolean; onOpen(path: string): void; check(): void; busy: boolean; error?: string;
+  staleCheckedAt?: number | null;
 }) {
   const { locale, t } = useLocale();
   const clock = (at: number) => formatClock(locale, at);
-  const { upcomingRoutines: rows, routinesHealth: health, asOf } = data;
+  const { upcomingRoutines: rows, routinesHealth: health, asOf, pause } = data;
   const start = new Date(asOf);
   start.setMinutes(0, 0, 0);
   const left = start.getTime() - hour, span = 6 * hour;
@@ -27,15 +29,44 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error }: {
   const healthOf = (items: typeof marks) => items.some(row => row.problem === 'failed' || row.problem === 'uncertain' || row.problem === 'unavailable') ? 'error'
     : items.some(row => row.problem === 'paused') ? 'paused'
     : items.some(row => row.problem === 'waiting_root') ? 'muted' : 'healthy';
+  const checks = health.checks;
+  const counts = uniqueHealthCounts(checks, pause.paused);
+  const checkById = new Map((checks ?? []).map(row => [row.routineId, row]));
+  const checkedAt = error && staleCheckedAt != null ? staleCheckedAt : health.checkedAt;
+  const depth = checks?.[0]?.checkDepth;
+  function pathOf(row: typeof rows[number]) {
+    return routinePath(row.assistantId, row.routineId);
+  }
   function link(row: typeof rows[number]) {
-    return <PanelLink subPath={row.assistantId + '/routines'} onNavigate={() => onOpen(row.assistantId + '/routines')}>
-      {row.name}</PanelLink>;
+    const path = pathOf(row);
+    return <PanelLink subPath={path} data-today-origin={path} onNavigate={() => onOpen(path)}>{row.name}</PanelLink>;
+  }
+  function statusOf(row: typeof rows[number]) {
+    const item = checkById.get(row.routineId);
+    const pauseKind = schedulePauseKind(item, pause.paused);
+    if (pauseKind === 'global') return t('globalPause');
+    if (pauseKind === 'local') return t('localPause');
+    if (pauseKind === 'external') return t('externalPause');
+    if (item?.hasSchedule === false) return t('noSchedule');
+    if (row.scheduleState === 'unscheduled' && !pauseKind) return routineTimeLabel(row, asOf, locale);
+    return row.problem ? t(problems[row.problem]) : routineTimeLabel(row, asOf, locale);
   }
   return <section className="today-schedule">
     <header className="today-section-head"><h2>{pulse ? t('routineSchedule') : t('upcomingRuns')}</h2>
-      <button type="button" className="today-health" onClick={check} disabled={busy} title={t('checkRoutines')} aria-label={t('checkRoutines')}>
-        ↻ {busy ? t('checking') : t('healthyCount', { count: health.healthyCount })}{health.issues.length > 0 && t('issueCount', { count: health.issues.length })}
-        {health.uncheckedCount > 0 && t('uncheckedCount', { count: health.uncheckedCount })}</button></header>
+      <button type="button" className="today-health" onClick={check} disabled={busy} title={t('checkNow')} aria-label={t('checkNow')}>
+        ↻ {busy ? t('checking') : t('checkNow')} · {t('healthyCount', { count: health.healthyCount })}</button></header>
+    <p className="assistants-hint">
+      {checkedAt != null ? t('checkedAtLabel', { time: clock(checkedAt) }) : t('noData')}
+      {' · '}{checkDepthLabel(depth, locale)}
+      {' · '}{t('snapshotAsOf', { time: clock(asOf) })}
+      {' · '}{displayTimezone(locale)}
+      {error && staleCheckedAt != null ? ' · ' + t('staleCheck') : ''}
+    </p>
+    {counts ? <p className="assistants-hint">
+      {t('conflictCount', { count: counts.conflict })} · {t('pausedCount', { count: counts.paused })}
+      {' · '}{t('uncheckedHealthCount', { count: counts.unchecked })} · {t('unavailableHealthCount', { count: counts.unavailable })}
+      {counts.overlap ? ' · ' + t('healthOverlap') : ''}
+    </p> : <p className="assistants-hint">{t('healthUnknown')}</p>}
     {error && <p role="alert">{error}</p>}
     {marks.length > 0 && <div className="today-ruler" aria-label={t('upcomingTimeline')}>
       <div className="today-hours">{Array.from({ length: 7 }, (_, i) => <time key={i}>{clock(left + hour * i)}</time>)}</div>
@@ -43,19 +74,25 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error }: {
         {clusters.map(cluster => <span className="today-marker" key={cluster.items.map(row => row.routineId).join(':')} style={{ left: cluster.position + '%' }}>
           {cluster.count > 1 ? <Popover><PopoverTrigger asChild><button type="button" aria-label={t('clusteredRuns', { count: cluster.count })}>
             <i data-health={healthOf(cluster.items)} /><b>×{cluster.count}</b>
-          </button></PopoverTrigger><PopoverContent className="today-popover assistants-overlay-tokens" align="start">
+          </button></PopoverTrigger><PopoverContent className="today-popover assistants-overlay-tokens" align="start" mobileTitle={t('upcomingRuns')}>
             <ul>{cluster.items.map(row => <li key={row.routineId}><span className="today-run-health" data-health={healthOf([row])} aria-hidden="true" />
-              {clock(row.nextRunAt!)} · {link(row)}{row.problem && ' · ' + t(problems[row.problem])}</li>)}</ul>
+              {clock(row.nextRunAt!)} · {row.assistantName} · {link(row)} · {statusOf(row)}</li>)}</ul>
           </PopoverContent></Popover> : <>
             <i data-health={healthOf(cluster.items)} title={cluster.items.map(row => clock(row.nextRunAt!) + ' · ' + row.name).join('\n')} />
+            {link(cluster.items[0])}
           </>}
         </span>)}</div>
-      <div className="today-legend">{marks.map(row => <span key={row.routineId} data-health={healthOf([row])}>{clock(row.nextRunAt!)} · {link(row)}
-        {row.problem && ' · ' + t(problems[row.problem])}</span>)}</div>
+      <div className="today-legend">{marks.map(row => <span key={row.routineId} data-health={healthOf([row])}>{clock(row.nextRunAt!)} · {row.assistantName} · {link(row)}
+        {' · '}{statusOf(row)}</span>)}</div>
     </div>}
-    {rows.filter(row => !marked.has(row.routineId)).map(row => <div className="today-run" key={row.routineId}>
-      <time>{routineTime(row, asOf, locale)}</time><strong>{link(row)}</strong><small data-problem={!!row.problem}>{row.assistantName}{row.problem && ' · ' + t(problems[row.problem])}</small>
-    </div>)}
+    {rows.filter(row => !marked.has(row.routineId)).map(row => {
+      const item = checkById.get(row.routineId);
+      return <div className="today-run" key={row.routineId}>
+        <time>{statusOf(row)}</time><strong>{link(row)}</strong>
+        <small data-problem={!!row.problem}>{row.assistantName} · {statusOf(row)}</small>
+        {item && <small>{t('latestOutcome')}: {lastOutcomeLabel(item.lastOutcome, locale)} · {lastTickLabel(item.lastTick, locale)}</small>}
+      </div>;
+    })}
     {!rows.length && <p className="assistants-hint">{t('noActiveRoutines')}</p>}
   </section>;
 }

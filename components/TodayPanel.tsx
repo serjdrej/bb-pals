@@ -1,10 +1,12 @@
 import { LocaleSwitcher, useLocale } from './LocaleContext.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, UrlLink, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
-import { assistantsRpc, type AssistantProfile, type AttentionSummary, type TodaySnapshot } from '../rpc.ts';
+import { assistantsRpc, type AssistantProfile, type AttentionSummary, type EfficiencyDetail, type TodaySnapshot } from '../rpc.ts';
 import { formatClock, formatDay, type MessageKey } from '../i18n.ts';
-import { fullTime, prChip, todayChatAttention, todayInputs, workOutcomeLabel, workOutcomeTone, type profileStatus } from '../ui-logic.ts';
-import { useTodayView } from '../today-view-store.ts';
+import { approvalOutcomeKey, compactPanel, fullTime, inboxOtherOpen, inboxPath, l1OnlyTeam, prChip, routinePath,
+  todayChatAttention, todayInputs, workOutcomeLabel, workOutcomeTone, type profileStatus } from '../ui-logic.ts';
+import { dismissDecidedApproval, rememberDecidedApproval, setTodayView, useDecidedApprovals, usePanelWidth, useTodayView } from '../today-view-store.ts';
+import { useInboxCounts } from '../use-assistant-attention.ts';
 import { useInboxWakeup } from '../use-visible-polling.ts';
 import { ActionApprovalCard, ActionApprovalTarget } from './ActionApprovalCard.tsx';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
@@ -44,6 +46,7 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
   const [note, setNote] = useState('');
   const [decided, setDecided] = useState(false);
   const action = useTodayAction(refetch);
+  const submitting = useRef(false);
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
     const timer = window.setTimeout(() => setClock(Date.now()), Math.max(0, row.expiresAt - Date.now()));
@@ -51,18 +54,23 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
   }, [row.expiresAt]);
   const closed = decided || row.expiresAt <= Math.max(clock, Date.now());
   async function decide(choice: 'approve' | 'deny') {
-    if (closed || row.expiresAt <= Date.now() || (choice === 'approve' && (blocked || !row.canApprove))) return;
+    if (submitting.current || closed || row.expiresAt <= Date.now() || (choice === 'approve' && (blocked || !row.canApprove))) return;
+    submitting.current = true;
     const result = await action.run(JSON.stringify([row.approvalId, row.revision, choice, note.trim()]),
       id => rpc.call('approvalDecide', todayInputs.approval(row.approvalId, row.revision, id, choice, note)));
+    submitting.current = false;
     if (!result) return;
     setDecided(true);
+    rememberDecidedApproval(row.approvalId);
     onDecision({ key: result.status === 'approved' ? 'approvedNotice' : 'deniedNotice', title: row.title });
   }
   return <li className="assistants-console-approval">
     <div className="today-decision-copy">
       <small>{t('approvalDeadline', { time: formatClock(locale, row.expiresAt) })}</small><h3>{row.title}</h3>
-      <span>{row.assistantName}</span>
+      <span>{t('initiator')}: {row.assistantName}</span>
       <ActionApprovalTarget payload={row.payload} />
+      <p>{t('expectedConsequence')}: {row.payload.plan[0]}</p>
+      <p>{t('risk')}: {row.risk}</p>
       <details><summary>{t('planAndRisk')}</summary>
         <ActionApprovalCard payload={row.payload} expiresAt={row.expiresAt} showTarget={false}>
           <span>Push · {t(pushStates[row.pushState])}</span><ThreadButton id={row.threadId} />
@@ -82,23 +90,54 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
   </li>;
 }
 
+function ApprovalFollowUp({ approvalId }: { approvalId: string }) {
+  const { t } = useLocale();
+  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'approvalGet', input: { approvalId } });
+  const data = query.data?.ok ? query.data.data : undefined;
+  if (!data) return query.error || query.data?.ok === false
+    ? <li><p role="alert">{t('approvalReadFailed')}</p></li> : <li><p role="status">{t('loadingToday')}</p></li>;
+  const finished = ['executed', 'failed', 'uncertain', 'denied', 'expired', 'cancelled'].includes(data.status);
+  return <li className="assistants-console-approval" data-approval-id={data.approvalId}>
+    <p role="status">{t(approvalOutcomeKey(data.status))}</p>
+    <strong>{data.title}</strong>
+    {data.execution && <p>{data.execution.message}</p>}
+    <ThreadButton id={data.threadId} />
+    {finished && <button type="button" className="assistants-button assistants-quiet"
+      onClick={() => dismissDecidedApproval(approvalId)}>{t('dismissNotice')}</button>}
+  </li>;
+}
+
 function EfficiencyActivity() {
   const { t } = useLocale();
-  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'efficiencyGet', input: {} });
-  const data = query.data?.ok ? query.data.data : undefined;
+  const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'efficiencyGet', input: { detail: true } });
+  const data = query.data?.ok ? query.data.data as EfficiencyDetail : undefined;
   if (!data) return null;
   const metric = (label: string, value: number, detail?: string) => <div key={label}>
     <b className="assistants-efficiency-value">{value}</b><small>{label}{detail ? ' · ' + detail : ''}</small>
   </div>;
   return <details className="today-efficiency">
     <summary>{t('activity7Days')} · {data.workOutcomes.done} {t('efficiencyCompleted').toLowerCase()} · {data.watchEvents} {t('efficiencyWatchEvents').toLowerCase()}</summary>
+    <p className="assistants-hint">{t('efficiencyPeriod', { days: data.windowDays })} · {t('efficiencyLaunchBasis')}</p>
+    <p className="assistants-hint">{t('efficiencyWorkBasis')}</p>
+    <p className="assistants-hint">{t('efficiencyApprovalBasis')}</p>
+    {'retentionDays' in data && <p className="assistants-hint">{t('efficiencyRetention', { days: data.retentionDays })}
+      {data.windowTruncated ? ' · ' + t('efficiencyTruncated') : ''}</p>}
     <div className="today-efficiency-grid">
       {metric(t('efficiencyLaunches'), data.launches.allowed, `${data.launches.deferred} ↷ · ${data.launches.rejected} ×`)}
       {metric(t('efficiencyCompleted'), data.workOutcomes.done, `${data.workOutcomes.blocked} ${t('blocked').toLowerCase()} · ${data.workOutcomes.failed} ${t('failed').toLowerCase()}`)}
+      {metric(t('efficiencyNeedsInput'), data.workOutcomes.needs_input ?? 0)}
+      {metric(t('efficiencyNeedsDecision'), data.workOutcomes.needs_decision ?? 0)}
       {metric(t('efficiencyApprovals'), data.approvals.approved, `${data.approvals.denied} ${t('denied').toLowerCase()} · ${data.approvals.expired} ${t('expired').toLowerCase()}`)}
       {metric(t('efficiencyEgress'), data.egress.allowed, `${data.egress.rejected} ${t('rejected').toLowerCase()} · ${data.egress.loops} ${t('loop').toLowerCase()}`)}
       {metric(t('efficiencyWatchEvents'), data.watchEvents)}
     </div>
+    {'approvalOutcomes' in data && <div className="today-efficiency-grid">
+      <strong>{t('efficiencyApprovalOutcomes')}</strong>
+      {metric(t('efficiencyExecuted'), data.approvalOutcomes.executed)}
+      {metric(t('efficiencyFailed'), data.approvalOutcomes.failed)}
+      {metric(t('efficiencyUncertain'), data.approvalOutcomes.uncertain)}
+      {metric(t('efficiencyAwaiting'), data.approvalOutcomes.awaiting)}
+    </div>}
     {data.topPals.length > 0 && <div className="today-efficiency-pals"><strong>{t('efficiencyTopPals')}</strong>
       <ol>{data.topPals.map(row => <li key={row.assistantId}>{row.assistantName} · {row.launches}/{row.workDone}/{row.approvals}</li>)}</ol>
     </div>}
@@ -115,21 +154,33 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
   const { locale, t } = useLocale();
   const [view] = useTodayView();
   const pulse = view === 'pulse';
+  const compact = compactPanel(usePanelWidth());
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'todayGet', input: todayInputs.snapshot() });
   const data = query.data?.ok ? query.data.data : undefined;
   const error = query.error || query.data?.ok === false;
   const rpc = useRpc<typeof assistantsRpc>();
   const routines = useTodayAction(query.refetch);
+  const inbox = useInboxCounts();
+  const decided = useDecidedApprovals();
   const [notice, setNotice] = useState<{ key: MessageKey; title: string }>();
+  const [healthOverride, setHealthOverride] = useState<TodaySnapshot['routinesHealth']>();
+  const lastConfirmedCheck = useRef<number | null>(null);
   useInboxWakeup(query.refetch, undefined, true, 60_000);
 
   const routineFreshnessMs = 5 * 60_000;
   const lastRoutineRefresh = useRef(-Infinity);
   async function check() {
     lastRoutineRefresh.current = Date.now();
-    await routines.run('routines', () => rpc.call('todayRefreshRoutines', todayInputs.routines()));
+    const result = await routines.run('routines', () => rpc.call('todayRefreshRoutines', todayInputs.routines()));
+    if (result) {
+      setHealthOverride(result);
+      if (result.checkedAt != null) lastConfirmedCheck.current = result.checkedAt;
+    }
   }
-  const checkedAt = data?.routinesHealth.checkedAt;
+  const checkedAt = healthOverride?.checkedAt ?? data?.routinesHealth.checkedAt;
+  useEffect(() => {
+    if (data?.routinesHealth.checkedAt != null) lastConfirmedCheck.current = data.routinesHealth.checkedAt;
+  }, [data?.routinesHealth.checkedAt]);
   useInboxWakeup(async () => {
     const now = Date.now();
     if (now - Math.max(checkedAt ?? -Infinity, lastRoutineRefresh.current) >= routineFreshnessMs) await check();
@@ -143,35 +194,51 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
     </div> : <p role="status">{t('loadingToday')}</p>}
   </div>;
 
-  const { asOf, pause, approvals, urgent, activeWork, recentResults, routinesHealth, budgetAndQuotas } = data;
+  const snapshot = healthOverride ? { ...data, routinesHealth: healthOverride } : data;
+  const { asOf, pause, approvals, urgent, activeWork, recentResults, routinesHealth, budgetAndQuotas } = snapshot;
   function itemLink(itemId: string, label: string) {
     return <PanelLink className="assistants-console-link" subPath={'inbox/item/' + itemId} onNavigate={() => onItem(itemId)}>{label}</PanelLink>;
   }
 
   const firstRun = !listLoading && !listError && profiles.length === 0;
   const jobs = activeWork.filter(row => row.status !== 'waiting_approval');
+  const hideL3 = l1OnlyTeam(snapshot.team, approvals);
   const priorityCount = approvals.length + urgent.trips.length + urgent.items.length + routinesHealth.issues.length;
   const chatAttention = todayChatAttention(profiles, attention);
   const pauseNeedsAttention = pause.paused || pause.unresumedCount > 0
     || (pause.pendingStopFailures?.length ?? 0) > 0
     || pause.routines.some(routine => routine.pauseResult === 'failed' || routine.pauseResult === 'missing');
+  const counts = inbox.data;
+  const pendingFollowUps = decided.filter(id => !approvals.some(row => row.approvalId === id));
   return <div className="assistants-main-scroll today-scroll">
     <div className="today-shell" data-view={view} data-paused={pause.paused}>
       <div className="today-date"><time dateTime={new Date(asOf).toISOString()}>{formatDay(locale, asOf)}</time></div>
+      {compact && <div className="pals-header-view-switch pals-body-view-switch" role="group" aria-label={t('todayView')}>
+        {(['studio', 'pulse'] as const).map(mode => <button type="button" key={mode} aria-pressed={view === mode}
+          onClick={() => setTodayView(mode)}>{mode === 'studio' ? t('studio') : t('pulse')}</button>)}
+      </div>}
       {!firstRun && pauseNeedsAttention && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
       <div className="today-body">
-        {!firstRun && <EfficiencyActivity />}
         {error && <p role="alert">{t('staleSnapshot')} <button type="button" onClick={() => void query.refetch()}>{t('retry')}</button></p>}
         {inboxStale && <p role="alert">{t('inboxCountRefreshFailed')} <button type="button" onClick={retryInbox}>{t('retry')}</button></p>}
         {notice && <p role="status" className="assistants-console-notice">{t(notice.key, { title: notice.title })}</p>}
         {!firstRun && pulse && <div className="today-numbers">{[
-          [t('l3Approvals'), approvals.length], [t('working'), jobs.length], [t('results24hShort'), recentResults.length],
+          ...(!hideL3 ? [[t('l3Approvals'), approvals.length] as const] : []),
+          [t('working'), jobs.length], [t('results24hShort'), recentResults.length],
           [t('healthyRoutines'), routinesHealth.healthyCount],
         ].map(([label, n]) => <div key={label}><b data-empty={label === t('l3Approvals') && n === 0}>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
-        {!firstRun && (priorityCount > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
+        {!firstRun && (priorityCount > 0 || pendingFollowUps.length > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
+          <h2>{t('needsAttention')}</h2>
+          {counts && <p className="today-inbox-breakdown">
+            <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>{t('allOpenInbox')}</PanelLink>
+            {' · '}{t('urgentInbox')}: {counts.urgent} · {t('otherOpenInbox')}: {inboxOtherOpen(counts)}
+          </p>}
           {approvals.length > 0 && <ul className="assistants-console-list">
             {approvals.map(row => <TodayApproval key={row.approvalId} row={row} blocked={pause.paused || !!error}
               refetch={query.refetch} onDecision={setNotice} />)}
+          </ul>}
+          {pendingFollowUps.length > 0 && <ul className="assistants-console-list">
+            {pendingFollowUps.map(id => <ApprovalFollowUp key={id} approvalId={id} />)}
           </ul>}
           {urgent.trips.length > 0 && <ul className="assistants-console-list">
             {urgent.trips.map(row => <li className="assistants-console-trip" key={row.assistantId}>
@@ -190,14 +257,17 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
             </li>)}
           </ul>}
           {routinesHealth.issues.length > 0 && <ul className="assistants-console-list">
-            {routinesHealth.issues.map(row => <li key={row.routineId}>
-              <small>{row.assistantName}</small>
-              <PanelLink className="assistants-console-link" subPath={row.assistantId + '/routines'}
-                onNavigate={() => onOpen(row.assistantId + '/routines')}>{row.name}</PanelLink>
-              <p><span className="assistants-console-chip" data-tone={row.problem === 'paused' ? 'amber' : 'coral'}>
-                {t(routineProblemStates[row.problem])}
-              </span></p>
-            </li>)}
+            {routinesHealth.issues.map(row => {
+              const path = routinePath(row.assistantId, row.routineId);
+              return <li key={row.routineId}>
+                <small>{row.assistantName}</small>
+                <PanelLink className="assistants-console-link" subPath={path} data-today-origin={path}
+                  onNavigate={() => onOpen(path)}>{row.name}</PanelLink>
+                <p><span className="assistants-console-chip" data-tone={row.problem === 'paused' ? 'amber' : 'coral'}>
+                  {t(routineProblemStates[row.problem])}
+                </span></p>
+              </li>;
+            })}
           </ul>}
         </section> : !error && !jobs.length && chatAttention.length > 0 ? <div className="today-clear" data-attention={chatAttention[0].tone}>
           {chatAttention.map(group => <div key={group.tone} className="today-chat-group" data-attention={group.tone}>
@@ -208,28 +278,31 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
           <strong>{jobs.length ? t('workingCount', { count: jobs.length }) : t('allClear')}</strong>
           <span>{jobs.length ? t('noUrgentOrApprovals') : t('nothingActive')}</span>
         </div>)}
-        <section className="today-team">
-          {!firstRun && <header className="today-section-head"><h2>{pulse ? t('pals') : t('myPals')}</h2></header>}
-          {listLoading && <p role="status">{t('loadingPals')}</p>}
-          {listError && <p role="alert">{t('listRefreshFailed')} <button type="button" onClick={retryList}>{t('retry')}</button></p>}
-          {firstRun && <section className="today-onboarding" data-first-run="true" aria-label={t('createFirstPal')}>
-            <h3>{t('createFirstPal')}</h3>
-            <p>{t('firstPalDescription')}</p>
-            <LocaleSwitcher />
-            <div className="assistants-actions">
-              <button type="button" className="assistants-button assistants-primary" onClick={onNew}>{t('firstPalQuickTemplates')}</button>
-              <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen('new/interview')}>{t('buildThroughInterview')}</button>
-              <button type="button" className="assistants-button" onClick={() => onOpen('new/manual')}>{t('blankManual')}</button>
-            </div>
-          </section>}
-          {!firstRun && !listLoading && !listError && !profiles.some(p => !p.archived) && <p>{t('noActivePals')}</p>}
-          {!firstRun && <TodayTeam profiles={profiles} statusOf={statusOf} attention={attention} onOpen={onOpen}
-            onAssistantInbox={onAssistantInbox} data={data} pulse={pulse} />}
-        </section>
-        {!firstRun && <div className="today-lower" data-results={recentResults.length > 0}>
-          <TodaySchedule data={data} pulse={pulse} onOpen={onOpen} check={check} busy={routines.busy} error={routines.error} />
-          {recentResults.length > 0 && <section className="today-results"><h2>{pulse ? t('results24h') : t('result24h')}</h2>
-          <ul className="assistants-console-list">
+        {!firstRun && <TodaySchedule data={snapshot} pulse={pulse} onOpen={onOpen} check={check} busy={routines.busy}
+          error={routines.error} staleCheckedAt={lastConfirmedCheck.current} />}
+        {!firstRun && <section className="today-progress">
+          <h2>{t('inProgress')}</h2>
+          {jobs.length === 0 ? <p className="assistants-hint">{t('nothingActive')}</p> :
+            <ul className="assistants-console-list">{jobs.map(row => {
+              const owner = profiles.find(profile => profile.id === row.assistantId);
+              return <li key={row.requestId}>
+                <span className="today-results-owner">
+                  <AssistantAvatar profileId={row.assistantId} avatar={owner?.avatar ?? null} size={20} />
+                  <span>{row.assistantName}</span>
+                </span>
+                <span>{row.title}</span>
+                <span className="assistants-hint">{t(({
+                  starting: 'starting', working: 'working', waiting_input: 'waitingForReply',
+                  waiting_approval: 'waitingForApproval', uncertain: 'startUnconfirmed',
+                } as const)[row.status])}</span>
+                {row.threadId && <ThreadButton id={row.threadId} />}
+              </li>;
+            })}</ul>}
+        </section>}
+        {!firstRun && <section className="today-results"><h2>{t('recentResults')}</h2>
+          <PanelLink subPath={inboxPath('open', undefined, 'event')} onNavigate={() => onOpen(inboxPath('open', undefined, 'event'))}>
+            {t('watchEvents')}</PanelLink>
+          {recentResults.length > 0 && <ul className="assistants-console-list">
             {recentResults.map(row => {
               const pr = prChip(row.pr, locale);
               const owner = profiles.find(profile => profile.id === row.assistantId);
@@ -250,9 +323,27 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
                 </div>
               </li>;
             })}
-          </ul>
+          </ul>}
+        </section>}
+        <section className="today-team">
+          {!firstRun && <header className="today-section-head"><h2>{pulse ? t('pals') : t('myPals')}</h2></header>}
+          {listLoading && <p role="status">{t('loadingPals')}</p>}
+          {listError && <p role="alert">{t('listRefreshFailed')} <button type="button" onClick={retryList}>{t('retry')}</button></p>}
+          {firstRun && <section className="today-onboarding" data-first-run="true" aria-label={t('createFirstPal')}>
+            <h3>{t('createFirstPal')}</h3>
+            <p>{t('firstPalDescription')}</p>
+            <LocaleSwitcher />
+            <div className="assistants-actions">
+              <button type="button" className="assistants-button assistants-primary" onClick={onNew}>{t('firstPalQuickTemplates')}</button>
+              <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen('new/interview')}>{t('buildThroughInterview')}</button>
+              <button type="button" className="assistants-button" onClick={() => onOpen('new/manual')}>{t('blankManual')}</button>
+            </div>
           </section>}
-        </div>}
+          {!firstRun && !listLoading && !listError && !profiles.some(p => !p.archived) && <p>{t('noActivePals')}</p>}
+          {!firstRun && <TodayTeam profiles={profiles} statusOf={statusOf} attention={attention} onOpen={onOpen}
+            onAssistantInbox={onAssistantInbox} data={snapshot} pulse={pulse} />}
+        </section>
+        {!firstRun && <EfficiencyActivity />}
         <footer><span>{t('snapshotAt', { time: formatClock(locale, asOf) })}</span><span>{t('slots', { active: budgetAndQuotas.activeSlots, max: budgetAndQuotas.maxParallel })}</span>
           {budgetAndQuotas.quotas.some(row => row.remainingPct !== null && row.remainingPct <= 25) && <span data-tone="amber">{
             t('quotaSnapshot') + ': ' + budgetAndQuotas.quotas.filter(row => row.remainingPct !== null && row.remainingPct <= 25)

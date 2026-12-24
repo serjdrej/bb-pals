@@ -1,9 +1,10 @@
 import { useLocale } from './LocaleContext.tsx';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { experimental_useRpcQuery, UrlLink, useBbNavigate, useRpc, type PluginSidebarThread } from '@get-bb/plugin-sdk/app';
-import { toast } from 'sonner';
 import { assistantsRpc, type AssistantProfile, type InboxItem, type RpcData, type RpcInput } from '../rpc.ts';
-import { fullTime, inboxTabLabels, relativeTime, snoozeOptions, workThreadStatus } from '../ui-logic.ts';
+import { bulkCloseEnabled, freezeBulkItems, fullTime, inboxTabLabels, relativeTime, snoozeOptions, workOutcomeLabel,
+  workThreadStatus, type InboxKindFilter } from '../ui-logic.ts';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { useInboxWakeup, useVisiblePolling } from '../use-visible-polling.ts';
 import { AssistantAvatar } from './AssistantAvatar.tsx';
 import { PanelIcon, PanelLink } from './PanelUi.tsx';
@@ -96,7 +97,7 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
   const sourceUrl = !workResult && item.sourceRef.kind === 'github' ? item.sourceRef.url :
     sourceThread && navigate.experimental_threadHref(sourceThread);
   const stateAction = item.status === 'snoozed' ? 'unsnooze' : item.status === 'resolved' ? 'reopen' : 'resolve';
-  const stateLabel = { resolve: t('close'), unsnooze: t('returnNow'), reopen: t('reopen') }[stateAction];
+  const stateLabel = { resolve: t('closeNotification'), unsnooze: t('returnNow'), reopen: t('reopen') }[stateAction];
 
   async function change(action: RpcInput<'inboxSetState'>['action'], until?: number) {
     if (pending.current) return;
@@ -140,6 +141,13 @@ function InboxCard({ item, profile, thread, now, detail, workDetails, showEviden
       </h3>
       {showEvidence && item.evidence && <p className={workResult && detail ? 'assistants-note-body' : 'assistants-evidence'}>{item.evidence}</p>}
       {item.recommendation && <p className="assistants-recommendation">{item.recommendation}</p>}
+      {item.kind === 'event' && <>
+        <p className="assistants-hint">{item.source === 'watch' ? t('watch') : t('pal')}
+          {item.sourceRef.kind === 'github' ? ' · ' + item.sourceRef.repo : ''}</p>
+        {item.workThreadId || item.workOutcome
+          ? <p>{item.workOutcome ? workOutcomeLabel(item.workOutcome, locale) : t('openWorkThread')}</p>
+          : <p role="status">{t('outcomeUnconfirmed')}</p>}
+      </>}
       {workResult && !detail && <WorkResultPreview itemId={item.id} />}
       {item.snoozedUntil !== null && <p className="assistants-hint">{t('deferredUntil')} {fullTime(item.snoozedUntil, locale)}</p>}
       {detail && item.status === 'resolved' && <p className="assistants-hint">{t('itemClosed')}</p>}
@@ -184,10 +192,11 @@ function InboxReadState({ error, fetching, retry }: {
   </div> : <p role="status">{t('loadingInbox')}</p>;
 }
 
-export function InboxPanel({ status, assistantId, onStatus, profiles, threads, now, onItem, onWork, countsError, retryCounts,
+export function InboxPanel({ status, assistantId, kind, onStatus, profiles, threads, now, onItem, onWork, countsError, counts, retryCounts,
   initialCursors, initialSearch, onPage }: CardListProps & {
   status: Status;
   assistantId?: string;
+  kind?: InboxKindFilter;
   onStatus(status: Status): void;
   countsError: boolean;
   counts?: RpcData<'inboxCounts'>;
@@ -203,10 +212,11 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
   // The host validates query input as JSON before looking it up in the cache.
   const [searchQuery, setSearchQuery] = useState(initialSearch ?? '');
   const trimmedSearch = searchQuery.trim();
-  const scopeKey = `${status}:${assistantId ?? ''}:${trimmedSearch}:${cursors.length}`;
+  const scopeKey = `${status}:${assistantId ?? ''}:${kind ?? ''}:${trimmedSearch}:${cursors.length}`;
   const result = experimental_useRpcQuery({ contract: assistantsRpc, method: 'inboxList', input: {
     status,
     ...(assistantId === undefined ? {} : { assistantId }),
+    ...(kind === undefined ? {} : { kind }),
     ...(cursor === undefined ? {} : { cursor }),
     ...(trimmedSearch ? { search: trimmedSearch } : {}),
   } });
@@ -218,10 +228,13 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
   const [bulkItems, setBulkItems] = useState<{ itemId: string; expectedRevision: number }[] | null>(null);
   const [bulkScope, setBulkScope] = useState('');
   const visibleItems = page?.items ?? [];
-  const pageNonUrgent = visibleItems.filter(item => item.status === 'open' && item.importance !== 'urgent')
-    .slice(0, 200).map(item => ({ itemId: item.id, expectedRevision: item.revision }));
-  const openNonUrgentCount = status !== 'open' || trimmedSearch ? 0 : pageNonUrgent.length;
+  const pageNonUrgent = freezeBulkItems(visibleItems);
+  const canBulk = bulkCloseEnabled({ status, search: trimmedSearch, countsError, counts, page, nonUrgentCount: pageNonUrgent.length });
   const rpcBulk = useRpc<typeof assistantsRpc>();
+  const bulkTrigger = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const listHeading = useRef<HTMLHeadingElement>(null);
+  const [bulkStatus, setBulkStatus] = useState('');
 
   const filtersReady = useRef(false);
   useEffect(() => {
@@ -234,7 +247,7 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
     setBulkItems(null);
     setBulkScope('');
     onPage([undefined], trimmedSearch);
-  }, [trimmedSearch, status, assistantId]);
+  }, [trimmedSearch, status, assistantId, kind]);
 
   async function closeNonUrgent() {
     if (!bulkItems?.length || bulkBusy || !confirmingBulk || bulkScope !== scopeKey) return;
@@ -244,19 +257,22 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
         ...(assistantId === undefined ? {} : { assistantId }), includeUrgent: false, items: bulkItems,
       });
       if (resultBulk.ok) {
-        toast.success(t('closedNonUrgent', { count: resultBulk.data.resolvedCount }));
+        setBulkStatus(t('closedNonUrgent', { count: resultBulk.data.resolvedCount }));
         setConfirmingBulk(false);
         setBulkItems(null);
         await Promise.all([result.refetch(), retryCounts()]);
+        listHeading.current?.focus();
       } else {
         if (resultBulk.code === 'SELECTION_MISMATCH') {
+          setBulkStatus(t('listChangedNothingClosed'));
           setConfirmingBulk(false);
           setBulkItems(null);
-        }
-        toast.error(rpcMessage(resultBulk));
+          await result.refetch();
+        } else setBulkStatus(rpcMessage(resultBulk));
       }
     } catch {
-      toast.error(t('itemStateChangeFailed'));
+      await result.refetch();
+      setBulkStatus(t('itemStateChangeFailed'));
     } finally {
       setBulkBusy(false);
     }
@@ -280,6 +296,8 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
               onClick={() => onStatus(value)}>{label}</button>
           ))}
         </nav>
+        <h2 tabIndex={-1} ref={listHeading}>{t('inbox')}</h2>
+        {kind && <p className="assistants-hint">{kind === 'event' ? t('inboxKindEvent') : kind === 'launch_proposal' ? t('inboxKindLaunch') : t('inboxKindWork')}</p>}
         <div className="assistants-inbox-toolbar">
           <input className="assistants-control" type="search" value={searchQuery} placeholder={t('searchInbox')}
             maxLength={200} aria-label={t('searchInbox')} onChange={event => {
@@ -291,16 +309,30 @@ export function InboxPanel({ status, assistantId, onStatus, profiles, threads, n
               setBulkScope('');
               onPage([undefined], next.trim());
             }} />
-          {status === 'open' && openNonUrgentCount > 0 && !confirmingBulk && <button type="button" className="assistants-button"
-            disabled={bulkBusy} onClick={() => { setBulkItems(pageNonUrgent); setConfirmingBulk(true); setBulkScope(scopeKey); }}>{t('closeNonUrgent')}</button>}
-          {status === 'open' && confirmingBulk && <span className="assistants-confirm" role="group" aria-label={t('closeNonUrgent')}>
-            <span>{t('confirmCloseNonUrgent', { count: bulkItems?.length ?? 0 })}</span>
-            <button type="button" className="assistants-button assistants-danger" disabled={bulkBusy || !bulkItems?.length}
-              onClick={() => void closeNonUrgent()}>{t('confirm')}</button>
-            <button type="button" className="assistants-button assistants-quiet" disabled={bulkBusy}
-              onClick={() => setConfirmingBulk(false)}>{t('cancel')}</button>
-          </span>}
+          {canBulk && !confirmingBulk && <button type="button" className="assistants-button" ref={bulkTrigger}
+            disabled={bulkBusy} onClick={() => { setBulkItems(pageNonUrgent); setConfirmingBulk(true); setBulkScope(scopeKey); }}>{t('closeNonUrgentOnPage')}</button>}
+          {countsError && <p role="alert">{t('bulkCloseUnavailableCounts')}
+            <button type="button" className="assistants-button" onClick={() => void retryCounts()}>{t('retry')}</button></p>}
         </div>
+        <Dialog open={confirmingBulk} onOpenChange={open => { if (!open && !bulkBusy) setConfirmingBulk(false); }}>
+          <DialogContent className="assistants-overlay-tokens" onOpenAutoFocus={event => {
+            event.preventDefault();
+            cancelButton.current?.focus();
+          }} onCloseAutoFocus={event => {
+            event.preventDefault();
+            (bulkTrigger.current ?? listHeading.current)?.focus();
+          }}>
+            <DialogTitle>{t('closeNonUrgentOnPage')}</DialogTitle>
+            <p>{t('confirmCloseScope', { count: bulkItems?.length ?? 0, scope: assistantId ?? t('allPals') })}</p>
+            <div className="assistants-actions">
+              <button type="button" className="assistants-button assistants-quiet" ref={cancelButton} disabled={bulkBusy}
+                onClick={() => setConfirmingBulk(false)}>{t('cancel')}</button>
+              <button type="button" className="assistants-button assistants-danger" disabled={bulkBusy || !bulkItems?.length}
+                onClick={() => void closeNonUrgent()}>{t('confirm')}</button>
+            </div>
+          </DialogContent>
+        </Dialog>
+        {bulkStatus && <p role="status">{bulkStatus}</p>}
         {countsError && !error && <InboxReadState error={t('inboxCountsRefreshFailed')}
           fetching={false} retry={retryCounts} />}
         {(!page || error) && <InboxReadState error={error} fetching={result.isFetching} retry={result.refetch} />}

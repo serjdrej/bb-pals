@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { experimental_useRpcQuery, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData } from '../rpc.ts';
-import { todayInputs } from '../ui-logic.ts';
+import { pauseAckInput, todayInputs } from '../ui-logic.ts';
 import { consumePauseConfirm, usePendingPauseConfirm } from '../today-view-store.ts';
 import { useLocale } from './LocaleContext.tsx';
 import { PanelIcon } from './PanelUi.tsx';
@@ -48,7 +48,7 @@ export function EmergencyPausePill() {
   }
 
   async function retryStop() {
-    if (!data || busy) return;
+    if (!data || busy || !data.paused) return;
     setBusy(true);
     setError('');
     try {
@@ -67,13 +67,20 @@ export function EmergencyPausePill() {
 
   async function ackFailures() {
     if (!data || busy) return;
+    const input = pauseAckInput(data);
+    if (!input) {
+      setError(t('refreshStopFailures'));
+      await query.refetch();
+      return;
+    }
     setBusy(true);
     setError('');
     try {
-      const result = await rpc.call('pauseAckStopFailures', { epoch: data.epoch, expectedRevision: data.revision,
-        expectedStopFailuresRevision: data.stopFailuresRevision ?? 0 });
-      if (!result.ok) setError(rpcMessage(result));
-      else await query.refetch();
+      const result = await rpc.call('pauseAckStopFailures', input);
+      if (!result.ok) {
+        setError(rpcMessage(result));
+        if (result.code === 'CONFLICT') await query.refetch();
+      } else await query.refetch();
     } catch {
       setError(t('operationFailed'));
     } finally {
@@ -81,16 +88,16 @@ export function EmergencyPausePill() {
     }
   }
 
-  const label = paused ? t('emergencyPauseOn') : t('emergencyPause');
+  const label = paused ? t('emergencyPauseOn') : t('stop');
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <button type="button" className="pals-header-pause" data-paused={paused} disabled={!data && !failed}
-        aria-label={label} title={paused ? t('manualChatsStillWork') : t('pauseDescription')}>
+        aria-label={paused ? t('emergencyPauseOn') : t('emergencyPause')} title={paused ? t('manualChatsStillWork') : t('pauseDescription')}>
         <PanelIcon name={paused || pendingFailures.length > 0 ? 'alert' : 'aperture'} size={14} /><span>{label}</span>
         {pendingFailures.length > 0 && <span className="assistants-hint">{pendingFailures.length}</span>}
       </button>
     </PopoverTrigger>
-    <PopoverContent className="pals-pause-popover assistants-overlay-tokens" align="end">
+    <PopoverContent className="pals-pause-popover assistants-overlay-tokens" align="end" mobileTitle={t('emergencyPause')}>
       {!data && !failed ? <p role="status">{t('loadingAutonomy')}</p> : !data ? <>
         <p role="alert" className="assistants-error">{t('pauseLoadFailed')}</p>
         <button type="button" className="assistants-button" disabled={query.isFetching}
@@ -98,17 +105,20 @@ export function EmergencyPausePill() {
       </> : <>
         <strong>{paused ? t('emergencyPauseOn') : t('emergencyPause')}</strong>
         <p>{paused ? t('manualChatsStillWork') : t('pauseDescription')}</p>
+        {countUnavailable && <p role="status">{t('activeCountUnavailable')}</p>}
         {!paused && <label className="assistants-console-check">
           <input type="checkbox" checked={stopRunning} disabled={busy} onChange={event => setStopRunning(event.target.checked)} />
-          {t('stopActiveThreads')}{countUnavailable ? ` (${t('activeCountUnavailable')})` : ` (${data.activeAutonomousCount})`}
+          {t('stopActiveThreads')}{countUnavailable ? ` · ${t('stopAttemptHint')}` : ` (${data.activeAutonomousCount})`}
         </label>}
+        {paused && <p>{t('newLaunchesPaused')}</p>}
         {pendingFailures.length > 0 && <>
-          <p role="status">{t('pendingStopFailures', { count: pendingFailures.length })}</p>
+          <p role="status">{t('unconfirmedThreadStops')} · {pendingFailures.length}</p>
           <div className="assistants-actions">
             {paused && <button type="button" className="assistants-button" disabled={busy} onClick={() => void retryStop()}>{t('retryStop')}</button>}
             <button type="button" className="assistants-button assistants-quiet" disabled={busy} onClick={() => void ackFailures()}>{t('ackStopFailures')}</button>
           </div>
         </>}
+        {data.routines.some(row => row.wasEnabled && row.resumedAt === null) && paused && <p>{t('pausedRoutinesWaiting')}</p>}
         {error && <p role="alert" className="assistants-error">{error}</p>}
         <div className="assistants-actions">
           {paused ? <button type="button" className="assistants-button assistants-primary" disabled={busy} onClick={() => void setPaused(false)}>

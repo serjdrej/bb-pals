@@ -106,3 +106,82 @@ export function consumePauseConfirm(token: number) {
 export function usePendingPauseConfirm() {
   return useSyncExternalStore(subscribePauseConfirm, () => pendingPauseConfirm, () => null);
 }
+
+let panelWidth = 0;
+const widthListeners = new Set<() => void>();
+
+function subscribePanelWidth(listener: () => void) {
+  widthListeners.add(listener);
+  return () => { widthListeners.delete(listener); };
+}
+
+export function setPanelWidth(width: number) {
+  const next = Math.max(0, Math.round(width));
+  if (next === panelWidth) return;
+  panelWidth = next;
+  for (const listener of widthListeners) listener();
+}
+
+export function usePanelWidth() {
+  return useSyncExternalStore(subscribePanelWidth, () => panelWidth, () => 0);
+}
+
+export type TodayReturn = { view: TodayViewMode; scrollTop: number; focus: string };
+let todayReturn: TodayReturn | undefined;
+
+export function rememberTodayReturn(next: TodayReturn) {
+  todayReturn = next;
+}
+
+export function takeTodayReturn() {
+  const current = todayReturn;
+  todayReturn = undefined;
+  return current;
+}
+
+const decidedKey = () => pluginId + '.today.approvals';
+let decidedApprovals: string[] = [];
+
+function readDecided() {
+  try {
+    const raw = localStorage.getItem(decidedKey());
+    const parsed = raw ? JSON.parse(raw) as unknown : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string').slice(-20) : [];
+  } catch { return []; }
+}
+
+if (typeof localStorage !== 'undefined') decidedApprovals = readDecided();
+const decidedListeners = new Set<() => void>();
+
+function emitDecided() {
+  for (const listener of decidedListeners) listener();
+}
+
+export function rememberDecidedApproval(approvalId: string) {
+  if (!approvalId || decidedApprovals.includes(approvalId)) return;
+  decidedApprovals = [...decidedApprovals, approvalId].slice(-20);
+  try { localStorage.setItem(decidedKey(), JSON.stringify(decidedApprovals)); } catch { /* Keep the in-memory list. */ }
+  emitDecided();
+}
+
+export function dismissDecidedApproval(approvalId: string) {
+  decidedApprovals = decidedApprovals.filter(id => id !== approvalId);
+  try { localStorage.setItem(decidedKey(), JSON.stringify(decidedApprovals)); } catch { /* Keep the in-memory list. */ }
+  emitDecided();
+}
+
+export function useDecidedApprovals() {
+  const id = experimental_usePluginId();
+  useEffect(() => {
+    configureTodayViewStorage(id);
+    const next = readDecided();
+    if (next.join() !== decidedApprovals.join()) {
+      decidedApprovals = next;
+      emitDecided();
+    }
+  }, [id]);
+  return useSyncExternalStore(listener => {
+    decidedListeners.add(listener);
+    return () => { decidedListeners.delete(listener); };
+  }, () => decidedApprovals, () => [] as string[]);
+}

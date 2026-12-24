@@ -2,7 +2,7 @@
 
 Pals adds persistent, named AI assistants to BB. Instead of starting from scratch in disposable chats, each Pal keeps its own hidden root conversation, standard operating procedure (SOP), curated memory, scheduled routines, and inbox.
 
-> Current release: **1.0.1** — native BB 0.51 shell, searchable Pal directory, keyboard commands, lazy UI surfaces, Studio/Pulse 2.0, compact thread-tab launching, and migration-verified controlled autonomy.
+> Current release: **1.0.2** — Today, pause, inbox, and routine screens now show honest status, deep-link to a specific routine conflict, and stay usable on 320–430px panels.
 
 ## Today Command Center
 
@@ -22,8 +22,8 @@ Open **Pals** to land on **Today**, a calm operational overview with two instant
 
 - **Routines and GitHub watchers** — schedule recurring rituals or release/PR watchers (`bb pals watch run`), preview alerts with dry-run, and receive desktop/mobile push notifications.
 - **`bb pals` CLI and skill** — create L1 Pals, start hidden root chats, manage routines and memory, and validate watchers from any BB session.
-- **Bounded L0–L3 autonomy** — L0 observes, L1 proposes and may `bb thread tell` only user-approved target threads (even outside Git projects), L2 runs bounded diagnostics in an isolated `git-worktree` via two-stage claim and `worktree-guard` tripwire protection, and L3 requires explicit `action-approval` for scoped Git and PR actions.
-- **Emergency Pause and Decision Journal** — stop autonomous launches and pause managed routines without ever blocking manual user chats, with full decision history in `/decisions`.
+- **Bounded L0–L3 autonomy** — L0 observes, L1 proposes and may `bb thread tell` only user-approved allowlisted threads and direct child threads, L2 runs bounded diagnostics in an isolated `git-worktree` via two-stage claim and `worktree-guard` tripwire protection, and L3 requires explicit `action-approval` for scoped Git and PR actions.
+- **Emergency Pause and Decision Journal** — stop autonomous launches and pause managed routines without ever blocking manual user chats. The Decision Journal keeps up to 20,000 completed entries for a configurable 7–365 days (default 30 days).
 
 ## Requirements and Notes
 
