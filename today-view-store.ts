@@ -222,6 +222,21 @@ export function isKnownFinishedApproval(approvalId: string) {
   return finishedApprovals.has(approvalId);
 }
 
+const finishedFollowUpStatuses = new Set(['executed', 'failed', 'uncertain', 'denied', 'expired', 'cancelled']);
+const approvalObservations = new Map<string, { status: string; revision: number }>();
+
+export function rememberApprovalObservation(approvalId: string, status: string, revision: number) {
+  if (!approvalId || typeof status !== 'string' || !Number.isFinite(revision)) return;
+  const prev = approvalObservations.get(approvalId);
+  if (prev && (prev.revision > revision || (prev.revision === revision && prev.status === status))) return;
+  approvalObservations.set(approvalId, { status, revision });
+  if (finishedFollowUpStatuses.has(status)) finishedApprovals.add(approvalId);
+}
+
+export function approvalObservation(approvalId: string) {
+  return approvalObservations.get(approvalId);
+}
+
 export function capFinishedApprovals(finishedIds: readonly string[]) {
   for (const id of finishedIds) finishedApprovals.add(id);
   const unfinished = decidedApprovals.filter(id => !finishedApprovals.has(id));

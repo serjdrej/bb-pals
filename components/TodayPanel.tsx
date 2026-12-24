@@ -6,7 +6,7 @@ import { assistantsRpc, type AssistantProfile, type AttentionSummary, type Effic
 import { formatClock, formatDay, type MessageKey } from '../i18n.ts';
 import { approvalOutcomeKey, compactPanel, fullTime, inboxOtherOpen, inboxPath, l1OnlyTeam, prChip, routinePath,
   todayChatAttention, todayInputs, workOutcomeLabel, workOutcomeTone, type profileStatus } from '../ui-logic.ts';
-import { capFinishedApprovals, dismissDecidedApproval, isKnownFinishedApproval, rememberDecidedApproval, setTodayView, useDecidedApprovals, useDismissedApprovals, usePanelWidth, useTodayView } from '../today-view-store.ts';
+import { approvalObservation, capFinishedApprovals, dismissDecidedApproval, isKnownFinishedApproval, rememberApprovalObservation, rememberDecidedApproval, setTodayView, useDecidedApprovals, useDismissedApprovals, usePanelWidth, useTodayView } from '../today-view-store.ts';
 import { useInboxCounts } from '../use-assistant-attention.ts';
 import { useInboxWakeup } from '../use-visible-polling.ts';
 import { ActionApprovalCard, ActionApprovalTarget } from './ActionApprovalCard.tsx';
@@ -97,8 +97,9 @@ function ApprovalFollowUp({ approvalId, dismissed }: { approvalId: string; dismi
   const data = query.data?.ok ? query.data.data : undefined;
   const finished = !!data && ['executed', 'failed', 'uncertain', 'denied', 'expired', 'cancelled'].includes(data.status);
   useEffect(() => {
+    if (data) rememberApprovalObservation(approvalId, data.status, data.revision);
     if (finished) capFinishedApprovals([approvalId]);
-  }, [approvalId, finished]);
+  }, [approvalId, data, finished]);
   if (dismissed && finished) return null;
   if (!data) return query.error || query.data?.ok === false
     ? <li><p role="alert">{t('approvalReadFailed')}</p></li> : <li><p role="status">{t('loadingToday')}</p></li>;
@@ -243,16 +244,28 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
   ];
   const pendingFollowUps = [...new Set([...decided, ...listedIds])]
     .filter(id => !approvals.some(row => row.approvalId === id));
-  const followUpStatus = new Map<string, string>();
+  const followUpList = new Map<string, { status: string; revision: number }>();
+  const finishedStatus = (status: string | undefined) => !!status && ['executed', 'failed', 'uncertain', 'denied', 'expired', 'cancelled'].includes(status);
+  const unfinishedStatus = (status: string | undefined) => status === 'approved' || status === 'executing';
   for (const query of [listed, listedApproved, listedExecuting]) {
     if (!query.data?.ok) continue;
-    for (const item of query.data.data.items) followUpStatus.set(item.approvalId, item.status);
+    for (const item of query.data.data.items) {
+      const next = { status: item.status, revision: item.revision ?? 0 };
+      const prev = followUpList.get(item.approvalId);
+      if (!prev || next.revision > prev.revision || (next.revision === prev.revision && finishedStatus(next.status) && !finishedStatus(prev.status))) {
+        followUpList.set(item.approvalId, next);
+      }
+    }
   }
   const finishedFollowUp = (id: string) => {
-    const status = followUpStatus.get(id);
-    if (status === 'approved' || status === 'executing') return false;
-    if (status && ['executed', 'failed', 'uncertain', 'denied', 'expired', 'cancelled'].includes(status)) return true;
-    return isKnownFinishedApproval(id);
+    const list = followUpList.get(id);
+    const detail = approvalObservation(id);
+    if (detail && finishedStatus(detail.status) && detail.revision >= (list?.revision ?? -1)) return true;
+    if (list && finishedStatus(list.status) && (!detail || list.revision > detail.revision || finishedStatus(detail.status))) return true;
+    if (list && unfinishedStatus(list.status) && (!detail || detail.revision < list.revision || unfinishedStatus(detail.status))) return false;
+    if (detail && unfinishedStatus(detail.status)) return false;
+    if (!list && isKnownFinishedApproval(id)) return true;
+    return false;
   };
   const visibleFollowUps = pendingFollowUps.filter(id => !(dismissed.includes(id) && finishedFollowUp(id)));
   return <div className="assistants-main-scroll today-scroll">

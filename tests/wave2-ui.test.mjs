@@ -285,7 +285,7 @@ test('S2-1 Today keeps operational blocks above the catalog and hides empty L3 t
     '../i18n.ts': i18n,
     '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
-      capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => false, rememberDecidedApproval() {}, setTodayView() {},
+      approvalObservation: () => undefined, capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => false, rememberApprovalObservation() {}, rememberDecidedApproval() {}, setTodayView() {},
       useDecidedApprovals: () => [], useDismissedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['pulse', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 4, urgent: 1 }, error: false, refetch: async () => {} }) },
@@ -508,7 +508,7 @@ test('S2-3 inbox bulk close, kind filter and approval outcome tracking', async (
     },
     '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
-      capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => false, rememberDecidedApproval() {}, setTodayView() {},
+      approvalObservation: () => undefined, capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => false, rememberApprovalObservation() {}, rememberDecidedApproval() {}, setTodayView() {},
       useDecidedApprovals: () => ['appr_live'], useDismissedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 0, urgent: 0 }, error: false, refetch: async () => {} }) },
@@ -713,7 +713,7 @@ test('W2F Today ignores a stale health override and recovers approvals from appr
     },
     '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
-      capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => false, rememberDecidedApproval() {}, setTodayView() {},
+      approvalObservation: () => undefined, capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => false, rememberApprovalObservation() {}, rememberDecidedApproval() {}, setTodayView() {},
       useDecidedApprovals: () => [], useDismissedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 2, urgent: 0 }, error: false, refetch: async () => {} }) },
@@ -1141,7 +1141,7 @@ test('R3W2-6 Today clears stale nextRunAt and schedule rows keep day plus pause 
     },
     '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
-      capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => false, rememberDecidedApproval() {}, setTodayView() {},
+      approvalObservation: () => undefined, capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => false, rememberApprovalObservation() {}, rememberDecidedApproval() {}, setTodayView() {},
       useDecidedApprovals: () => [], useDismissedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 0, urgent: 0 }, error: false, refetch: async () => {} }) },
@@ -1215,7 +1215,7 @@ test('R3W2-7 dismissed finished approvals stay hidden and ApprovalForm blocks an
     },
     '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
-      capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: id => id === 'fin_1', rememberDecidedApproval() {}, setTodayView() {},
+      approvalObservation: () => undefined, capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: id => id === 'fin_1', rememberApprovalObservation() {}, rememberDecidedApproval() {}, setTodayView() {},
       useDecidedApprovals: () => [], useDismissedApprovals: () => ['fin_1', 'live_approved'], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 0, urgent: 0 }, error: false, refetch: async () => {} }) },
@@ -1363,7 +1363,7 @@ test('R4W2-5 dismissed finished follow-ups leave Needs attention empty while unf
     },
     '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
-      capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => true, rememberDecidedApproval() {}, setTodayView() {},
+      approvalObservation: () => undefined, capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => true, rememberApprovalObservation() {}, rememberDecidedApproval() {}, setTodayView() {},
       useDecidedApprovals: () => [], useDismissedApprovals: () => ['fin_1'], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 0, urgent: 0 }, error: false, refetch: async () => {} }) },
@@ -1418,7 +1418,7 @@ test('R4W2-4 trigger conflict clears stale nextRunAt while Today refreshes', asy
     },
     '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
     '../today-view-store.ts': {
-      capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => false, rememberDecidedApproval() {}, setTodayView() {},
+      approvalObservation: () => undefined, capFinishedApprovals() {}, dismissDecidedApproval() {}, isKnownFinishedApproval: () => false, rememberApprovalObservation() {}, rememberDecidedApproval() {}, setTodayView() {},
       useDecidedApprovals: () => [], useDismissedApprovals: () => [], usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
     },
     '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 0, urgent: 0 }, error: false, refetch: async () => {} }) },
@@ -1446,4 +1446,82 @@ test('R4W2-4 trigger conflict clears stale nextRunAt while Today refreshes', asy
   await flush();
   const checked = ui.render(props);
   assert.match(checked.text(), /next:null:unknown/);
+});
+
+test('R5W2-1 newer approvalGet finished status drops dismissed follow-up before stale approvalList refreshes', () => {
+  const snapshot = {
+    asOf: 1, pause: { ...pauseSnapshot, unresumedCount: 0, routines: [] }, approvals: [],
+    urgent: { items: [], trips: [] }, activeWork: [], recentResults: [],
+    routinesHealth: { healthyCount: 0, uncheckedCount: 0, checkedAt: 1, issues: [] },
+    team: [], upcomingRoutines: [],
+    budgetAndQuotas: { activeSlots: 0, maxParallel: 2, quotas: [], revision: 1, budgets: [] },
+  };
+  const props = {
+    profiles: [{ id: assistantId, name: 'Pal', archived: false }], statusOf: () => ({ label: 'ok', accessible: 'ok' }),
+    inboxStale: false, retryInbox() {}, listLoading: false, listError: false, retryList() {},
+    onNew() {}, onAssistantInbox() {}, onOpen() {}, onItem() {},
+  };
+  const mountToday = (listItem, detail, dismissed) => {
+    const observations = new Map();
+    const hidden = [...dismissed];
+    const ui = mount('components/TodayPanel.tsx', 'TodayPanel', {
+      './LocaleContext.tsx': { ...locale, LocaleSwitcher: () => null },
+      '@get-bb/plugin-sdk/app': {
+        experimental_useRpcQuery: ({ method, input }) => ({
+          data: { ok: true, data: method === 'approvalGet' ? {
+            approvalId: input.approvalId, title: detail.title, status: detail.status, revision: detail.revision, threadId: 'thr_wave2',
+          } : method === 'approvalList' ? { items: [listItem], nextCursor: null }
+            : method === 'todayGet' ? snapshot : null },
+          refetch: async () => {}, isFetching: false,
+        }),
+        experimental_VoiceInputTextarea: wrap, UrlLink: wrap, useBbNavigate: () => ({ toThread() {} }),
+        useRpc: () => ({ call: async () => ({ ok: true, data: {} }) }),
+      },
+      '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
+      '../today-view-store.ts': {
+        approvalObservation: id => observations.get(id),
+        capFinishedApprovals() {},
+        dismissDecidedApproval(id) { if (!hidden.includes(id)) hidden.push(id); },
+        isKnownFinishedApproval: id => observations.get(id) && ['executed', 'failed', 'uncertain', 'denied', 'expired', 'cancelled'].includes(observations.get(id).status),
+        rememberApprovalObservation(id, status, revision) { observations.set(id, { status, revision }); },
+        rememberDecidedApproval() {}, setTodayView() {},
+        useDecidedApprovals: () => [], useDismissedApprovals: () => hidden, usePanelWidth: () => 1200, useTodayView: () => ['studio', () => {}],
+      },
+      '../use-assistant-attention.ts': { useInboxCounts: () => ({ data: { open: 0, urgent: 0 }, error: false, refetch: async () => {} }) },
+      '../use-visible-polling.ts': { useInboxWakeup() {} },
+      './ActionApprovalCard.tsx': { ActionApprovalCard: wrap, ActionApprovalTarget: () => null },
+      './AssistantAvatar.tsx': { AssistantAvatar: () => null },
+      './EmergencyPauseBar.tsx': { EmergencyPauseBar: () => null },
+      './TodayTeam.tsx': { TodayTeam: () => null },
+      './TodaySchedule.tsx': { TodaySchedule: () => null },
+      './PanelUi.tsx': { PanelLink: wrap },
+      './use-today-action.ts': { useTodayAction: () => ({ busy: false, error: '', run: async () => undefined }) },
+    });
+    return { ui, observations, hidden };
+  };
+
+  const stale = mountToday(
+    { approvalId: 'fin_stale', status: 'executing', revision: 1 },
+    { title: 'Done', status: 'failed', revision: 2 },
+    [],
+  );
+  const open = stale.ui.render(props);
+  assert.match(open.text(), /needsAttention/);
+  assert.match(open.text(), /Done/);
+  open.find(node => node.props.children === 'dismissNotice').props.onClick();
+  const dismissed = stale.ui.render(props);
+  assert.equal(stale.observations.get('fin_stale')?.status, 'failed');
+  assert.equal(stale.observations.get('fin_stale')?.revision, 2);
+  assert.doesNotMatch(dismissed.text(), /needsAttention/);
+  assert.doesNotMatch(dismissed.text(), /Done/);
+
+  const live = mountToday(
+    { approvalId: 'live_exec', status: 'executing', revision: 2 },
+    { title: 'Live', status: 'executing', revision: 2 },
+    ['live_exec'],
+  );
+  live.ui.render(props);
+  const visible = live.ui.render(props);
+  assert.match(visible.text(), /needsAttention/);
+  assert.match(visible.text(), /Live|executingApproval/);
 });
