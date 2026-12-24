@@ -1471,7 +1471,7 @@ test('R2-10 pause bar detail count and profile recovery distinction', async () =
   assert.match(bar, /activeCountUnavailable/);
   assert.match(bar, /expectedStopFailuresRevision/);
   assert.match(editor, /profileListUnavailable/);
-  assert.match(editor, /latest\.instructions === instructions/);
+  assert.match(editor, /latest\.instructions === instructions\.trim\(\)/);
   assert.match(editor, /profileDeleted/);
   assert.match(editor, /profileChanged/);
 });
@@ -1517,4 +1517,267 @@ test('R2-11 TTL boundaries, profile delete after pause, and 200-item bulk drift'
   assert.equal((await bulk.call('inboxBulkResolve', { items: snapshot })).code, 'SELECTION_MISMATCH');
   bulk.db.prepare("UPDATE assistant_inbox_items SET importance='normal', revision=? WHERE id=?").run(many[1].revision, many[1].id);
   assert.equal(unwrap(await bulk.call('inboxBulkResolve', { items: snapshot })).resolvedCount, 200);
+});
+
+test('R3-1 sync checks the destination provider and refuses permission drift', async t => {
+  const switched = await fixture(t, { root: true });
+  const switchedRow = unwrap(await switched.create(ritual));
+  switched.records.get(switchedRow.automationId).execution.permissionMode = 'auto';
+  switched.thread.providerId = 'new-provider';
+  switched.bb.sdk.providers.list = async () => [
+    { id: 'codex', available: true, capabilities: { permissionModes: ['accept-edits', 'auto'] } },
+    { id: 'new-provider', available: true, capabilities: { permissionModes: ['accept-edits'] } },
+  ];
+  const before = switched.calls.filter(call => call.method === 'automations_update').length;
+  const switchedResult = await switched.call('routineSyncExecution', cas(switchedRow));
+  assert.deepEqual([switchedResult.code ?? (switchedResult.ok ? 'ok' : '?'),
+    switched.calls.filter(call => call.method === 'automations_update').length - before], ['INVALID_AUTOMATION', 0]);
+
+  const drifted = await fixture(t, { root: true });
+  const driftedRow = unwrap(await drifted.create(ritual));
+  drifted.records.get(driftedRow.automationId).execution.permissionMode = 'auto';
+  drifted.bb.sdk.providers.list = async () => [
+    { id: 'codex', available: true, capabilities: { permissionModes: ['accept-edits', 'auto'] } },
+  ];
+  const driftResult = await drifted.call('routineSyncExecution', cas(driftedRow));
+  assert.equal(driftResult.code, 'CONFLICT');
+  assert.equal(unwrap(await drifted.call('routineGet', { ...key(driftedRow), detail: true })).health, 'CONFLICT');
+});
+
+test('R3-2 pause does not write after the local binding disappears during lookup', async t => {
+  const h = await fixture(t);
+  const row = unwrap(await h.create());
+  const ext = h.records.get(row.automationId);
+  let entered = false;
+  h.overrides.automations_get = (input, get) => {
+    if (!entered) {
+      entered = true;
+      h.db.prepare("UPDATE assistant_routines SET state='detached',automation_id=NULL,revision=revision+1 WHERE id=?").run(row.routineId);
+    }
+    return get(input);
+  };
+  const startWrites = h.calls.filter(call => call.method === 'automations_pause').length;
+  await h.call('pauseSet', { requestId: rid(), expectedRevision: 0, paused: true });
+  assert.equal(h.db.prepare('SELECT state FROM assistant_routines WHERE id=?').get(row.routineId).state, 'detached');
+  assert.deepEqual([h.calls.filter(call => call.method === 'automations_pause').length - startWrites, ext.enabled], [0, true]);
+});
+
+test('R3-3 concurrent sync replay cannot observe a preliminary done DTO', async t => {
+  const h = await fixture(t, { root: true });
+  const row = unwrap(await h.create(ritual));
+  h.records.get(row.automationId).execution.prompt = 'Different prompt';
+  const input = cas(row);
+  let onEnter, release;
+  const enter = new Promise(resolve => { onEnter = resolve; });
+  let first = true;
+  h.overrides.automations_get = (query, get) => {
+    const op = h.db.prepare('SELECT state, intent_json AS intentJson FROM assistant_routine_ops WHERE request_id=?').get(input.requestId);
+    const intent = op?.intentJson ? JSON.parse(op.intentJson) : null;
+    if (first && op?.state === 'pending' && intent?.localApplied) {
+      first = false;
+      onEnter();
+      return new Promise(resolve => { release = () => resolve(get(query)); });
+    }
+    return get(query);
+  };
+  const inflight = h.call('routineSyncExecution', input);
+  await enter;
+  const replay = await h.call('routineSyncExecution', input);
+  release();
+  const completed = unwrap(await inflight);
+  if (!replay.ok) assert.equal(replay.code, 'BUSY');
+  else {
+    assert.deepEqual(replay.data, completed);
+    assert.notEqual(replay.data.health, null);
+  }
+  assert.equal(completed.health, 'CONFLICT');
+  assert.deepEqual(unwrap(await h.call('routineSyncExecution', input)), completed);
+});
+
+test('R3-4 restore_local rejects an updatedAt-only change on the last pre-write get', async t => {
+  const h = await fixture(t, { root: true });
+  const row = unwrap(await h.create(ritual));
+  const ext = h.records.get(row.automationId);
+  ext.execution.prompt = 'External';
+  const view = unwrap(await h.call('routineGet', { ...key(row), detail: true }));
+  const request = { ...cas(view), action: 'restore_local', field: 'prompt', confirm: true,
+    expectedExternalVersion: view.check.externalVersion };
+  const counted = await fixture(t, { root: true });
+  const countedRow = unwrap(await counted.create(ritual));
+  counted.records.get(countedRow.automationId).execution.prompt = 'External';
+  const countedView = unwrap(await counted.call('routineGet', { ...key(countedRow), detail: true }));
+  let gets = 0, lastPreWrite = 0;
+  counted.overrides.automations_get = (input, get) => { gets++; return get(input); };
+  counted.overrides.automations_update = (input, update) => {
+    if (!lastPreWrite) lastPreWrite = gets;
+    return update(input);
+  };
+  unwrap(await counted.call('routineReconcile', { ...cas(countedView), action: 'restore_local', field: 'prompt', confirm: true,
+    expectedExternalVersion: countedView.check.externalVersion }));
+  const lastGet = lastPreWrite;
+  let reads = 0;
+  h.overrides.automations_get = (input, get) => {
+    if (++reads === lastGet) ext.updatedAt++;
+    return get(input);
+  };
+  const before = h.calls.filter(call => call.method === 'automations_update').length;
+  const result = await h.call('routineReconcile', request);
+  assert.equal(result.code, 'CONFLICT');
+  assert.equal(ext.execution.prompt, 'External');
+  assert.equal(h.calls.filter(call => call.method === 'automations_update').length - before, 0);
+});
+
+test('R3-5 SQL reads stay flat, stale missing is ignored, unavailable badges stay disabled', async t => {
+  const listMetrics = [];
+  const todayMetrics = [];
+  for (const n of [1, 4, 8]) {
+    const listed = await fixture(t, { root: true });
+    for (let i = 0; i < n; i++) unwrap(await listed.create({ ...ritual, name: 'Job ' + i }));
+    listMetrics.push(await countSqlReads(listed, () => listed.call('routineList', { assistantId, detail: true })));
+    const today = await fixture(t, { root: true });
+    for (let i = 0; i < n; i++) unwrap(await today.create({ ...ritual, name: 'Job ' + i }));
+    todayMetrics.push(await countSqlReads(today, () => today.call('todayRefreshRoutines', { detail: true })));
+  }
+  assert.ok(listMetrics[2] <= listMetrics[0] + 1, JSON.stringify(listMetrics));
+  assert.ok(todayMetrics[2] <= todayMetrics[0] + 1, JSON.stringify(todayMetrics));
+
+  const stale = await fixture(t, { root: true });
+  const staleRow = unwrap(await stale.create(ritual));
+  stale.records.delete(staleRow.automationId);
+  unwrap(await stale.call('todayRefreshRoutines', { detail: true }));
+  stale.db.prepare('UPDATE assistant_routines SET revision=revision+1 WHERE id=?').run(staleRow.routineId);
+  const today = unwrap(await stale.call('todayGet', { detail: true }));
+  assert.equal(today.routinesHealth.checks[0].configAligned, 'unchecked');
+  assert.equal(today.routinesHealth.issues.length, 0);
+  assert.equal(today.routinesHealth.uncheckedCount, 1);
+
+  const down = await fixture(t, { root: true });
+  unwrap(await down.create(ritual));
+  down.overrides.automations_list = () => { throw http(503); };
+  const badge = unwrap(await down.call('routineBadges', { ids: [assistantId] })).items[0];
+  assert.deepEqual([badge.unavailable, badge.enabled], [true, false]);
+});
+
+async function countSqlReads(h, action) {
+  let reads = 0, live = false;
+  const prepare = h.db.prepare.bind(h.db);
+  h.db.prepare = sql => {
+    const statement = prepare(sql);
+    if (!/^SELECT/i.test(sql.trim())) return statement;
+    for (const method of ['all', 'get']) {
+      const call = statement[method].bind(statement);
+      statement[method] = (...args) => { if (live) reads++; return call(...args); };
+    }
+    return statement;
+  };
+  h.reload();
+  await flush();
+  await flush();
+  live = true;
+  unwrap(await action());
+  live = false;
+  h.db.prepare = prepare;
+  return reads;
+}
+
+function profileEditorHarness(rpc) {
+  const req = createRequire(process.cwd() + '/package.json');
+  const ts = req('typescript');
+  const source = readFileSync('components/ProfileEditor.tsx', 'utf8');
+  const js = ts.transpileModule(source, { fileName: 'ProfileEditor.tsx', compilerOptions: {
+    target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS,
+  } }).outputText;
+  const slots = [], saved = [];
+  let index = 0;
+  const noop = () => {};
+  const react = {
+    useState(initial) { const i = index++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], v => { slots[i] = typeof v === 'function' ? v(slots[i]) : v; }]; },
+    useRef(initial) { const i = index++; return slots[i] ??= { current: initial }; },
+    useId: () => 'field-id', useEffect: noop, useLayoutEffect: noop,
+  };
+  const mocks = {
+    react, 'react/jsx-runtime': req('react/jsx-runtime'), '../rpc.ts': { assistantsRpc },
+    '@get-bb/plugin-sdk/app': { useRpc: () => rpc, experimental_useRpcQuery: () => ({}) },
+    './LocaleContext.tsx': { useLocale: () => ({ locale: 'en', t: key => key, rpcMessage: noop }) },
+    '../ui-logic.ts': { omitUndefined: o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)), fullTime: () => '' },
+    sonner: { toast: { success: noop, error: noop } },
+  };
+  const exports = {};
+  new Function('require', 'exports', js)(n => mocks[n] ?? new Proxy({}, { get: () => noop }), exports);
+  function render(props) {
+    index = 0;
+    const element = exports.ProfileEditor(props);
+    const all = [];
+    function walk(node) { if (Array.isArray(node)) node.forEach(walk); else if (node?.props) { all.push(node); walk(node.props.children); } }
+    walk(element.type(element.props));
+    return all;
+  }
+  return { saved, render };
+}
+
+test('R3-6 ProfileEditor create recovery trims inputs and distinguishes list failures', async t => {
+  const h = await fixture(t);
+  const saved = [];
+  let created;
+  const lostAck = profileEditorHarness({ call: async (method, input) => {
+    if (method === 'save') {
+      created = await h.call('save', input);
+      throw new Error('test response lost');
+    }
+    if (method === 'list') return h.call('list', {});
+    throw new Error('Unexpected mocked RPC ' + method);
+  } });
+  const createProps = { now: Date.now(), onSaved: async id => saved.push(id) };
+  const fields = lostAck.render(createProps).find(node => node.type.name === 'ProfileFields');
+  fields.props.onChange({ name: '  New pal  ', instructions: '  Sample SOP  ' });
+  lostAck.render(createProps).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  await flush(); await flush();
+  assert.ok(created);
+  const stored = (await h.call('list', {})).find(profile => profile.id === created.id);
+  assert.equal(stored.instructions, 'Sample SOP');
+  assert.deepEqual(saved, [created.id]);
+
+  const unavailableSaved = [];
+  const unavailable = profileEditorHarness({ call: async method => {
+    if (method === 'save') throw new Error('test response lost');
+    if (method === 'list') throw new Error('list down');
+    throw new Error('Unexpected mocked RPC ' + method);
+  } });
+  const unavailableProps = { now: Date.now(), onSaved: async id => unavailableSaved.push(id) };
+  unavailable.render(unavailableProps).find(node => node.type.name === 'ProfileFields').props.onChange({ name: 'Pal', instructions: 'SOP' });
+  unavailable.render(unavailableProps).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  await flush(); await flush();
+  assert.equal(unavailableSaved.length, 0);
+  assert.equal(unavailable.render(unavailableProps).find(node => node.props.role === 'alert' && node.props.children === 'profileListUnavailable')?.props.children, 'profileListUnavailable');
+
+  const listed = await h.call('list', {});
+  const existing = listed.find(profile => profile.id === assistantId);
+  const deletedSaved = [];
+  const deleted = profileEditorHarness({ call: async method => {
+    if (method === 'save') throw Object.assign(new Error('gone'), { code: 'NOT_FOUND' });
+    if (method === 'list') return [];
+    throw new Error('Unexpected mocked RPC ' + method);
+  } });
+  const deletedProps = { profile: existing, now: Date.now(), onSaved: async id => deletedSaved.push(id), onCancel() {}, onDiscarded: async () => {},
+    onRefresh: async () => {}, onCloned: async () => {}, onArchived: async () => {}, onRoutines() {} };
+  deleted.render(deletedProps).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  await flush(); await flush();
+  assert.equal(deletedSaved.length, 0);
+  assert.equal(deleted.render(deletedProps).find(node => node.props.role === 'alert' && node.props.children === 'profileDeleted')?.props.children, 'profileDeleted');
+
+  const mismatchSaved = [];
+  const mismatch = profileEditorHarness({ call: async (method, input) => {
+    if (method === 'save') {
+      await h.call('save', input);
+      throw new Error('test response lost');
+    }
+    if (method === 'list') return (await h.call('list', {})).map(profile =>
+      profile.name === 'Mismatch pal' ? { ...profile, instructions: 'Other SOP' } : profile);
+    throw new Error('Unexpected mocked RPC ' + method);
+  } });
+  const mismatchProps = { now: Date.now(), onSaved: async id => mismatchSaved.push(id) };
+  mismatch.render(mismatchProps).find(node => node.type.name === 'ProfileFields').props.onChange({ name: 'Mismatch pal', instructions: 'Expected SOP' });
+  mismatch.render(mismatchProps).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  await flush(); await flush();
+  assert.equal(mismatchSaved.length, 0);
 });

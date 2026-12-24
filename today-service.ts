@@ -10,7 +10,7 @@ import type { quotaService } from './quota-service.ts';
 import type { RpcInput, RunView, TodaySnapshot } from './rpc.ts';
 import { cachedWorkPr } from './work-results.ts';
 import {
-  cacheKey, isHealthy, loadHealthRows, lookupCheck, refreshHealthCache,
+  bindingKey, cacheKey, isHealthy, loadHealthRows, lookupCheck, refreshHealthCache,
   type CacheEntry, type HealthRow, type PauseSnap, type RoutineCheck,
 } from './routine-health.ts';
 
@@ -29,6 +29,7 @@ export function todayService(db: Database, {
   approvals, pause, quotas, adapter, invalidate, isSubmitting, isArchived, now = Date.now,
   executionDrift = async () => false,
   recipientOk = async () => false,
+  withHealthPass = async action => action(),
 }: {
   approvals: Pick<ReturnType<typeof approvalService>, 'approvalGet'>;
   pause: Pick<ReturnType<typeof pauseService>, 'localSnapshot'>;
@@ -40,6 +41,7 @@ export function todayService(db: Database, {
   now?: () => number;
   executionDrift?: (row: HealthRow, a: AutomationDetail) => Promise<boolean | null>;
   recipientOk?: (row: HealthRow, a: AutomationDetail) => Promise<boolean>;
+  withHealthPass?: <T>(action: () => Promise<T>) => Promise<T>;
 }, getLocale = defaultServerLocale) {
   const text = serverTranslator(getLocale);
   const profiles = db.prepare(`SELECT id AS assistantId,name AS assistantName,autonomy_level AS level,
@@ -84,7 +86,9 @@ export function todayService(db: Database, {
     if (row.state === 'uncertain' || row.uncertain) return 'uncertain' as const;
     if (row.state === 'waiting_root') return 'waiting_root' as const;
     if (row.state === 'failed' || snapshot?.pauseResult === 'failed') return 'failed' as const;
-    if (cached?.entries.get(cacheKey(row.assistantId, row.routineId))?.missing) return 'unavailable' as const;
+    const cachedEntry = cached?.entries.get(cacheKey(row.assistantId, row.routineId));
+    const matched = cachedEntry && cachedEntry.bindingKey === bindingKey(row) ? cachedEntry : undefined;
+    if (matched?.missing) return 'unavailable' as const;
     if (check.configAligned === 'unavailable' || snapshot?.pauseResult === 'missing') return 'unavailable' as const;
     if (check.configAligned === 'conflict') return 'uncertain' as const;
     if (check.lastOutcome === 'failed') return 'failed' as const;
@@ -120,18 +124,20 @@ export function todayService(db: Database, {
   }
 
   async function refreshRoutines() {
-    const rows = readVisibleRoutines();
-    const epoch = readGlobalAutonomy(db).epoch;
-    const snaps = (db.prepare(`SELECT routine_id AS routineId,pause_result AS pauseResult,resumed_at AS resumedAt,
-      paused_fingerprint AS pausedFingerprint FROM assistant_pause_routines WHERE resumed_at IS NULL AND epoch=?`)
-      .all(epoch) as PauseSnap[]);
-    const entries = await refreshHealthCache(rows, adapter, snaps, now(), executionDrift, recipientOk,
-      () => new Map((db.prepare('SELECT id AS routineId, revision FROM assistant_routines')
-        .all() as { routineId: string; revision: number }[]).map(row => [row.routineId, row.revision])));
-    const at = now();
-    const hadCache = cached !== undefined;
-    cached = { at, entries };
-    if (entries.size || hadCache) invalidate(['today']);
+    await withHealthPass(async () => {
+      const rows = readVisibleRoutines();
+      const epoch = readGlobalAutonomy(db).epoch;
+      const snaps = (db.prepare(`SELECT routine_id AS routineId,pause_result AS pauseResult,resumed_at AS resumedAt,
+        paused_fingerprint AS pausedFingerprint FROM assistant_pause_routines WHERE resumed_at IS NULL AND epoch=?`)
+        .all(epoch) as PauseSnap[]);
+      const entries = await refreshHealthCache(rows, adapter, snaps, now(), executionDrift, recipientOk,
+        () => new Map((db.prepare('SELECT id AS routineId, revision FROM assistant_routines')
+          .all() as { routineId: string; revision: number }[]).map(row => [row.routineId, row.revision])));
+      const at = now();
+      const hadCache = cached !== undefined;
+      cached = { at, entries };
+      if (entries.size || hadCache) invalidate(['today']);
+    });
   }
 
   return {

@@ -244,13 +244,25 @@ export function pauseService(bb: BbPluginApi, db: Database, transaction: Transac
         if (busyRoutine.get(row.routineId) || bindingDigest(liveBinding) !== digest) throw new WatchFault('BUSY');
         const before = await readAutomation(target);
         checkLive();
+        const assertLiveBinding = () => {
+          const current = binding(row.routineId);
+          if (!current) throw new WatchFault('NOT_FOUND');
+          if (busyRoutine.get(row.routineId)) throw new WatchFault('BUSY');
+          if (bindingDigest(current) !== digest) throw new WatchFault('TARGET_CHANGED');
+          return current;
+        };
+        assertLiveBinding();
         const expectedPaused = fingerprint({ ...before, enabled: false });
         const previous = attempted.get(epoch, row.routineId) as Pick<Routine, 'wasEnabled' | 'bindingDigest' | 'pausedFingerprint'>;
         const recovering = previous?.wasEnabled === 1 && previous.bindingDigest === digest;
         if (!before.enabled && recovering && previous.pausedFingerprint !== expectedPaused) throw new WatchFault('TARGET_CHANGED');
         if (before.enabled) {
-          db.prepare(`UPDATE assistant_pause_routines SET was_enabled=1,binding_digest=?,paused_fingerprint=?
-            WHERE epoch=? AND routine_id=?`).run(digest, expectedPaused, epoch, row.routineId);
+          transaction(() => {
+            assertLiveBinding();
+            db.prepare(`UPDATE assistant_pause_routines SET was_enabled=1,binding_digest=?,paused_fingerprint=?
+              WHERE epoch=? AND routine_id=?`).run(digest, expectedPaused, epoch, row.routineId);
+          });
+          assertLiveBinding();
           await adapter.setEnabled(target, false);
         }
         checkLive();

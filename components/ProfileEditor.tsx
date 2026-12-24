@@ -16,6 +16,16 @@ import { ProjectModelPicker } from './ProjectModelPicker.tsx';
 export const defaultPreferences: AssistantPreferences = { projectId: null, hostId: null, model: null };
 const instructionLimit = 3500;
 
+function canonicalConfig(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.keys(value as Record<string, unknown>).sort()
+    .map(key => [key, canonicalConfig((value as Record<string, unknown>)[key])]));
+}
+
+function sameConfig(left: unknown, right: unknown) {
+  return JSON.stringify(canonicalConfig(left)) === JSON.stringify(canonicalConfig(right));
+}
+
 class ProfileActionError extends Error {}
 
 export function FirstChatPreferences({ value, onChange, disabled, modelRationale, onVoiceInputActiveChange }: {
@@ -353,9 +363,9 @@ function StandaloneProfileEditor({ profile, now, onSaved, onCancel, onDiscarded,
         }
         if (!Array.isArray(listed)) throw new ProfileActionError(t('profileListUnavailable'));
         const latest = listed.find(item => item.id === id);
-        if (!profile && latest && latest.name === name.trim() && latest.instructions === instructions
-          && JSON.stringify(latest.preferences) === JSON.stringify(preferences)
-          && JSON.stringify(latest.avatar) === JSON.stringify(avatar)) {
+        if (!profile && latest && latest.name === name.trim() && latest.instructions === instructions.trim()
+          && sameConfig(latest.preferences, preferences)
+          && sameConfig(latest.avatar, avatar)) {
           clearTabConfirmation();
           toast.success(t('settingsSaved'));
           await onSaved(id);

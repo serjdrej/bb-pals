@@ -467,7 +467,8 @@ export function registerAssistants(bb: BbPluginApi,
   const today = todayService(db, { approvals, pause, quotas, adapter, invalidate, now: options.now,
     isSubmitting: id => work.isSubmitting(id) || gate.isSubmitting(id), isArchived: observer.isArchived,
     executionDrift: (row, a) => routines.executionDrift(row, a),
-    recipientOk: (row, a) => routines.recipientOk(row, a) }, getLocale);
+    recipientOk: (row, a) => routines.recipientOk(row, a),
+    withHealthPass: routines.withHealthPass }, getLocale);
   let warmupDisposed = false;
   let scanRetry: ReturnType<typeof setTimeout> | undefined;
   bb.onDispose(() => {
@@ -1049,7 +1050,7 @@ export function registerAssistants(bb: BbPluginApi,
             const attention = missing || unavailable || conflict || row.state === 'failed' || row.state === 'waiting_root'
               || entry?.problem === 'failed' || check?.lastOutcome === 'failed';
             return { assistantId: row.assistantId, routineId: row.routineId,
-              enabled: bound && !!entry && entry.enabled && !missing,
+              enabled: !unavailable && bound && !!entry && entry.enabled && !missing,
               paused, missing, unavailable: !!unavailable, conflict: !!conflict, attention };
           }),
         };
