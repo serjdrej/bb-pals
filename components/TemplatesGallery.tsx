@@ -58,9 +58,10 @@ function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: stri
       <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen(templatePath(card.templateId))}>{t('preview')}</button>
       <Popover open={menuOpen} onOpenChange={setMenuOpen}>
         <PopoverTrigger asChild>
-          <button type="button" className="assistants-button" aria-label={t('moreActions')}>…</button>
+          <button type="button" className="assistants-button" aria-label={t('templateActionsFor', { name: card.name })}>…</button>
         </PopoverTrigger>
-        <PopoverContent className="assistants-template-menu assistants-overlay-tokens" align="end" mobileTitle={t('moreActions')}>
+        <PopoverContent className="assistants-template-menu assistants-overlay-tokens" align="end"
+          aria-label={t('templateActionsFor', { name: card.name })} mobileTitle={t('moreActions')}>
           <button type="button" className="assistants-button assistants-quiet" disabled={exporting} onClick={() => {
             setMenuOpen(false);
             setExporting(true);

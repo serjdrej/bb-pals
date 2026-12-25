@@ -1,6 +1,6 @@
 import { useLocale } from './LocaleContext.tsx';
-import { useEffect, useRef, useState } from 'react';
-import { formatClock, formatDate, formatDay } from '../i18n.ts';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { formatClock, formatDate, formatDay, pluralKey } from '../i18n.ts';
 import type { TodaySnapshot } from '../rpc.ts';
 import { aggregateCheckDepth, clusterScheduleMarkers, displayTimezone, lastOutcomeLabel, lastTickLabel, routinePath, routineTime,
   scheduleAxisInsetPct, scheduleMarkerPosition, schedulePauseKind, uniqueHealthCounts } from '../ui-logic.ts';
@@ -22,10 +22,13 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
   const { locale, t } = useLocale();
   const clock = (at: number) => formatClock(locale, at);
   const { upcomingRoutines: rows, routinesHealth: health, asOf, pause } = data;
-  const [expanded, setExpanded] = useState(() => {
-    const origin = peekTodayReturn()?.originId;
-    return rows.slice(SHOW_LIMIT).some(row => origin === 'run:' + row.routineId);
-  });
+  const origin = peekTodayReturn()?.originId;
+  const revealOrigin = !!origin && /^(run|cluster|cluster-item|cluster-trigger):/.test(origin)
+    && rows.slice(SHOW_LIMIT).some(row => origin.split(':').includes(row.routineId));
+  const [expanded, setExpanded] = useState(revealOrigin);
+  useLayoutEffect(() => {
+    if (revealOrigin) setExpanded(true);
+  }, [origin, revealOrigin]);
   const start = new Date(asOf);
   start.setMinutes(0, 0, 0);
   const left = start.getTime() - hour, span = 6 * hour;
@@ -75,7 +78,8 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
       else if (pauseKind === 'local') parts.push(t('localPause'));
       else if (pauseKind === 'external') parts.push(t('externalPause'));
     }
-    if (!parts.length && row.problem) parts.push(t(problems[row.problem]));
+    const pauseAlreadyShown = row.nextRunAt === null && !!pauseKind && row.problem === 'paused';
+    if (!parts.length && row.problem && !pauseAlreadyShown) parts.push(t(problems[row.problem]));
     return parts.join(' · ');
   }
   function outcomeText(row: typeof rows[number]) {
@@ -105,7 +109,7 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
   ].filter(Boolean).join(' · ');
   const ticks = axisWidth < 420 ? [0, 2, 4, 6] : [0, 1, 2, 3, 4, 5, 6];
   return <section className="today-schedule">
-    <header className="today-section-head"><h2>{pulse ? t('routineSchedule') : t('upcomingRuns')}</h2>
+    <header className="today-section-head"><h2 tabIndex={-1}>{pulse ? t('routineSchedule') : t('upcomingRuns')}</h2>
       <button type="button" className="today-health" onClick={check} disabled={busy} title={t('checkNow')} aria-label={t('checkNow')}>
         ↻ {busy ? t('checking') : t('checkNow')}</button></header>
     <p className="assistants-hint" title={aggregateCheckDepth(checks, locale) + ' · ' + t('snapshotAsOf', { time: clock(asOf) })}>
@@ -130,7 +134,7 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
           {cluster.count > 1 ? <Popover><PopoverTrigger asChild><button type="button" data-today-origin={triggerOrigin}
             aria-label={t('clusteredRuns', { count: cluster.count }) + ' · ' + description} title={description}>
             <i data-health={healthOf(cluster.items)} /><b>×{cluster.count}</b>
-          </button></PopoverTrigger><PopoverContent className="today-popover assistants-overlay-tokens" align="start" mobileTitle={t('upcomingRuns')}>
+          </button></PopoverTrigger><PopoverContent className="today-popover assistants-overlay-tokens" align="start" aria-label={t('upcomingRuns')} mobileTitle={t('upcomingRuns')}>
             <ul>{cluster.items.map(row => <li key={row.routineId}><span className="today-run-health" data-health={healthOf([row])} aria-hidden="true" />
               {runTime(row)}{' · '}{row.assistantName}{' · '}{link(row, 'cluster-item:' + row.routineId, triggerOrigin)}
               {statusText(row) ? ' · ' + statusText(row) : ''}
@@ -160,7 +164,9 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
     })}
     {!pulse && rows.length > SHOW_LIMIT && <button type="button" className="assistants-button assistants-quiet"
       aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      {expanded ? t('showLess') : t('allRuns', { count: rows.length })}
+      {expanded ? t('showLess') : t(pluralKey(locale, rows.length, {
+        one: 'allRunsOne', few: 'allRunsFew', many: 'allRunsMany',
+      }), { count: rows.length })}
     </button>}
     {!rows.length && <p className="assistants-hint">{firstPal
       ? <PanelLink className="assistants-console-link" subPath={firstPal + '/routines'} onNavigate={() => onOpen(firstPal + '/routines')}>

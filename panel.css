@@ -542,9 +542,13 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .assistants-watch-state { margin-block-start: 5px; font-size: 12px; font-weight: 600; }
 .assistants-watch-link { color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; }
 
-.assistants-inbox-filter {
-  width: min(46%, 230px);
-  margin-inline-start: auto;
+.pals-inbox-filter-wrap {
+  display: inline-flex; flex: 0 1 auto; width: clamp(112px, 18cqi, 180px);
+  min-width: 0; max-width: 180px; overflow: hidden;
+}
+.pals-header-more-menu .pals-inbox-filter-wrap { width: 100%; max-width: none; }
+.pals-inbox-filter-wrap .assistants-inbox-filter {
+  width: 100%; max-width: 100%; min-width: 0; margin-inline-start: 0; box-sizing: border-box;
   padding: 4px 8px;
   text-overflow: ellipsis;
 }
@@ -1179,7 +1183,7 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-shell :where(button:not(.assistants-button)) { border: 0; padding: 0; background: transparent; color: inherit; font: inherit; }
 .today-shell :is(button,a,summary) { cursor: pointer; }
 .today-shell a { color: inherit; text-decoration: none; }
-.today-shell :is(button,a,summary):hover { color: var(--foreground); text-decoration: underline; }
+.today-shell :is(button,a,summary):not(.assistants-primary):hover { color: var(--foreground); text-decoration: underline; }
 .today-shell :is(button,a,summary,textarea,input):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .assistants-panel :is(h1,h2)[tabindex="-1"] { outline: none; }
 .today-shell h2 { font-size: clamp(18px, 1.65cqw, 24px); font-weight: 600; letter-spacing: -.035em; }
@@ -1200,7 +1204,8 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-popover { width: min(320px, 85cqw); max-height: min(420px, 70vh); overflow: auto; padding: 14px; background: var(--card); border: var(--today-line); border-radius: 8px; box-shadow: 0 10px 35px color-mix(in srgb, var(--foreground) 16%, transparent); }
 .today-body { grid-area: body; min-width: 0; align-self: start; display: grid; gap: clamp(16px, 2cqw, 32px); margin-top: 8px; }
 .today-clear { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 14px 18px; background: color-mix(in srgb, var(--assistants-watch-jade) 6%, var(--background)); border: var(--today-line); border-radius: 7px; }
-.today-clear strong { color: var(--assistants-watch-jade); display: flex; gap: 8px; align-items: center; }
+.today-clear strong::before { background: var(--assistants-watch-jade); }
+.today-clear strong { color: var(--foreground); display: flex; gap: 8px; align-items: center; }
 .today-shell [data-attention="warning"] { --today-attention: var(--assistants-watch-amber); }
 .today-shell [data-attention="unread"] { --today-attention: var(--assistants-watch-jade); }
 .today-clear span, .today-status, .today-archive, .today-run small, .today-table small { color: var(--muted-foreground); font-size: 12px; }
@@ -1246,7 +1251,7 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-status { display: grid; flex: 1 1 auto; gap: 3px; min-width: 0; }
 .today-status button { text-align: start; }
 .today-root-status { display: flex; align-items: center; gap: 4px; }
-.today-chat-badge { justify-self: start; padding: 1px 6px; border-radius: 5px; color: var(--today-attention); background: color-mix(in srgb, var(--today-attention) 12%, var(--card)); font-weight: 600; }
+.today-chat-badge { justify-self: start; padding: 1px 6px; border-radius: 5px; color: var(--foreground); border: 1px solid color-mix(in srgb, var(--today-attention) 45%, var(--border)); background: color-mix(in srgb, var(--today-attention) 12%, var(--card)); font-weight: 600; }
 .today-wait { color: var(--assistants-watch-amber); }
 .today-archive { margin-top: 12px; }
 .today-archive a { display: block; padding: 4px; }
@@ -1254,7 +1259,7 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-shell[data-view="studio"] .today-lower[data-results="true"] { grid-template-columns: minmax(0, 1.5fr) minmax(0, .9fr); }
 .today-run { display: flex; align-items: baseline; gap: 8px 14px; flex-wrap: wrap; padding: 11px 0; border-top: var(--today-line); }
 .today-run small { margin-left: auto; }
-.today-health { color: var(--assistants-watch-jade); font-size: 12px; }
+.today-shell .today-health { color: var(--foreground); font-size: 12px; }
 .today-results ul { margin-top: 10px; }
 .today-body footer { padding-top: 13px; border-top: var(--today-line); font-size: 11px; }
 .today-numbers { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); padding: 14px 0; border-block: var(--today-line); }
@@ -1614,6 +1619,7 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 }
 .pals-header-crumbs { gap: 6px; font-size: 13px; }
 .pals-header-crumbs a { color: var(--muted-foreground); text-decoration: none; white-space: nowrap; }
+.pals-header-crumbs a.pals-header-short-title { display: flex; align-items: center; min-width: 0; min-height: 28px; padding-inline: 5px; color: var(--foreground); }
 .pals-header-crumbs a:hover { color: var(--foreground); text-decoration: underline; }
 .pals-header-crumbs strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 620; }
 .pals-header-profile { gap: 10px; }
@@ -1626,9 +1632,10 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
   font: inherit;
   cursor: pointer;
 }
-.pals-header-identity strong { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.pals-header-identity strong { min-width: 0; max-width: clamp(90px, 16cqi, 200px); overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 
 .pals-header-sections {
+  flex: none;
   gap: 1px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -1686,6 +1693,7 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .pals-header-status { gap: 5px; max-width: 160px; color: var(--muted-foreground); font-size: 12px; }
 .pals-header-status span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pals-header-pause {
+  max-width: none;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--card);
@@ -1695,10 +1703,6 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
-}
-.pals-header-pause span:first-of-type { overflow: hidden; text-overflow: ellipsis; }
-@container (max-width: 520px) {
-  .pals-header-pause { max-width: 130px; }
 }
 .pals-header-pause[data-paused="true"] {
   border-color: color-mix(in srgb, var(--destructive-text, var(--destructive)) 55%, var(--border));
@@ -1721,12 +1725,12 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .pals-header-import .assistants-button, .pals-header-content .assistants-console-settings-trigger { min-height: 28px; padding-block: 3px; font-size: 12px; }
 
 /* Today without the pre-0.51 duplicate chrome. */
-.today-top-row { grid-area: date; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.today-date { flex: 1 1 140px; min-width: 0; }
+.today-top-row { grid-area: date; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .today-date time {
   text-wrap: balance;
   font: 12px/1.4 var(--today-mono);
   color: var(--muted-foreground);
-  text-transform: capitalize;
 }
 .today-shell .assistants-emergency { grid-area: pause; justify-self: stretch; }
 .today-shell[data-view="pulse"] { min-height: 100%; }
@@ -1781,13 +1785,14 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
   .today-table tr { padding: 8px 0; border-bottom: var(--today-line); }
   .today-table td { border-bottom: 0; padding: 4px 0; }
 }
-@container (max-width: 768px) {
-  .pals-header-content { gap: 4px; }
-  .pals-header-content .assistants-button { padding-inline: 6px; }
-  .pals-header-content .assistants-console-settings-trigger span, .pals-header-new kbd,
-  .pals-header-status span:last-child, .pals-header-new span { display: none; }
-  .pals-header-sections button { padding-inline: 5px; }
-}
+.pals-header-content[data-medium="true"] { gap: 4px; }
+.pals-header-content[data-medium="true"] .assistants-button { padding-inline: 6px; }
+.pals-header-content[data-medium="true"] :is(.assistants-console-settings-trigger span, .pals-header-new kbd,
+  .pals-header-status span:last-child, .pals-header-new span) { display: none; }
+.pals-header-content[data-narrow="true"] .pals-header-pause { gap: 2px; padding-inline: 4px; }
+.pals-header-content[data-narrow="true"] .pals-header-pause svg { display: none; }
+.pals-header-content[data-narrow="true"] .pals-header-more { padding-inline: 2px; }
+.pals-header-sections button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 @container (max-width: 767px) {
   .today-shell, .today-shell[data-view="pulse"] {
     grid-template: "date" auto "pause" auto "body" auto / minmax(0, 1fr);
@@ -1820,7 +1825,8 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .pals-sidebar-autonomy[data-state="checking"],
 .pals-sidebar-autonomy[data-state="unknown"] { color: var(--muted-foreground); }
 .pals-body-sections {
-  display: flex; flex: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+  scroll-padding-inline: 12px;
+  display: flex; flex: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin;
   gap: 4px; padding: 6px 12px; border-block-end: 1px solid var(--border); background: var(--background);
 }
 .pals-body-sections button {
@@ -1882,7 +1888,11 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .today-replies small, .today-progress small { display: block; }
 .today-replies .assistants-button { display: inline-flex; align-items: center; }
 .today-replies strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.today-replies a.assistants-primary { color: var(--primary-foreground); }
+.today-shell .assistants-primary,
+.today-shell .assistants-primary:is(:hover, :focus-visible, :active) { color: var(--primary-foreground); text-decoration: none; }
+.today-shell .today-jump { justify-self: start; text-decoration: underline; }
+.today-completed-followups summary { font-size: 13px; font-weight: 600; }
+.today-completed-followups[open] summary { margin-bottom: 8px; }
 .today-priority .today-issue { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .today-issue a { min-width: 0; }
 .today-issue p { margin-inline-start: auto; }

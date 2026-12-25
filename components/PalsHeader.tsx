@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { experimental_useCommandShortcut, experimental_useRpcQuery, experimental_useSidebarThreads, useBbNavigate, type PluginNavPanelProps } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile } from '../rpc.ts';
 import { assistantRoute, compactPanel, inboxFilterOf, inboxPath, profileBodyNav, profileStatus, todayInputs } from '../ui-logic.ts';
@@ -26,17 +27,11 @@ function simpleTitle(route: ReturnType<typeof assistantRoute>, t: ReturnType<typ
   return '';
 }
 
-function Crumbs({ current }: { current: string }) {
-  return <nav className="pals-header-crumbs" aria-label="Pals">
-    <PanelLink subPath="today" className="pals-header-crumb">Pals</PanelLink>
-    <span aria-hidden="true">›</span><strong>{current}</strong>
-  </nav>;
-}
-
 export function PalsHeaderTitle({ subPath }: PluginNavPanelProps) {
   const { locale, t } = useLocale();
   const navigate = useBbNavigate();
-  const width = usePanelWidth();
+  const anchor = useRef<HTMLDivElement>(null);
+  const width = usePanelWidth(anchor);
   const compact = profileBodyNav(width);
   const route = assistantRoute(subPath);
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
@@ -45,7 +40,15 @@ export function PalsHeaderTitle({ subPath }: PluginNavPanelProps) {
   const profile = profileId ? list.data?.find(row => row.id === profileId) : undefined;
   if (!profile) {
     const title = simpleTitle(route, t);
-    return title ? <Crumbs current={title} /> : <Crumbs current={t('today')} />;
+    const current = title || t('today');
+    return <nav ref={anchor} className="pals-header-crumbs" aria-label="Pals">
+      {width <= 280 ? <PanelLink subPath="today" title="Pals" aria-label={current + ' · Pals'} className="pals-header-short-title">
+        <strong>{current}</strong>
+      </PanelLink> : <>
+        <PanelLink subPath="today" className="pals-header-crumb">Pals</PanelLink>
+        <span aria-hidden="true">›</span><strong>{current}</strong>
+      </>}
+    </nav>;
   }
 
   const view = route.kind === 'profile' ? route.view : route.kind === 'inbox' ? 'inbox' : 'chat';
@@ -57,9 +60,10 @@ export function PalsHeaderTitle({ subPath }: PluginNavPanelProps) {
     { key: 'memory', label: t('memory'), path: profile.id + '/memory', current: view === 'memory' },
     { key: 'settings', label: t('settings'), path: profile.id + '/edit', current: view === 'edit' },
   ];
-  return <div className="pals-header-profile" lang={locale}>
+  return <div ref={anchor} className="pals-header-profile" lang={locale}>
     <button type="button" className="pals-header-identity" onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id })}>
-      <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={20} /><strong className="truncate">{profile.name}</strong>
+      {width > 280 && <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={20} />}
+      <strong className="truncate">{profile.name}</strong>
     </button>
     {!compact && <nav className="pals-header-sections" aria-label={t('profileSections')}>
       {sections.map(section => <button type="button" key={section.key} aria-current={section.current ? 'page' : undefined}
@@ -68,7 +72,7 @@ export function PalsHeaderTitle({ subPath }: PluginNavPanelProps) {
   </div>;
 }
 
-function TodayActions({ compact }: { compact: boolean }) {
+function TodayActions() {
   const { t } = useLocale();
   const navigate = useBbNavigate();
   const [view] = useTodayView();
@@ -76,7 +80,6 @@ function TodayActions({ compact }: { compact: boolean }) {
   const newShortcut = experimental_useCommandShortcut('new-pal');
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'todayGet', input: todayInputs.snapshot() });
   const settings = query.data?.ok ? query.data.data.budgetAndQuotas : undefined;
-  if (compact) return null;
   return <>
     <div className="pals-header-view-switch" role="group" aria-label={t('todayView')}
       title={viewShortcut ? t('todayView') + ' · ' + viewShortcut.label : t('todayView')}>
@@ -118,7 +121,7 @@ function CompactMore({ subPath }: { subPath: string }) {
     <PopoverTrigger asChild>
       <button type="button" className="assistants-button pals-header-more" aria-label={t('more')}>{t('more')}</button>
     </PopoverTrigger>
-    <PopoverContent className="pals-header-more-menu assistants-overlay-tokens" align="end" mobileTitle={t('more')}>
+    <PopoverContent className="pals-header-more-menu assistants-overlay-tokens" align="end" aria-label={t('more')} mobileTitle={t('more')}>
       {settings && <GlobalSettings settings={settings} refetch={query.refetch} />}
       <button type="button" className="assistants-button" onClick={() => navigate.toPluginPanel('pals', { subPath: 'new' })}>{t('newPal')}</button>
       {route.kind === 'new' && <ImportTemplateDialog />}
@@ -133,24 +136,25 @@ function CompactMore({ subPath }: { subPath: string }) {
 export function PalsHeaderContent({ subPath }: PluginNavPanelProps) {
   const { t } = useLocale();
   const navigate = useBbNavigate();
-  const compact = compactPanel(usePanelWidth());
+  const anchor = useRef<HTMLDivElement>(null);
+  const width = usePanelWidth(anchor);
+  const compact = compactPanel(width);
   const route = assistantRoute(subPath);
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
   const profileId = routeProfile(route);
   const profile = profileId ? list.data?.find(row => row.id === profileId) : undefined;
-  const workspaceTemplates = route.kind === 'new';
-  if (compact) return <div className="pals-header-content" data-compact="true">
-    <EmergencyPausePill />
-    <CompactMore subPath={subPath} />
-  </div>;
-  return <div className="pals-header-content">
-    {(route.kind === 'today' || route.kind === 'root') && <TodayActions compact={false} />}
-    {profile && <PalActions profile={profile} hideWork={route.kind === 'inbox'} />}
-    {route.kind === 'inbox' && !profile && <InboxFilter profiles={list.data ?? []} assistantId={undefined}
+  const inbox = route.kind === 'inbox';
+  const moveFilter = inbox && width < (profileId ? 960 : 840);
+  const moveWork = !!profile && !inbox && width < 840;
+  const more = compact || moveFilter || moveWork;
+  return <div ref={anchor} className="pals-header-content" data-compact={compact}
+    data-medium={width <= 1080} data-narrow={width <= 280}>
+    {!compact && (route.kind === 'today' || route.kind === 'root') && <TodayActions />}
+    {!compact && profile && <PalActions profile={profile} hideWork={inbox || moveWork} />}
+    {inbox && !moveFilter && <InboxFilter profiles={list.data ?? []} assistantId={profileId}
       onFilter={id => navigate.toPluginPanel('pals', { subPath: inboxPath(route.status, id, inboxFilterOf(route)) })} />}
-    {route.kind === 'inbox' && profile && <InboxFilter profiles={list.data ?? []} assistantId={profile.id}
-      onFilter={id => navigate.toPluginPanel('pals', { subPath: inboxPath(route.status, id, inboxFilterOf(route)) })} />}
-    {workspaceTemplates && <div className="pals-header-import" aria-label={t('importTemplate')}><ImportTemplateDialog /></div>}
-    <EmergencyPausePill />
+    {!compact && route.kind === 'new' && <div className="pals-header-import" aria-label={t('importTemplate')}><ImportTemplateDialog /></div>}
+    <EmergencyPausePill width={width} />
+    {more && <CompactMore subPath={subPath} />}
   </div>;
 }

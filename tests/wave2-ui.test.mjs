@@ -132,10 +132,12 @@ test('S2-1 sidebar pause states stay honest and helpers keep unique health count
   assert.equal(compactPanel(0), false);
   assert.equal(compactPanel(320), true);
   assert.equal(compactPanel(430), true);
-  assert.equal(compactPanel(431), false);
+  assert.equal(compactPanel(540), true);
+  assert.equal(compactPanel(541), false);
   assert.equal(profileBodyNav(720), true);
-  assert.equal(profileBodyNav(721), false);
-  assert.equal(profileBodyNav(921), false);
+  assert.equal(profileBodyNav(721), true);
+  assert.equal(profileBodyNav(1080), true);
+  assert.equal(profileBodyNav(1081), false);
   assert.equal(lastTickLabel('changed', 'ru'), 'Есть изменения');
   assert.equal(lastTickLabel('changed', 'en'), 'Changes detected');
   assert.equal(aggregateCheckDepth([{ checkDepth: 'full' }, { checkDepth: 'none' }], 'en'), 'Partial check (1 of 2)');
@@ -1557,7 +1559,7 @@ test('v1.0.3 Studio keeps replies above work and issues, deduplicates threads an
       { ...owner, status: 'waiting_input', requestId: 'w', threadId: 'waiting', title: 'Review draft' },
       { ...owner, status: 'working', requestId: 'j', threadId: 'running', title: 'Prepare digest' },
     ],
-    routinesHealth: { issues: [{ ...owner, name: 'Conflict', routineId: routineA, problem: 'failed' }] },
+    routinesHealth: { checks: [], issues: [{ ...owner, name: 'Conflict', routineId: routineA, problem: 'failed' }] },
     recentResults: [1, 2, 3].map(at => ({ ...owner, itemId: String(at), at, title: 'Report ' + at, workOutcome: 'done' })),
     budgetAndQuotas: { quotas: [] },
   };
@@ -1605,6 +1607,17 @@ test('v1.0.3 Studio keeps replies above work and issues, deduplicates threads an
   const calm = ui.render({ ...props, attention: { byAssistant: {} } });
   assert.match(calm.text(), /allClear/);
   assert.deepEqual(sections(calm), ['today-team', 'today-schedule']);
+  let retries = 0;
+  for (const attention of [undefined, { byAssistant: {} }, props.attention]) {
+    const stale = ui.render({ ...props, attention, attentionStale: true, retryAttention: () => retries++ });
+    assert.doesNotMatch(stale.text(), /allClear/);
+    assert.match(stale.text(), /attentionRefreshFailed/);
+    if (attention === props.attention) assert.match(stale.text(), /todayChatWaiting/);
+    stale.find(n => n.props.children === 'retry').props.onClick();
+  }
+  assert.equal(retries, 3);
+  delete snapshot.routinesHealth.checks;
+  assert.doesNotMatch(ui.render({ ...props, attention: { byAssistant: {} } }).text(), /allClear/);
   const first = ui.render({ profiles: [] });
   assert.deepEqual(first.nodes.filter(n => n.props.className?.includes('assistants-primary')).map(n => n.props.children),
     ['firstPalQuickTemplates']);
@@ -1654,7 +1667,11 @@ test('v1.0.3 clearing an empty Inbox search resets pagination and keeps status, 
     initialSearch: ' needle ', initialCursors: [undefined, 'next'], onPage: (...args) => pages.push(args) };
   const page = ui.render(props);
   assert.match(page.text(), /emptyInboxSearch.*needle/);
+  let focused = false;
+  page.find(node => node.props.type === 'search').props.ref.current = { focus() { focused = true; } };
+  assert.ok(page.find(node => node.props.role === 'status' && node.props.children.includes('emptyInboxSearch')));
   page.find(node => node.props.children === 'clearSearch').props.onClick();
+  assert.equal(focused, true);
   assert.match(ui.render(props).text(), /noClosedItems/);
   assert.deepEqual(pages, [[[undefined], '']]);
   assert.deepEqual(ui.queries.at(-1), { status: 'closed', kind: 'event', assistantId });
@@ -1667,4 +1684,94 @@ test('v1.0.3 template menu and routine comparison keep secondary actions grouped
   const diff = readFileSync('components/RoutinesPanel.tsx', 'utf8');
   assert.match(diff, /<details className="assistants-routine-unchanged">[\s\S]*unchanged\.map/);
   assert.match(diff, /!reconcileLocked && <div className="assistants-actions">[^]*?useAutomationsValue[^]*?restorePalsValue[^]*?<\/div>/);
+});
+
+test('R1 BB slots measure their own row including traffic-light padding and independent resizes', t => {
+  const observers = new Map();
+  for (const key of ['ResizeObserver', 'getComputedStyle']) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, key, original);
+      else delete globalThis[key];
+    });
+  }
+  globalThis.ResizeObserver = class {
+    constructor(update) { this.update = update; }
+    observe(row) { observers.set(row, this.update); }
+  };
+  globalThis.getComputedStyle = row => row;
+  let width;
+  const store = load('today-view-store.ts', {
+    react: { useLayoutEffect: run => run(), useState: () => [0, next => { width = next; }] },
+    '@get-bb/plugin-sdk/app': {},
+  });
+  const attach = px => {
+    const row = { clientWidth: px - 32, paddingLeft: '0px', paddingRight: '0px' };
+    const panel = { closest: () => null, parentElement: { querySelector: () => row } };
+    store.usePanelWidth({ current: panel });
+    const read = () => { observers.get(row)(); return width; };
+    return { row, read };
+  };
+  for (const [a, b] of [[1020, 420], [420, 1020], [721, 719]]) {
+    const left = attach(a), right = attach(b);
+    assert.deepEqual([left.read(), right.read()], [a - 32, b - 32]);
+    left.row.clientWidth = 1168;
+    assert.equal(profileBodyNav(left.read()), false);
+    assert.equal(right.read(), b - 32);
+    assert.equal(profileBodyNav(right.read()), true);
+  }
+  const mac = attach(431);
+  mac.row.paddingLeft = '109px';
+  assert.equal(mac.read(), 290);
+  assert.equal(compactPanel(mac.read()), true);
+});
+
+test('R1 slow Today arrival reveals run seven even after an initially empty schedule', () => {
+  const panel = readFileSync('components/PalsPanel.tsx', 'utf8');
+  assert.match(panel, /if \(panel\.querySelector\('\.today-schedule'\)\) \{\s*observer\.disconnect\(\);\s*restore\(\)/);
+  assert.match(panel, /observer\.observe\(panel, \{ childList: true, subtree: true \}\)/);
+  const ui = mount('components/TodaySchedule.tsx', 'TodaySchedule', {
+    '../today-view-store.ts': { peekTodayReturn: () => ({ originId: 'run:r7' }) },
+    './LocaleContext.tsx': locale, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
+    './PanelUi.tsx': { PanelLink: props => React.createElement('a', props) },
+    '@/components/ui/popover': {},
+  });
+  const data = { asOf: 10, pause: pauseSnapshot, routinesHealth: { checks: [], checkedAt: 10 }, upcomingRoutines: [] };
+  const render = () => ui.render({ data, pulse: false });
+  render();
+  data.upcomingRoutines = Array.from({ length: 8 }, (_, i) => ({
+    routineId: 'r' + (i + 1), assistantId, assistantName: 'Pal', name: 'Report', nextRunAt: null, problem: 'paused',
+  }));
+  data.routinesHealth.checks = [{ routineId: 'r1', localEnabled: false }];
+  render();
+  const ready = render();
+  assert.equal(ready.nodes.filter(n => n.props.className === 'today-run').length, 8);
+  assert.ok(ready.find(n => n.props['data-today-origin'] === 'run:r7'));
+  const row = JSON.stringify(ready.find(n => n.props.className === 'today-run').props);
+  assert.match(row, /localPause/);
+  assert.doesNotMatch(row, /"paused"/);
+});
+
+test('R1 localized disclosure counts and desktop menu labels', () => {
+  for (const [n, runs, results] of [[4, 'запуска', 'итога'], [5, 'запусков', 'итогов'],
+    [11, 'запусков', 'итогов'], [21, 'запуск', 'итог'], [22, 'запуска', 'итога']]) {
+    for (const [key, word] of [['Runs', runs], ['Results', results]]) {
+      const prefix = 'all' + key;
+      const label = lang => i18n.t(lang, i18n.pluralKey(lang, n, {
+        one: prefix + 'One', few: prefix + 'Few', many: prefix + 'Many',
+      }), { count: n });
+      assert.equal(label('ru'), 'Все ' + n + ' ' + word);
+      assert.equal(label('en'), 'All ' + n + ' ' + key.toLowerCase());
+    }
+  }
+  for (const [component, key] of [['TemplatesGallery', 'templateActionsFor'], ['TodaySchedule', 'upcomingRuns'],
+    ['PalsHeader', 'more'], ['RoutinesPanel', 'moreActions']]) {
+    const source = readFileSync('components/' + component + '.tsx', 'utf8');
+    assert.match(source, new RegExp("<PopoverContent[^>]*aria-label=\\{t\\('" + key + "'"));
+  }
+  const css = readFileSync('panel.css', 'utf8');
+  assert.match(css, /\.pals-inbox-filter-wrap \{[^}]*width: clamp\(112px, 18cqi, 180px\)/);
+  assert.match(css, /\.pals-inbox-filter-wrap \.assistants-inbox-filter \{[^}]*margin-inline-start: 0/);
+  assert.match(css, /\.today-shell \.assistants-primary:is\(:hover, :focus-visible, :active\) \{ color: var\(--primary-foreground\)/);
+  assert.match(css, /:not\(\.assistants-primary\):hover/);
 });

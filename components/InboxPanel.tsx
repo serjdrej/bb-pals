@@ -193,6 +193,7 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
   const activeTab = useRef<HTMLButtonElement>(null);
   const cursor = cursors.at(-1);
   // The host validates query input as JSON before looking it up in the cache.
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState(initialSearch ?? '');
   const trimmedSearch = searchQuery.trim();
   const scopeKey = `${status}:${assistantId ?? ''}:${kind ?? ''}:${trimmedSearch}:${cursors.length}`;
@@ -330,7 +331,7 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
         <h2 tabIndex={-1} ref={listHeading}>{t('inbox')}</h2>
         {kind && <p className="assistants-hint">{kind === 'event' ? t('inboxKindEvent') : kind === 'launch_proposal' ? t('inboxKindLaunch') : t('inboxKindWork')}</p>}
         <div className="assistants-inbox-toolbar">
-          <input className="assistants-control" type="search" value={searchQuery} placeholder={t('searchInbox')}
+          <input ref={searchInputRef} className="assistants-control" type="search" value={searchQuery} placeholder={t('searchInbox')}
             maxLength={200} aria-label={t('searchInbox')} onChange={event => {
               updateSearch(event.target.value.slice(0, 200));
             }} />
@@ -366,8 +367,11 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
         {(!page || error) && <InboxReadState error={error} fetching={result.isFetching} retry={result.refetch} />}
         {visibleItems.length === 0 && page && <p className="assistants-empty"><PanelIcon name="inbox" size={22} />
           {trimmedSearch ? <>
-            {t('emptyInboxSearch', { query: trimmedSearch })}
-            <button type="button" className="assistants-button" onClick={() => updateSearch('')}>{t('clearSearch')}</button>
+            <span role="status">{t('emptyInboxSearch', { query: trimmedSearch })}</span>
+            <button type="button" className="assistants-button" onClick={() => {
+              searchInputRef.current?.focus();
+              updateSearch('');
+            }}>{t('clearSearch')}</button>
           </> : status === 'open' ? t('noOpenItems') :
             status === 'snoozed' ? t('noSnoozedItems') : t('noClosedItems')}</p>}
         {visibleItems.map(item => (

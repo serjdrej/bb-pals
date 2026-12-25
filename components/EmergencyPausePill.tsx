@@ -2,13 +2,13 @@ import { useEffect, useState } from 'react';
 import { experimental_useRpcQuery, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type RpcData } from '../rpc.ts';
 import { pauseAckInput, stopFailureLabel, todayInputs } from '../ui-logic.ts';
-import { consumePauseConfirm, usePanelWidth, usePendingPauseConfirm } from '../today-view-store.ts';
+import { consumePauseConfirm, usePendingPauseConfirm } from '../today-view-store.ts';
 import { compactPanel } from '../ui-logic.ts';
 import { useLocale } from './LocaleContext.tsx';
 import { PanelIcon } from './PanelUi.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
-export function EmergencyPausePill() {
+export function EmergencyPausePill({ width = 320 }: { width?: number } = {}) {
   const { locale, t, rpcMessage } = useLocale();
   const rpc = useRpc<typeof assistantsRpc>();
   const navigate = useBbNavigate();
@@ -23,8 +23,7 @@ export function EmergencyPausePill() {
   const [error, setError] = useState('');
   const pendingFailures = data?.pendingStopFailures ?? [];
   const countUnavailable = data?.activeCountUnavailable === true;
-  const width = usePanelWidth();
-  const compact = compactPanel(width) || (width > 0 && width <= 520);
+  const compact = compactPanel(width);
 
   useEffect(() => {
     if (pendingConfirm === null || !consumePauseConfirm(pendingConfirm)) return;
@@ -91,7 +90,7 @@ export function EmergencyPausePill() {
     }
   }
 
-  const label = failed ? t('pauseStatusUnknown') : paused ? (compact ? t('paused') : t('emergencyPauseOn')) : t('stop');
+  const label = failed ? t(width <= 280 ? 'unknown' : 'pauseStatusUnknown') : paused ? (compact ? t('paused') : t('emergencyPauseOn')) : t('stop');
   const aria = [
     failed ? t('pauseStatusUnknown') : paused ? t('emergencyPauseOn') : t('emergencyPause'),
     pendingFailures.length > 0 ? t('pausePendingFailures', { count: pendingFailures.length }) : '',

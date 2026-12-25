@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type RefObject } from 'react';
 import { experimental_usePluginId } from '@get-bb/plugin-sdk/app';
 
 export type TodayViewMode = 'studio' | 'pulse';
@@ -111,23 +111,39 @@ export function usePendingPauseConfirm() {
   return useSyncExternalStore(subscribePauseConfirm, () => pendingPauseConfirm, () => null);
 }
 
-let panelWidth = 0;
-const widthListeners = new Set<() => void>();
+const headerRow = '[data-testid="app-page-header-content-row"]';
 
-function subscribePanelWidth(listener: () => void) {
-  widthListeners.add(listener);
-  return () => { widthListeners.delete(listener); };
+// The two BB slots and body have separate React roots. Their nearest shared
+// layout source is the host row, even when two panes have identical routes.
+export function paneHeader(element: HTMLElement): HTMLElement | null {
+  const header = element.closest<HTMLElement>(headerRow) ?? element.closest('header');
+  if (header) return header;
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    const row = parent.querySelector<HTMLElement>(headerRow);
+    if (row) return row;
+    if (parent.matches('[data-pane-id], [data-bb-pane-id]')) break;
+  }
+  return null;
 }
 
-export function setPanelWidth(width: number) {
-  const next = Math.max(0, Math.round(width));
-  if (next === panelWidth) return;
-  panelWidth = next;
-  for (const listener of widthListeners) listener();
-}
-
-export function usePanelWidth() {
-  return useSyncExternalStore(subscribePanelWidth, () => panelWidth, () => 0);
+export function usePanelWidth(ref: RefObject<HTMLElement | null>) {
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const row = paneHeader(element);
+    const update = () => {
+      if (!row) return setWidth(element.clientWidth);
+      const style = getComputedStyle(row);
+      setWidth(Math.max(0, row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    // Content-box changes include BB's animated traffic-light padding.
+    observer.observe(row ?? element);
+    return () => observer.disconnect();
+  }, [ref]);
+  return width;
 }
 
 export type TodayReturn = { view: TodayViewMode; scrollTop: number; originId: string; fallbackOrigin?: string };
@@ -231,6 +247,10 @@ export function rememberApprovalObservation(approvalId: string, status: string, 
   if (prev && (prev.revision > revision || (prev.revision === revision && prev.status === status))) return;
   approvalObservations.set(approvalId, { status, revision });
   if (finishedFollowUpStatuses.has(status)) finishedApprovals.add(approvalId);
+  // A detail response can finish before the list refreshes. Reclassify its
+  // card immediately, including when it was recovered from the list alone.
+  decidedApprovals = [...decidedApprovals];
+  emitDecided();
 }
 
 export function approvalObservation(approvalId: string) {

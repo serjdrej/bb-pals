@@ -517,7 +517,7 @@ function RoutineCard({ row, profile, projects, onOpenRoot, onChange, selected }:
             rpc.call('routineRetry', routineInputs.retry(live, id)))}>{live.pendingRequestId ? t('verifyOperation') : t('retrySetup')}</button>}
       <Popover>
         <PopoverTrigger asChild><button type="button" className="assistants-button assistants-quiet" aria-label={t('moreActions')}>…</button></PopoverTrigger>
-        <PopoverContent className="assistants-routine-menu assistants-overlay-tokens" mobileTitle={t('moreActions')}>
+        <PopoverContent className="assistants-routine-menu assistants-overlay-tokens" aria-label={t('moreActions')} mobileTitle={t('moreActions')}>
           {has('open_root') && <button type="button" className="assistants-button assistants-quiet" onClick={onOpenRoot}>
             {profile.threadId ? t('openChat') : t('openFirstChat')}</button>}
           {!profile.archived && has('update') && <button type="button" className="assistants-button assistants-quiet" disabled={action.busy || !!editing}

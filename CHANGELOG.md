@@ -6,7 +6,9 @@
 
 - Today separates replies from running work, brings the team forward on quiet days and offers expandable schedule and result previews.
 - Pulse uses one run list and spaces timeline labels for narrow panels.
-- BB headers retain titles and profile tabs. Pal chat and schedule links have independent targets.
+- Each pane adapts to BB window controls. Narrow headers keep Stop visible and move the Inbox filter into More. Profile tabs move into the panel when space is limited.
+- Today flags unavailable chat checks, groups completed decisions below replies and restores focus after slow schedule loads.
+- Improved keyboard focus, button contrast, popover labels and localized counts. Pal chat and schedule links have independent targets.
 - Inbox offers a search reset. Onboarding highlights templates, and template exports moved to the actions menu.
 - Routine comparisons group unchanged fields and keep reconciliation actions compact.
 

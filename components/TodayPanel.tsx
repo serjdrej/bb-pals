@@ -1,12 +1,12 @@
 import { LocaleSwitcher, useLocale } from './LocaleContext.tsx';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, UrlLink, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type AttentionSummary, type EfficiencyDetail, type TodaySnapshot } from '../rpc.ts';
-import { formatClock, formatDay, type MessageKey } from '../i18n.ts';
-import { approvalOutcomeKey, compactPanel, fullTime, inboxOtherOpen, inboxPath, l1OnlyTeam, prChip, routinePath,
+import { formatClock, formatDay, pluralKey, type MessageKey } from '../i18n.ts';
+import { approvalOutcomeKey, fullTime, inboxOtherOpen, inboxPath, l1OnlyTeam, prChip, routinePath,
   todayChatAttention, todayInputs, workOutcomeLabel, workOutcomeTone, type profileStatus } from '../ui-logic.ts';
-import { approvalObservation, capFinishedApprovals, dismissDecidedApproval, isKnownFinishedApproval, rememberApprovalObservation, rememberDecidedApproval, setTodayView, useDecidedApprovals, useDismissedApprovals, usePanelWidth, useTodayView } from '../today-view-store.ts';
+import { approvalObservation, capFinishedApprovals, dismissDecidedApproval, isKnownFinishedApproval, rememberApprovalObservation, rememberDecidedApproval, setTodayView, useDecidedApprovals, useDismissedApprovals, useTodayView } from '../today-view-store.ts';
 import { useInboxCounts } from '../use-assistant-attention.ts';
 import { useInboxWakeup } from '../use-visible-polling.ts';
 import { ActionApprovalCard, ActionApprovalTarget } from './ActionApprovalCard.tsx';
@@ -151,10 +151,10 @@ function EfficiencyActivity({ hideL3 }: { hideL3: boolean }) {
   </details>;
 }
 
-export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInbox, listLoading, listError, retryList,
+export function TodayPanel({ profiles, statusOf, attention, attentionStale, retryAttention, compact, inboxStale, retryInbox, listLoading, listError, retryList,
   onNew, onAssistantInbox, onOpen, onItem }: {
   profiles: AssistantProfile[]; statusOf(profile: AssistantProfile): ReturnType<typeof profileStatus>;
-  attention?: AttentionSummary;
+  attention?: AttentionSummary; attentionStale: boolean; retryAttention(): void; compact: boolean;
   inboxStale: boolean; retryInbox(): void; listLoading: boolean; listError: boolean; retryList(): void;
   onNew(): void; onAssistantInbox(id: string): void; onOpen(path: string): void; onItem(id: string): void;
 }) {
@@ -162,7 +162,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
   const [allResults, setAllResults] = useState(false);
   const [view] = useTodayView();
   const pulse = view === 'pulse';
-  const compact = compactPanel(usePanelWidth());
+  const repliesId = 'today-waiting-replies-' + useId();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'todayGet', input: todayInputs.snapshot() });
   const data = query.data?.ok ? query.data.data : undefined;
   const error = query.error || query.data?.ok === false;
@@ -277,9 +277,16 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
     return false;
   };
   const visibleFollowUps = pendingFollowUps.filter(id => !(dismissed.includes(id) && finishedFollowUp(id)));
+  const completed = visibleFollowUps.filter(finishedFollowUp);
+  const unfinished = visibleFollowUps.filter(id => !finishedFollowUp(id));
+  const replyCount = waitingWork.length + chatAttention.length;
+  const followUps = (ids: string[]) => <ul className="assistants-console-list">
+    {ids.map(id => <ApprovalFollowUp key={id} approvalId={id} dismissed={dismissed.includes(id)} />)}
+  </ul>;
   const hasAttention = priorityCount > 0 || visibleFollowUps.length > 0 || waitingWork.length > 0 || chatAttention.length > 0;
   const showCalm = !firstRun && !hasAttention && !hasRunning && !pulse && !error && !pauseNeedsAttention
-    && !listError && !listLoading && !inboxStale && !!attention;
+    && !listError && !listLoading && !inboxStale && !attentionStale && !!attention
+    && routinesHealth.checks !== undefined && !routines.error;
   const inboxLink = counts && counts.open > 0 && <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>
     {t('allOpenInbox')} ({counts.open})
   </PanelLink>;
@@ -314,7 +321,9 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
     </ul>
     {recentResults.length > RESULTS_LIMIT && <button type="button" className="assistants-button assistants-quiet"
       aria-expanded={allResults} onClick={() => setAllResults(!allResults)}>
-      {allResults ? t('showLess') : t('allResults', { count: recentResults.length })}
+      {allResults ? t('showLess') : t(pluralKey(locale, recentResults.length, {
+        one: 'allResultsOne', few: 'allResultsFew', many: 'allResultsMany',
+      }), { count: recentResults.length })}
     </button>}
   </section>;
   const team = <section className="today-team">
@@ -348,6 +357,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
       {pauseNeedsAttention && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
       <div className="today-body">
         {error && <p role="alert">{t('staleSnapshot')} <button type="button" onClick={() => void query.refetch()}>{t('retry')}</button></p>}
+        {attentionStale && <p role="alert">{t('attentionRefreshFailed')} <button type="button" onClick={retryAttention}>{t('retry')}</button></p>}
         {inboxStale && <p role="alert">{t('inboxCountRefreshFailed')} <button type="button" onClick={retryInbox}>{t('retry')}</button></p>}
         {notice && <p role="status" className="assistants-console-notice">{t(notice.key, { title: notice.title })}</p>}
         {!firstRun && pulse && <div className="today-numbers">{[
@@ -357,14 +367,19 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
         ].map(([label, n]) => <div key={label}><b data-empty={label === t('l3Approvals') && n === 0}>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
         {!firstRun && hasAttention && <section className="today-priority" aria-label={t('needsAttention')}>
           <h2>{t('needsAttention')}</h2>
+          {approvals.length >= 2 && replyCount > 0 && <a className="today-jump" href={'#' + repliesId}
+            onClick={event => {
+              event.preventDefault();
+              const replies = document.getElementById(repliesId);
+              replies?.scrollIntoView({ block: 'nearest' });
+              replies?.querySelector<HTMLElement>('a,button')?.focus({ preventScroll: true });
+            }}>{t('waitingReplies', { count: replyCount })}</a>}
           {approvals.length > 0 && <ul className="assistants-console-list">
             {approvals.map(row => <TodayApproval key={row.approvalId} row={row} blocked={pause.paused || !!error}
               refetch={query.refetch} onDecision={setNotice} />)}
           </ul>}
-          {visibleFollowUps.length > 0 && <ul className="assistants-console-list">
-            {visibleFollowUps.map(id => <ApprovalFollowUp key={id} approvalId={id} dismissed={dismissed.includes(id)} />)}
-          </ul>}
-          {(chatAttention.length > 0 || waitingWork.length > 0) && <ul className="assistants-console-list today-replies">
+          {unfinished.length > 0 && followUps(unfinished)}
+          {replyCount > 0 && <ul id={repliesId} className="assistants-console-list today-replies">
             {chatAttention.map(({ profile, tone }) => <li key={profile.id}>
               <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={26} />
               <div><strong>{profile.name}</strong><small>{t(tone === 'warning' ? 'todayChatWaiting' : 'unreadReplyReason')}</small></div>
@@ -413,6 +428,12 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
               </li>;
             })}
           </ul>}
+          {completed.length > 0 && (completed.length > 1 && (priorityCount + replyCount + unfinished.length > 0)
+            ? <details className="today-completed-followups">
+                <summary>{t('completedDecisions', { count: completed.length })}</summary>
+                {followUps(completed)}
+              </details>
+            : followUps(completed))}
         </section>}
         {showCalm && <div className="today-clear">
           <strong>{t('allClear')}</strong><span>{t('nothingActive')}</span>

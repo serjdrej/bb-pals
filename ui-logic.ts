@@ -1047,11 +1047,11 @@ export type ScheduleMarkerCluster<T extends ScheduleMarkerBase> = {
 };
 
 export function compactPanel(width: number) {
-  return width > 0 && width <= 430;
+  return width > 0 && width <= 540;
 }
 
 export function profileBodyNav(width: number) {
-  return width > 0 && width <= 720;
+  return width > 0 && width <= 1080;
 }
 
 export type SidebarPauseKind = 'checking' | 'unknown' | 'active' | 'paused';
