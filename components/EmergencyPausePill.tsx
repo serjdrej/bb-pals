@@ -90,7 +90,9 @@ export function EmergencyPausePill({ width = 320 }: { width?: number } = {}) {
     }
   }
 
-  const label = failed ? t(width <= 280 ? 'unknown' : 'pauseStatusUnknown') : paused ? (compact ? t('paused') : t('emergencyPauseOn')) : t('stop');
+  const tinyError = failed && width <= 240;
+  const tinyPause = paused && width <= 205 && pendingFailures.length > 0;
+  const label = failed ? t(width < 340 ? 'unknown' : 'pauseStatusUnknown') : paused ? (compact ? t('paused') : t('emergencyPauseOn')) : t('stop');
   const aria = [
     failed ? t('pauseStatusUnknown') : paused ? t('emergencyPauseOn') : t('emergencyPause'),
     pendingFailures.length > 0 ? t('pausePendingFailures', { count: pendingFailures.length }) : '',
@@ -98,12 +100,12 @@ export function EmergencyPausePill({ width = 320 }: { width?: number } = {}) {
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <button type="button" className="pals-header-pause" data-paused={paused} disabled={!data && !failed}
-        aria-label={aria} title={paused ? t('manualChatsStillWork') : t('pauseDescription')}>
-        <PanelIcon name={paused || pendingFailures.length > 0 ? 'alert' : 'aperture'} size={14} /><span>{label}</span>
+        data-tiny-error={tinyError} aria-label={aria} title={failed || tinyPause ? aria : paused ? t('manualChatsStillWork') : t('pauseDescription')}>
+        <PanelIcon name={paused || pendingFailures.length > 0 ? 'alert' : 'aperture'} size={14} /><span>{tinyError ? '?' : tinyPause ? '⏸︎' : label}</span>
         {pendingFailures.length > 0 && <span className="assistants-hint">{pendingFailures.length}</span>}
       </button>
     </PopoverTrigger>
-    <PopoverContent className="pals-pause-popover assistants-overlay-tokens" align="end" mobileTitle={t('emergencyPause')}>
+    <PopoverContent className="pals-pause-popover assistants-overlay-tokens" align="end" aria-label={t('emergencyPause')} mobileTitle={t('emergencyPause')}>
       {!data && !failed ? <p role="status">{t('loadingAutonomy')}</p> : !data ? <>
         <p role="alert" className="assistants-error">{t('pauseLoadFailed')}</p>
         <button type="button" className="assistants-button" disabled={query.isFetching}

@@ -23,7 +23,7 @@ import { WorkLaunchPanel } from './WorkLaunchPanel.tsx';
 
 import { assistantRoute, compactPanel, groupProfiles, inboxFilterOf, inboxPath, profileBodyNav, profileStatus, resolveProfile, sessionApplyInput,
   sidebarViewport, templatePath, type TemplateAdaptationInput } from '../ui-logic.ts';
-import { peekTodayReturn, rememberTodayReturn, usePanelWidth, setTodayView, takeTodayReturn, useTodayView } from '../today-view-store.ts';
+import { paneHeader, peekTodayReturn, rememberTodayReturn, usePanelWidth, setTodayView, takeTodayReturn, useTodayView } from '../today-view-store.ts';
 import { useAttentionSummary, useInboxCounts } from '../use-assistant-attention.ts';
 import { ru, type MessageKey } from '../i18n.ts';
 
@@ -180,10 +180,12 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   const [startedThreads, setStartedThreads] = useState<ReadonlyMap<string, string>>(() => new Map());
   const root = useRef<HTMLDivElement>(null);
   const width = usePanelWidth(root);
+  const [paneKey, setPaneKey] = useState<object>(() => ({}));
   const bodyNav = profileBodyNav(width);
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
+    setPaneKey(element.closest('[data-pane-id], [data-bb-pane-id]') ?? paneHeader(element) ?? element);
     const update = () => {
       setViewport(sidebarViewport(element.clientWidth));
     };
@@ -215,6 +217,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   const explicit = (route.kind === 'profile' || route.kind === 'inbox') && route.id ? resolveProfile(profiles, route.id) : undefined;
   const selected = explicit;
   const selectedId = selected?.id;
+  const openCount = selected && attention.data?.byAssistant[selected.id]?.open;
   const editing = route.kind === 'new-builder' || (route.kind === 'profile' && route.view === 'edit' && !!selected);
   const view = route.kind === 'profile' ? route.view : 'chat';
   useLayoutEffect(() => {
@@ -277,7 +280,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
 
   useLayoutEffect(() => {
     if (route.kind !== 'today' && route.kind !== 'root') return;
-    const saved = peekTodayReturn();
+    const saved = peekTodayReturn(paneKey);
     const panel = root.current;
     if (!saved || !panel) return;
     setTodayView(saved.view);
@@ -292,28 +295,37 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
       return split >= 0 ? id.slice(split + 1) : '';
     };
     const restore = () => {
-      if (cancelled || peekTodayReturn() !== saved) return;
+      if (cancelled || peekTodayReturn(paneKey) !== saved) return;
       const active = document.activeElement;
       if (active && active !== document.body) {
-        takeTodayReturn();
+        takeTodayReturn(paneKey);
         return;
       }
-      const scroller = root.current?.querySelector<HTMLElement>('.today-scroll');
-      if (scroller) scroller.scrollTop = saved.scrollTop;
+      const scroller = panel.querySelector<HTMLElement>('.today-scroll');
       const exact = findOrigin(saved.originId);
       if (exact) {
+        if (scroller) scroller.scrollTop = saved.scrollTop;
         exact.focus({ preventScroll: true });
         if (document.activeElement === exact) {
-          takeTodayReturn();
+          takeTodayReturn(paneKey);
           return;
         }
+      }
+      // Cached rows can mount before todayGet finishes. Only spend retries on a settled schedule.
+      if (panel.querySelector('.today-onboarding, .assistants-console [role="alert"]')) {
+        takeTodayReturn(paneKey);
+        return;
+      }
+      if (!panel.querySelector('.today-schedule') || panel.querySelector('.today-shell[data-today-fetching="true"]')) {
+        observer.observe(panel, { childList: true, subtree: true, attributeFilter: ['data-today-fetching'] });
+        return;
       }
       if (attempts++ < 15) {
         restoreFrame = window.requestAnimationFrame(restore);
         focusFrame.current = restoreFrame;
         return;
       }
-      takeTodayReturn();
+      takeTodayReturn(paneKey);
       if (scroller) scroller.scrollTop = saved.scrollTop;
       const routineId = routineIdFromOrigin(saved.originId);
       const origin = (saved.fallbackOrigin ? findOrigin(saved.fallbackOrigin) : undefined)
@@ -326,25 +338,17 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
         (toggle ?? panel.querySelector<HTMLElement>('.today-schedule h2'))?.focus();
       }
     };
-    // Wait for the lazy view and todayGet before spending the DOM retry budget.
-    const ready = () => {
-      if (panel.querySelector('.today-schedule')) {
-        observer.disconnect();
-        restore();
-      } else if (panel.querySelector('.today-onboarding, .assistants-console [role="alert"]')) {
-        observer.disconnect();
-        if (peekTodayReturn() === saved) takeTodayReturn();
-      }
-    };
-    const observer = new MutationObserver(ready);
-    observer.observe(panel, { childList: true, subtree: true });
-    ready();
+    const observer = new MutationObserver(() => {
+      observer.disconnect();
+      restore();
+    });
+    restore();
     return () => {
       observer.disconnect();
       cancelled = true;
       if (restoreFrame !== undefined) window.cancelAnimationFrame(restoreFrame);
     };
-  }, [route.kind, subPath]);
+  }, [paneKey, route.kind, subPath]);
 
   function statusOf(profile: AssistantProfile) {
     return profileStatus(profile, profile.threadId ? byThread.get(profile.threadId) : undefined, locale);
@@ -359,7 +363,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
       rememberTodayReturn({
         view: todayView, scrollTop: scroller?.scrollTop ?? 0, originId: active?.dataset.todayOrigin || path,
         fallbackOrigin: active?.dataset.todayFallback,
-      });
+      }, paneKey);
     }
     nextFocus.current = focus;
     navigate.toPluginPanel('pals', path ? { subPath: path } : undefined);
@@ -488,7 +492,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
     </>;
   } else if (route.kind === 'today' || route.kind === 'root') {
     body = <>
-      <TodayPanel profiles={ordered} statusOf={statusOf} compact={compactPanel(width)}
+      <TodayPanel paneKey={paneKey} profiles={ordered} statusOf={statusOf} compact={compactPanel(width)}
         attentionStale={attention.stale} retryAttention={attention.refetch}
         attention={attention.data} onAssistantInbox={id => openInbox(id)}
         inboxStale={inboxCounts.error} retryInbox={inboxCounts.refetch}
@@ -564,7 +568,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
       {bodyNav && selected && <nav className="pals-body-sections" aria-label={t('profileSections')}>
         {[
           { key: 'chat', label: t('chat'), path: selected.id, current: route.kind !== 'inbox' && (view === 'chat' || view === 'work' || view === 'adapt') },
-          { key: 'inbox', label: t('inbox'), path: inboxPath('open', selected.id), current: route.kind === 'inbox' },
+          { key: 'inbox', label: t('inbox') + (openCount ? ' (' + openCount + ')' : ''), path: inboxPath('open', selected.id), current: route.kind === 'inbox' },
           { key: 'routines', label: t('routines'), path: selected.id + '/routines', current: view === 'routines' },
           { key: 'memory', label: t('memory'), path: selected.id + '/memory', current: view === 'memory' },
           { key: 'settings', label: t('settings'), path: selected.id + '/edit', current: editing },

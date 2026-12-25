@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { experimental_useCommandShortcut, experimental_useRpcQuery, experimental_useSidebarThreads, useBbNavigate, type PluginNavPanelProps } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile } from '../rpc.ts';
 import { assistantRoute, compactPanel, inboxFilterOf, inboxPath, profileBodyNav, profileStatus, todayInputs } from '../ui-logic.ts';
@@ -42,9 +42,13 @@ export function PalsHeaderTitle({ subPath }: PluginNavPanelProps) {
     const title = simpleTitle(route, t);
     const current = title || t('today');
     return <nav ref={anchor} className="pals-header-crumbs" aria-label="Pals">
-      {width <= 280 ? <PanelLink subPath="today" title="Pals" aria-label={current + ' · Pals'} className="pals-header-short-title">
-        <strong>{current}</strong>
-      </PanelLink> : <>
+      {width < 340 ? <>
+        {route.kind !== 'today' && route.kind !== 'root' &&
+          <PanelLink subPath="today" className="pals-header-back" aria-label={t('backToToday')} title={t('today')}>
+            <PanelIcon name="back" size={14} />
+          </PanelLink>}
+        <strong className="pals-header-current" aria-current="page">{current}</strong>
+      </> : <>
         <PanelLink subPath="today" className="pals-header-crumb">Pals</PanelLink>
         <span aria-hidden="true">›</span><strong>{current}</strong>
       </>}
@@ -60,9 +64,9 @@ export function PalsHeaderTitle({ subPath }: PluginNavPanelProps) {
     { key: 'memory', label: t('memory'), path: profile.id + '/memory', current: view === 'memory' },
     { key: 'settings', label: t('settings'), path: profile.id + '/edit', current: view === 'edit' },
   ];
-  return <div ref={anchor} className="pals-header-profile" lang={locale}>
+  return <div ref={anchor} className="pals-header-profile" data-compact={compactPanel(width)} lang={locale}>
     <button type="button" className="pals-header-identity" onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id })}>
-      {width > 280 && <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={20} />}
+      {width >= 340 && <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={20} />}
       <strong className="truncate">{profile.name}</strong>
     </button>
     {!compact && <nav className="pals-header-sections" aria-label={t('profileSections')}>
@@ -117,18 +121,23 @@ function CompactMore({ subPath }: { subPath: string }) {
   const settings = query.data?.ok ? query.data.data.budgetAndQuotas : undefined;
   const profileId = routeProfile(route);
   const profile = profileId ? list.data?.find(row => row.id === profileId) : undefined;
-  return <Popover>
+  const [open, setOpen] = useState(false);
+  function go(path: string) {
+    setOpen(false);
+    navigate.toPluginPanel('pals', { subPath: path });
+  }
+  return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <button type="button" className="assistants-button pals-header-more" aria-label={t('more')}>{t('more')}</button>
     </PopoverTrigger>
     <PopoverContent className="pals-header-more-menu assistants-overlay-tokens" align="end" aria-label={t('more')} mobileTitle={t('more')}>
       {settings && <GlobalSettings settings={settings} refetch={query.refetch} />}
-      <button type="button" className="assistants-button" onClick={() => navigate.toPluginPanel('pals', { subPath: 'new' })}>{t('newPal')}</button>
+      <button type="button" className="assistants-button" onClick={() => go('new')}>{t('newPal')}</button>
       {route.kind === 'new' && <ImportTemplateDialog />}
-      {profile && <button type="button" className="assistants-button" onClick={() => navigate.toPluginPanel('pals', { subPath: profile.id + '/work' })}>
+      {profile && <button type="button" className="assistants-button" onClick={() => go(profile.id + '/work')}>
         {t('openWorkThread')}</button>}
       {route.kind === 'inbox' && <InboxFilter profiles={list.data ?? []} assistantId={profile?.id}
-        onFilter={id => navigate.toPluginPanel('pals', { subPath: inboxPath(route.status, id, inboxFilterOf(route)) })} />}
+        onFilter={id => go(inboxPath(route.status, id, inboxFilterOf(route)))} />}
     </PopoverContent>
   </Popover>;
 }
@@ -148,7 +157,7 @@ export function PalsHeaderContent({ subPath }: PluginNavPanelProps) {
   const moveWork = !!profile && !inbox && width < 840;
   const more = compact || moveFilter || moveWork;
   return <div ref={anchor} className="pals-header-content" data-compact={compact}
-    data-medium={width <= 1080} data-narrow={width <= 280}>
+    data-medium={width <= 1080} data-narrow={width < 340}>
     {!compact && (route.kind === 'today' || route.kind === 'root') && <TodayActions />}
     {!compact && profile && <PalActions profile={profile} hideWork={inbox || moveWork} />}
     {inbox && !moveFilter && <InboxFilter profiles={list.data ?? []} assistantId={profileId}

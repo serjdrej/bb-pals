@@ -1612,16 +1612,20 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 }
 .pals-header-crumbs, .pals-header-profile, .pals-header-identity {
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: 44px;
   max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
 }
 .pals-header-crumbs { gap: 6px; font-size: 13px; }
 .pals-header-crumbs a { color: var(--muted-foreground); text-decoration: none; white-space: nowrap; }
-.pals-header-crumbs a.pals-header-short-title { display: flex; align-items: center; min-width: 0; min-height: 28px; padding-inline: 5px; color: var(--foreground); }
+.pals-header-crumbs:has(.pals-header-back) { gap: 2px; }
+.pals-header-back { display: grid; place-items: center; flex: 0 0 24px; min-height: 36px; }
+.pals-header-back:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.pals-header-profile[data-compact="true"] .pals-header-identity { min-height: 36px; justify-content: flex-start; }
 .pals-header-crumbs a:hover { color: var(--foreground); text-decoration: underline; }
 .pals-header-crumbs strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 620; }
+.pals-header-crumbs .pals-header-current { min-width: 44px; }
 .pals-header-profile { gap: 10px; }
 .pals-header-identity {
   gap: 6px;
@@ -1790,7 +1794,7 @@ textarea.assistants-control { resize: vertical; min-height: 80px; }
 .pals-header-content[data-medium="true"] :is(.assistants-console-settings-trigger span, .pals-header-new kbd,
   .pals-header-status span:last-child, .pals-header-new span) { display: none; }
 .pals-header-content[data-narrow="true"] .pals-header-pause { gap: 2px; padding-inline: 4px; }
-.pals-header-content[data-narrow="true"] .pals-header-pause svg { display: none; }
+.pals-header-content[data-narrow="true"] .pals-header-pause:not([data-tiny-error="true"]) svg { display: none; }
 .pals-header-content[data-narrow="true"] .pals-header-more { padding-inline: 2px; }
 .pals-header-sections button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 @container (max-width: 767px) {

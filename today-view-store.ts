@@ -147,19 +147,20 @@ export function usePanelWidth(ref: RefObject<HTMLElement | null>) {
 }
 
 export type TodayReturn = { view: TodayViewMode; scrollTop: number; originId: string; fallbackOrigin?: string };
-let todayReturn: TodayReturn | undefined;
+const standalonePane = {};
+const todayReturns = new WeakMap<object, TodayReturn>();
 
-export function rememberTodayReturn(next: TodayReturn) {
-  todayReturn = next;
+export function rememberTodayReturn(next: TodayReturn, paneKey: object = standalonePane) {
+  todayReturns.set(paneKey, next);
 }
 
-export function peekTodayReturn() {
-  return todayReturn;
+export function peekTodayReturn(paneKey: object = standalonePane) {
+  return todayReturns.get(paneKey);
 }
 
-export function takeTodayReturn() {
-  const current = todayReturn;
-  todayReturn = undefined;
+export function takeTodayReturn(paneKey: object = standalonePane) {
+  const current = todayReturns.get(paneKey);
+  todayReturns.delete(paneKey);
   return current;
 }
 

@@ -1,5 +1,5 @@
 import { LocaleSwitcher, useLocale } from './LocaleContext.tsx';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { experimental_useRpcQuery, experimental_VoiceInputTextarea as VoiceInputTextarea, UrlLink, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app';
 import { assistantsRpc, type AssistantProfile, type AttentionSummary, type EfficiencyDetail, type TodaySnapshot } from '../rpc.ts';
@@ -92,7 +92,7 @@ function TodayApproval({ row, blocked, refetch, onDecision }: {
   </li>;
 }
 
-function ApprovalFollowUp({ approvalId, dismissed }: { approvalId: string; dismissed: boolean }) {
+function ApprovalFollowUp({ approvalId, dismissed, onDismiss }: { approvalId: string; dismissed: boolean; onDismiss(): void }) {
   const { t } = useLocale();
   const query = experimental_useRpcQuery({ contract: assistantsRpc, method: 'approvalGet', input: { approvalId } });
   const data = query.data?.ok ? query.data.data : undefined;
@@ -110,7 +110,7 @@ function ApprovalFollowUp({ approvalId, dismissed }: { approvalId: string; dismi
     {data.execution && <p>{data.execution.message}</p>}
     <ThreadButton id={data.threadId} />
     {finished && <button type="button" className="assistants-button assistants-quiet"
-      onClick={() => dismissDecidedApproval(approvalId)}>{t('dismissNotice')}</button>}
+      data-dismiss-follow-up="" onClick={onDismiss}>{t('dismissNotice')}</button>}
   </li>;
 }
 
@@ -151,14 +151,29 @@ function EfficiencyActivity({ hideL3 }: { hideL3: boolean }) {
   </details>;
 }
 
-export function TodayPanel({ profiles, statusOf, attention, attentionStale, retryAttention, compact, inboxStale, retryInbox, listLoading, listError, retryList,
+export function TodayPanel({ paneKey, profiles, statusOf, attention, attentionStale, retryAttention, compact, inboxStale, retryInbox, listLoading, listError, retryList,
   onNew, onAssistantInbox, onOpen, onItem }: {
+  paneKey?: object;
   profiles: AssistantProfile[]; statusOf(profile: AssistantProfile): ReturnType<typeof profileStatus>;
   attention?: AttentionSummary; attentionStale: boolean; retryAttention(): void; compact: boolean;
   inboxStale: boolean; retryInbox(): void; listLoading: boolean; listError: boolean; retryList(): void;
   onNew(): void; onAssistantInbox(id: string): void; onOpen(path: string): void; onItem(id: string): void;
 }) {
   const { locale, t } = useLocale();
+  const shell = useRef<HTMLDivElement>(null);
+  const pendingDismiss = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const index = pendingDismiss.current;
+    const container = shell.current;
+    if (index === null || !container) return;
+    pendingDismiss.current = null;
+    const buttons = container.querySelectorAll<HTMLButtonElement>('[data-dismiss-follow-up]');
+    const target = buttons[index] ?? buttons[buttons.length - 1]
+      ?? container.querySelector<HTMLElement>('.today-completed-followups summary')
+      ?? container.querySelector<HTMLElement>('.today-priority h2')
+      ?? container.querySelector<HTMLElement>('.today-team h2, .today-schedule h2');
+    target?.focus();
+  });
   const [allResults, setAllResults] = useState(false);
   const [view] = useTodayView();
   const pulse = view === 'pulse';
@@ -281,7 +296,11 @@ export function TodayPanel({ profiles, statusOf, attention, attentionStale, retr
   const unfinished = visibleFollowUps.filter(id => !finishedFollowUp(id));
   const replyCount = waitingWork.length + chatAttention.length;
   const followUps = (ids: string[]) => <ul className="assistants-console-list">
-    {ids.map(id => <ApprovalFollowUp key={id} approvalId={id} dismissed={dismissed.includes(id)} />)}
+    {ids.map(id => <ApprovalFollowUp key={id} approvalId={id} dismissed={dismissed.includes(id)}
+      onDismiss={() => {
+        pendingDismiss.current = completed.indexOf(id);
+        dismissDecidedApproval(id);
+      }} />)}
   </ul>;
   const hasAttention = priorityCount > 0 || visibleFollowUps.length > 0 || waitingWork.length > 0 || chatAttention.length > 0;
   const showCalm = !firstRun && !hasAttention && !hasRunning && !pulse && !error && !pauseNeedsAttention
@@ -290,7 +309,7 @@ export function TodayPanel({ profiles, statusOf, attention, attentionStale, retr
   const inboxLink = counts && counts.open > 0 && <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>
     {t('allOpenInbox')} ({counts.open})
   </PanelLink>;
-  const schedule = !firstRun && <TodaySchedule data={snapshot} pulse={pulse} onOpen={onOpen} check={check} busy={routines.busy}
+  const schedule = !firstRun && <TodaySchedule paneKey={paneKey} data={snapshot} pulse={pulse} onOpen={onOpen} check={check} busy={routines.busy}
     firstPal={profiles.find(p => !p.archived)?.id} error={routines.error} staleCheckedAt={lastConfirmedCheck.current} />;
   const results = !firstRun && recentResults.length > 0 && <section className="today-results">
     <header className="today-section-head"><h2>{t('recentResults')}</h2>
@@ -327,7 +346,7 @@ export function TodayPanel({ profiles, statusOf, attention, attentionStale, retr
     </button>}
   </section>;
   const team = <section className="today-team">
-    {!firstRun && <header className="today-section-head"><h2>{pulse ? t('pals') : t('myPals')}</h2></header>}
+    {!firstRun && <header className="today-section-head"><h2 tabIndex={-1}>{pulse ? t('pals') : t('myPals')}</h2></header>}
     {listLoading && <p role="status">{t('loadingPals')}</p>}
     {listError && <p role="alert">{t('listRefreshFailed')} <button type="button" onClick={retryList}>{t('retry')}</button></p>}
     {firstRun && <section className="today-onboarding" data-first-run="true" aria-label={t('createFirstPal')}>
@@ -346,7 +365,7 @@ export function TodayPanel({ profiles, statusOf, attention, attentionStale, retr
       onAssistantInbox={onAssistantInbox} data={snapshot} pulse={pulse} />}
   </section>;
   return <div className="assistants-main-scroll today-scroll">
-    <div className="today-shell" data-view={view} data-paused={pause.paused}>
+    <div ref={shell} className="today-shell" data-today-fetching={query.isFetching ? 'true' : 'false'} data-view={view} data-paused={pause.paused}>
       <div className="today-top-row">
         <div className="today-date"><time dateTime={new Date(asOf).toISOString()}>{formatDay(locale, asOf)}</time></div>
         {compact && <div className="pals-header-view-switch pals-body-view-switch" role="group" aria-label={t('todayView')}>
@@ -366,7 +385,7 @@ export function TodayPanel({ profiles, statusOf, attention, attentionStale, retr
           [t('healthyRoutines'), routinesHealth.healthyCount],
         ].map(([label, n]) => <div key={label}><b data-empty={label === t('l3Approvals') && n === 0}>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
         {!firstRun && hasAttention && <section className="today-priority" aria-label={t('needsAttention')}>
-          <h2>{t('needsAttention')}</h2>
+          <h2 tabIndex={-1}>{t('needsAttention')}</h2>
           {approvals.length >= 2 && replyCount > 0 && <a className="today-jump" href={'#' + repliesId}
             onClick={event => {
               event.preventDefault();

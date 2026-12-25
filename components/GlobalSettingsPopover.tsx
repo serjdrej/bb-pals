@@ -34,7 +34,7 @@ export function GlobalSettings({ settings, refetch }: { settings: TodaySnapshot[
     <PopoverTrigger asChild><button type="button" className="assistants-button assistants-quiet assistants-console-settings-trigger" aria-label={t('settings')} title={t('globalSettings')}>
       <PanelIcon name="settings" /><span>{t('settings')}</span>
     </button></PopoverTrigger>
-    <PopoverContent className="today-popover assistants-overlay-tokens" align="end" mobileTitle={t('settings')}>
+    <PopoverContent className="today-popover assistants-overlay-tokens" align="end" aria-label={t('globalSettings')} mobileTitle={t('globalSettings')}>
       <LocaleSwitcher />
       <form onSubmit={event => void save(event)} className="assistants-console-fields">
         <label>{t('parallelLaunches')}<input className="assistants-control" type="number" min={1} max={10} required

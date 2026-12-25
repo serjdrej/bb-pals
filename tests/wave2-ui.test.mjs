@@ -81,8 +81,9 @@ function mount(file, name, mocks) {
     useId: () => 'id',
     useSyncExternalStore(_subscribe, get) { return get(); },
   };
-  const loaded = load(file, { react: hooks, ...mocks });
-  function render(props = {}) {
+  const modules = typeof mocks === 'function' ? mocks(hooks) : mocks;
+  const loaded = load(file, { react: hooks, ...modules });
+  function render(props = {}, commit) {
     idx = 0;
     const nodes = [];
     function walk(node) {
@@ -97,6 +98,7 @@ function mount(file, name, mocks) {
       return node;
     }
     walk(expand(loaded[name](props)));
+    commit?.(nodes);
     effects.splice(0).forEach(effect => effect());
     return {
       nodes,
@@ -543,16 +545,20 @@ test('S2-3 compact header keeps Stop and More, and S2-4 docs stay within the rel
     '../rpc.ts': { assistantsRpc },
     '../ui-logic.ts': uiLogic,
     '../use-assistant-attention.ts': { useAttentionSummary: () => ({ data: undefined }) },
-    '../today-view-store.ts': { setTodayView() {}, usePanelWidth: () => 390, useTodayView: () => ['studio', () => {}] },
+    '../today-view-store.ts': { setTodayView() {}, usePanelWidth: () => 256, useTodayView: () => ['studio', () => {}] },
     './LocaleContext.tsx': locale,
     './AssistantAvatar.tsx': { AssistantAvatar: () => null },
     './EmergencyPausePill.tsx': { EmergencyPausePill: () => React.createElement('button', { type: 'button' }, 'stop') },
     './InboxFilter.tsx': { InboxFilter: () => null },
-    './PanelUi.tsx': { PanelIcon: () => null, PanelLink: wrap, StatusGlyph: () => null },
+    './PanelUi.tsx': { PanelIcon: () => null, PanelLink: ({ subPath, ...props }) => React.createElement('a', { href: subPath, ...props }), StatusGlyph: () => null },
     './GlobalSettingsPopover.tsx': { GlobalSettings: () => React.createElement('button', null, 'settings') },
     './ImportTemplateDialog.tsx': { ImportTemplateDialog: () => null },
     '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
   });
+  const inbox = markup(exports.PalsHeaderTitle, { subPath: 'inbox' });
+  assert.match(inbox, /<a href="today"[^>]*aria-label="backToToday"/);
+  assert.match(inbox, /<strong class="pals-header-current" aria-current="page">inbox<\/strong>/);
+  assert.doesNotMatch(markup(exports.PalsHeaderTitle, { subPath: 'today' }), /<a /);
   const html = markup(exports.PalsHeaderContent, { subPath: 'today' });
   assert.match(html, /data-compact="true"/);
   assert.match(html, /more/);
@@ -1475,7 +1481,7 @@ test('R5W2-1 newer approvalGet finished status drops dismissed follow-up before 
         experimental_useRpcQuery: ({ method, input }) => ({
           data: { ok: true, data: method === 'approvalGet' ? {
             approvalId: input.approvalId, title: detail.title, status: detail.status, revision: detail.revision, threadId: 'thr_wave2',
-          } : method === 'approvalList' ? { items: [listItem], nextCursor: null }
+          } : method === 'approvalList' ? { items: [listItem].flat(), nextCursor: null }
             : method === 'todayGet' ? snapshot : null },
           refetch: async () => {}, isFetching: false,
         }),
@@ -1504,6 +1510,25 @@ test('R5W2-1 newer approvalGet finished status drops dismissed follow-up before 
     });
     return { ui, observations, hidden };
   };
+
+  const finished = Array.from({ length: 5 }, (_, i) => ({ approvalId: 'done' + i, status: 'executed', revision: 1 }));
+  const { ui } = mountToday(finished, { title: 'Done', status: 'executed', revision: 1 }, []);
+  let focused;
+  const target = id => ({ focus() { focused = id; } });
+  const render = () => ui.render(props, nodes => {
+    const buttons = nodes.filter(n => n.props['data-dismiss-follow-up'] !== undefined);
+    nodes.find(n => n.props.className === 'today-shell').props.ref.current = {
+      querySelectorAll: selector => selector === '[data-dismiss-follow-up]' ? buttons.map((_, i) => target(i)) : [],
+      querySelector: selector => selector.includes('.today-team') ? target('team') : null,
+    };
+  }).nodes.filter(n => n.props['data-dismiss-follow-up'] !== undefined);
+  let buttons = render();
+  for (const [index, expected] of [[2, 2], [3, 2], [0, 0], [1, 0], [0, 'team']]) {
+    focused = undefined;
+    buttons[index].props.onClick();
+    buttons = render();
+    assert.equal(focused, expected);
+  }
 
   const stale = mountToday(
     { approvalId: 'fin_stale', status: 'executing', revision: 1 },
@@ -1726,10 +1751,105 @@ test('R1 BB slots measure their own row including traffic-light padding and inde
   assert.equal(compactPanel(mac.read()), true);
 });
 
+test('R2 Today returns belong to the originating pane, including independent consumption', () => {
+  const store = load('today-view-store.ts', { '@get-bb/plugin-sdk/app': {} });
+  const left = {}, right = {};
+  const run = { view: 'studio', scrollTop: 520, originId: 'run:r7' };
+  const cluster = { view: 'pulse', scrollTop: 340, originId: 'cluster:r4' };
+  store.rememberTodayReturn(run, left);
+  assert.equal(store.peekTodayReturn(right), undefined);
+  store.rememberTodayReturn(cluster, right);
+  assert.equal(store.takeTodayReturn(), undefined);
+  assert.equal(store.takeTodayReturn(right), cluster);
+  assert.equal(store.peekTodayReturn(left), run);
+  assert.equal(store.takeTodayReturn(left), run);
+  assert.equal(store.peekTodayReturn(left), undefined);
+});
+
+test('R2 PalsPanel keeps the return until TodayPanel and TodaySchedule reveal run seven after a stale fetch', t => {
+  const store = load('today-view-store.ts', { '@get-bb/plugin-sdk/app': {} });
+  const pane = {}, scroller = { scrollTop: 0 };
+  const run = { focus() { document.activeElement = run; } };
+  const rows = Array.from({ length: 8 }, (_, i) => ({
+    routineId: 'r' + (i + 1), assistantId, assistantName: 'Pal', name: 'Report', nextRunAt: null, problem: 'paused',
+  }));
+  const snapshot = {
+    asOf: 10, pause: pauseSnapshot, approvals: [], urgent: { items: [], trips: [] }, activeWork: [], recentResults: [],
+    budgetAndQuotas: { quotas: [] }, routinesHealth: { checks: [], issues: [] }, upcomingRoutines: rows.slice(0, 3),
+  };
+  let notify, fetching = true;
+  const frames = [];
+  const globals = {
+    document: { body: {}, activeElement: null }, CSS: { escape: id => id },
+    MutationObserver: class {
+      constructor(fn) { notify = fn; }
+      observe(_, options) { assert.ok(options.attributeFilter.includes('data-today-fetching')); }
+      disconnect() {}
+    },
+    ResizeObserver: class { observe() {} },
+    requestAnimationFrame: fn => frames.push(fn),
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, key, original);
+      else delete globalThis[key];
+    });
+    globalThis[key] = value;
+  }
+  t.mock.method(window, 'setInterval', () => 1);
+  const panel = mount('components/PalsPanel.tsx', 'PalsPanel', react => {
+    const mocks = {
+      react, sonner: {}, '../rpc.ts': rpc, '../ui-logic.ts': uiLogic, '../i18n.ts': i18n,
+      './LocaleContext.tsx': { ...locale, LocaleSwitcher: () => null },
+      '../today-view-store.ts': { ...store, useTodayView: () => ['studio'], usePanelWidth: () => 420,
+        useDecidedApprovals: () => [], useDismissedApprovals: () => [] },
+      '@get-bb/plugin-sdk/app': {
+        useBbNavigate: () => ({}), useRpc: () => ({}), experimental_useSidebarThreads: () => ({ threads: [] }),
+        experimental_useRpcQuery: ({ method }) => method === 'list' ? { data: [{ id: assistantId, name: 'Pal' }] }
+          : { isFetching: fetching, data: { ok: true, data: method === 'todayGet' ? snapshot : method === 'approvalList' ? { items: [] } : null } },
+      },
+      '../use-assistant-attention.ts': { useInboxCounts: () => ({}), useAttentionSummary: () => ({}) },
+      '../use-visible-polling.ts': { useInboxWakeup() {} }, './use-today-action.ts': { useTodayAction: () => ({}) },
+      './PanelUi.tsx': { PanelLink: props => React.createElement('a', props) },
+      './TodayTeam.tsx': { TodayTeam: () => null }, '@/components/ui/popover': {}, '../panel-session.ts': {},
+    };
+    for (const name of ['AssistantAvatar', 'AssistantBuilder', 'DecisionsPanel', 'FirstChat', 'InboxPanel', 'MemoryPanel',
+      'ProfileEditor', 'RoutinesPanel', 'TemplatesGallery', 'WorkLaunchPanel', 'ActionApprovalCard', 'EmergencyPauseBar']) {
+      mocks['./' + name + '.tsx'] = {};
+    }
+    mocks['./TodaySchedule.tsx'] = load('components/TodaySchedule.tsx', mocks);
+    mocks['./TodayPanel.tsx'] = load('components/TodayPanel.tsx', mocks);
+    return mocks;
+  });
+  const render = () => panel.render({ subPath: 'today' }, nodes => {
+    const shell = nodes.find(n => n.props.className === 'today-shell');
+    nodes[0].props.ref.current = {
+      closest: () => pane, clientWidth: 420,
+      querySelector(selector) {
+        if (selector === '.today-scroll') return scroller;
+        if (selector === '.today-schedule') return nodes.find(n => n.props.className === 'today-schedule');
+        if (selector === '.today-shell[data-today-fetching="true"]') return shell.props['data-today-fetching'] === 'true';
+        if (selector === '[data-today-origin="run:r7"]' && nodes.some(n => n.props['data-today-origin'] === 'run:r7')) return run;
+      },
+    };
+  });
+  store.rememberTodayReturn({ view: 'studio', originId: 'run:r7', scrollTop: 520 }, pane);
+  render();
+  render();
+  for (let i = 0; i < 48; i++) frames.shift()?.();
+  assert.equal(store.peekTodayReturn(pane)?.originId, 'run:r7');
+  snapshot.upcomingRoutines = rows;
+  fetching = false;
+  render();
+  assert.equal(render().nodes.filter(n => n.props.className === 'today-run').length, 8);
+  notify();
+  assert.equal(document.activeElement, run);
+  assert.equal(scroller.scrollTop, 520);
+  assert.equal(store.peekTodayReturn(pane), undefined);
+});
+
 test('R1 slow Today arrival reveals run seven even after an initially empty schedule', () => {
-  const panel = readFileSync('components/PalsPanel.tsx', 'utf8');
-  assert.match(panel, /if \(panel\.querySelector\('\.today-schedule'\)\) \{\s*observer\.disconnect\(\);\s*restore\(\)/);
-  assert.match(panel, /observer\.observe\(panel, \{ childList: true, subtree: true \}\)/);
   const ui = mount('components/TodaySchedule.tsx', 'TodaySchedule', {
     '../today-view-store.ts': { peekTodayReturn: () => ({ originId: 'run:r7' }) },
     './LocaleContext.tsx': locale, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
@@ -1765,7 +1885,7 @@ test('R1 localized disclosure counts and desktop menu labels', () => {
     }
   }
   for (const [component, key] of [['TemplatesGallery', 'templateActionsFor'], ['TodaySchedule', 'upcomingRuns'],
-    ['PalsHeader', 'more'], ['RoutinesPanel', 'moreActions']]) {
+    ['PalsHeader', 'more'], ['RoutinesPanel', 'moreActions'], ['EmergencyPausePill', 'emergencyPause'], ['GlobalSettingsPopover', 'globalSettings']]) {
     const source = readFileSync('components/' + component + '.tsx', 'utf8');
     assert.match(source, new RegExp("<PopoverContent[^>]*aria-label=\\{t\\('" + key + "'"));
   }

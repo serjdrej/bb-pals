@@ -15,14 +15,14 @@ const problems = {
 const SHOW_LIMIT = 3;
 const hour = 3_600_000;
 
-export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCheckedAt, firstPal }: {
-  data: TodaySnapshot; pulse: boolean; onOpen(path: string): void; check(): void; busy: boolean; error?: string;
+export function TodaySchedule({ paneKey, data, pulse, onOpen, check, busy, error, staleCheckedAt, firstPal }: {
+  paneKey?: object; data: TodaySnapshot; pulse: boolean; onOpen(path: string): void; check(): void; busy: boolean; error?: string;
   firstPal?: string; staleCheckedAt?: number | null;
 }) {
   const { locale, t } = useLocale();
   const clock = (at: number) => formatClock(locale, at);
   const { upcomingRoutines: rows, routinesHealth: health, asOf, pause } = data;
-  const origin = peekTodayReturn()?.originId;
+  const origin = peekTodayReturn(paneKey)?.originId;
   const revealOrigin = !!origin && /^(run|cluster|cluster-item|cluster-trigger):/.test(origin)
     && rows.slice(SHOW_LIMIT).some(row => origin.split(':').includes(row.routineId));
   const [expanded, setExpanded] = useState(revealOrigin);
@@ -116,7 +116,7 @@ export function TodaySchedule({ data, pulse, onOpen, check, busy, error, staleCh
       {t('today')} · {Intl.DateTimeFormat().resolvedOptions().timeZone} · {error && staleCheckedAt != null ? t('staleCheck')
         : checkedAt != null ? t('checkedAtLabel', { time: clock(checkedAt) }) : t('uncheckedSchedule')}
     </p>
-    {!counts ? <p className="assistants-hint">{t('healthUnknown')}</p>
+    {!counts ? <p className="assistants-hint" role="status">{t('healthUnknown')}</p>
       : counters && <p className="assistants-hint">{counters}</p>}
     {error && <p role="alert">{error}</p>}
     {marks.length > 0 && <div className="today-ruler" aria-label={t('upcomingTimeline')}>
