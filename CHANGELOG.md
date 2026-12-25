@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.3]
+
+### Changed
+
+- Today separates replies from running work, brings the team forward on quiet days and offers expandable schedule and result previews.
+- Pulse uses one run list and spaces timeline labels for narrow panels.
+- BB headers retain titles and profile tabs. Pal chat and schedule links have independent targets.
+- Inbox offers a search reset. Onboarding highlights templates, and template exports moved to the actions menu.
+- Routine comparisons group unchanged fields and keep reconciliation actions compact.
+
 ## [1.0.2]
 
 ### Changed

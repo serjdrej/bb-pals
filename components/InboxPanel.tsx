@@ -232,7 +232,16 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
     setBulkItems(null);
     setBulkScope('');
     onPage([undefined], trimmedSearch);
-  }, [trimmedSearch, status, assistantId, kind]);
+  }, [status, assistantId, kind]);
+
+  function updateSearch(next: string) {
+    setSearchQuery(next);
+    setCursors([undefined]);
+    setConfirmingBulk(false);
+    setBulkItems(null);
+    setBulkScope('');
+    onPage([undefined], next.trim());
+  }
 
   async function closeNonUrgent() {
     if (bulkSubmitting.current || !bulkItems?.length || bulkBusy || !confirmingBulk || bulkScope !== scopeKey) return;
@@ -323,13 +332,7 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
         <div className="assistants-inbox-toolbar">
           <input className="assistants-control" type="search" value={searchQuery} placeholder={t('searchInbox')}
             maxLength={200} aria-label={t('searchInbox')} onChange={event => {
-              const next = event.target.value.slice(0, 200);
-              setSearchQuery(next);
-              setCursors([undefined]);
-              setConfirmingBulk(false);
-              setBulkItems(null);
-              setBulkScope('');
-              onPage([undefined], next.trim());
+              updateSearch(event.target.value.slice(0, 200));
             }} />
           {canBulk && <button type="button" className="assistants-button" ref={bulkTrigger}
             disabled={bulkBusy || confirmingBulk} onClick={() => { setBulkItems(pageNonUrgent); setConfirmingBulk(true); setBulkScope(scopeKey); setBulkStatus(''); }}>{t('closeNonUrgentOnPage')}</button>}
@@ -362,7 +365,10 @@ export function InboxPanel({ status, assistantId, kind, onStatus, profiles, thre
           fetching={false} retry={retryCounts} />}
         {(!page || error) && <InboxReadState error={error} fetching={result.isFetching} retry={result.refetch} />}
         {visibleItems.length === 0 && page && <p className="assistants-empty"><PanelIcon name="inbox" size={22} />
-          {status === 'open' ? t('noOpenItems') :
+          {trimmedSearch ? <>
+            {t('emptyInboxSearch', { query: trimmedSearch })}
+            <button type="button" className="assistants-button" onClick={() => updateSearch('')}>{t('clearSearch')}</button>
+          </> : status === 'open' ? t('noOpenItems') :
             status === 'snoozed' ? t('noSnoozedItems') : t('noClosedItems')}</p>}
         {visibleItems.map(item => (
           <InboxCard key={item.id} item={item} profile={profiles.find(profile => profile.id === item.assistantId)}

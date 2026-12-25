@@ -21,7 +21,7 @@ import { prepareTemplateInterview } from '../panel-session.ts';
 import { assistantsRpc, type AssistantProfile } from '../rpc.ts';
 import { WorkLaunchPanel } from './WorkLaunchPanel.tsx';
 
-import { assistantRoute, compactPanel, groupProfiles, inboxFilterOf, inboxPath, profileBodyNav, profileStatus, resolveProfile, sessionApplyInput,
+import { assistantRoute, groupProfiles, inboxFilterOf, inboxPath, profileBodyNav, profileStatus, resolveProfile, sessionApplyInput,
   sidebarViewport, templatePath, type TemplateAdaptationInput } from '../ui-logic.ts';
 import { peekTodayReturn, rememberTodayReturn, setPanelWidth, setTodayView, takeTodayReturn, useTodayView } from '../today-view-store.ts';
 import { useAttentionSummary, useInboxCounts } from '../use-assistant-attention.ts';
@@ -175,7 +175,6 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
   const live = experimental_useSidebarThreads();
   const [viewport, setViewport] = useState<'mobile' | 'narrow' | 'wide'>('wide');
   const [panelPx, setPanelPx] = useState(0);
-  const compact = compactPanel(panelPx);
   const bodyNav = profileBodyNav(panelPx);
   const mobile = viewport === 'mobile';
   const [todayView] = useTodayView();
@@ -538,7 +537,7 @@ export function PalsPanel({ subPath }: PluginNavPanelProps) {
 
   return (
     <div ref={root} lang={locale} className="assistants-panel bg-background text-foreground" data-root-route={rootRoute} data-container-width={viewport}>
-      {(compact || bodyNav) && selected && <nav className="pals-body-sections" aria-label={t('profileSections')}>
+      {bodyNav && selected && <nav className="pals-body-sections" aria-label={t('profileSections')}>
         {[
           { key: 'chat', label: t('chat'), path: selected.id, current: route.kind !== 'inbox' && (view === 'chat' || view === 'work' || view === 'adapt') },
           { key: 'inbox', label: t('inbox'), path: inboxPath('open', selected.id), current: route.kind === 'inbox' },

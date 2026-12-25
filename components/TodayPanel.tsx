@@ -17,6 +17,7 @@ import { TodaySchedule } from './TodaySchedule.tsx';
 import { PanelLink } from './PanelUi.tsx';
 import { useTodayAction } from './use-today-action.ts';
 
+const RESULTS_LIMIT = 2;
 const guardStates = {
   clean: 'clean', changed: 'hasChanges', tripped: 'tripwireTriggered', unknown: 'unknown',
 } as const;
@@ -30,11 +31,11 @@ const pushStates = {
   not_delivered: 'pushNotDelivered', uncertain: 'pushUnconfirmed',
 } as const;
 
-function ThreadButton({ id }: { id: string }) {
+function ThreadButton({ id, reply }: { id: string; reply?: boolean }) {
   const { t } = useLocale();
   const navigate = useBbNavigate();
-  return <button type="button" className="assistants-button assistants-quiet" onClick={() => navigate.toThread(id)}>
-    {t('openThread')}
+  return <button type="button" className={reply ? 'assistants-button assistants-primary' : 'assistants-button assistants-quiet'} onClick={() => navigate.toThread(id)}>
+    {t(reply ? 'reply' : 'openThread')}
   </button>;
 }
 
@@ -158,6 +159,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
   onNew(): void; onAssistantInbox(id: string): void; onOpen(path: string): void; onItem(id: string): void;
 }) {
   const { locale, t } = useLocale();
+  const [allResults, setAllResults] = useState(false);
   const [view] = useTodayView();
   const pulse = view === 'pulse';
   const compact = compactPanel(usePanelWidth());
@@ -229,10 +231,17 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
   }
 
   const firstRun = !listLoading && !listError && profiles.length === 0;
-  const jobs = activeWork.filter(row => row.status !== 'waiting_approval');
+  const waitingWork = activeWork.filter(row => row.status === 'waiting_input');
+  const runningJobs = activeWork.filter(row => row.status !== 'waiting_approval' && row.status !== 'waiting_input');
+  const hasRunning = runningJobs.length > 0;
   const hideL3 = l1OnlyTeam((budgetAndQuotas.budgets ?? []).map(row => row.level), approvals);
   const priorityCount = approvals.length + urgent.trips.length + urgent.items.length + routinesHealth.issues.length;
-  const chatAttention = todayChatAttention(profiles, attention);
+  const seenThreads = new Set([...approvals, ...waitingWork].map(row => row.threadId));
+  const chatAttention = todayChatAttention(profiles, attention).flatMap(group => group.profiles.flatMap(profile => {
+    if (profile.threadId && seenThreads.has(profile.threadId)) return [];
+    if (profile.threadId) seenThreads.add(profile.threadId);
+    return [{ profile, tone: group.tone }];
+  }));
   const pauseNeedsAttention = pause.paused || pause.unresumedCount > 0
     || (pause.pendingStopFailures?.length ?? 0) > 0
     || pause.routines.some(routine => routine.pauseResult === 'failed' || routine.pauseResult === 'missing');
@@ -268,33 +277,86 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
     return false;
   };
   const visibleFollowUps = pendingFollowUps.filter(id => !(dismissed.includes(id) && finishedFollowUp(id)));
+  const hasAttention = priorityCount > 0 || visibleFollowUps.length > 0 || waitingWork.length > 0 || chatAttention.length > 0;
+  const showCalm = !firstRun && !hasAttention && !hasRunning && !pulse && !error && !pauseNeedsAttention
+    && !listError && !listLoading && !inboxStale && !!attention;
+  const inboxLink = counts && counts.open > 0 && <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>
+    {t('allOpenInbox')} ({counts.open})
+  </PanelLink>;
+  const schedule = !firstRun && <TodaySchedule data={snapshot} pulse={pulse} onOpen={onOpen} check={check} busy={routines.busy}
+    firstPal={profiles.find(p => !p.archived)?.id} error={routines.error} staleCheckedAt={lastConfirmedCheck.current} />;
+  const results = !firstRun && recentResults.length > 0 && <section className="today-results">
+    <header className="today-section-head"><h2>{t('recentResults')}</h2>
+      <PanelLink subPath={inboxPath('open', undefined, 'event')} onNavigate={() => onOpen(inboxPath('open', undefined, 'event'))}>
+        {t('watchEvents')}</PanelLink>
+    </header>
+    <ul className="assistants-console-list">
+      {(allResults ? recentResults : recentResults.slice(0, RESULTS_LIMIT)).map(row => {
+        const pr = prChip(row.pr, locale);
+        const owner = profiles.find(profile => profile.id === row.assistantId);
+        return <li key={row.itemId}>
+          <small><time dateTime={new Date(row.at).toISOString()}>{formatClock(locale, row.at)}</time>
+            <span className="today-results-owner" title={row.assistantName}>
+              <AssistantAvatar profileId={row.assistantId} avatar={owner?.avatar ?? null} size={20} /><span className="truncate">{row.assistantName}</span>
+            </span></small>
+          {itemLink(row.itemId, row.title)}
+          <div className="assistants-console-actions">
+            <span className="assistants-console-chip" data-tone={workOutcomeTone(row.workOutcome)}>{workOutcomeLabel(row.workOutcome, locale)}</span>
+            {row.guardState && <span className="assistants-console-chip"
+              data-tone={row.guardState === 'tripped' ? 'coral' : row.guardState === 'changed' ? 'amber' : undefined}>
+              Git · {t(guardStates[row.guardState])}
+            </span>}
+            {pr && <UrlLink className="assistants-console-chip assistants-console-link" href={pr.url} target="_blank"
+              rel="noreferrer" title={pr.attention}>PR {pr.label}</UrlLink>}
+          </div>
+        </li>;
+      })}
+    </ul>
+    {recentResults.length > RESULTS_LIMIT && <button type="button" className="assistants-button assistants-quiet"
+      aria-expanded={allResults} onClick={() => setAllResults(!allResults)}>
+      {allResults ? t('showLess') : t('allResults', { count: recentResults.length })}
+    </button>}
+  </section>;
+  const team = <section className="today-team">
+    {!firstRun && <header className="today-section-head"><h2>{pulse ? t('pals') : t('myPals')}</h2></header>}
+    {listLoading && <p role="status">{t('loadingPals')}</p>}
+    {listError && <p role="alert">{t('listRefreshFailed')} <button type="button" onClick={retryList}>{t('retry')}</button></p>}
+    {firstRun && <section className="today-onboarding" data-first-run="true" aria-label={t('createFirstPal')}>
+      <h3>{t('createFirstPal')}</h3>
+      <p>{t('firstPalDescription')}</p>
+      <LocaleSwitcher />
+      <div className="assistants-actions">
+        <button type="button" className="assistants-button assistants-primary" onClick={onNew}>{t('firstPalQuickTemplates')}</button>
+        <button type="button" className="assistants-button" onClick={() => onOpen('new/interview')}>{t('buildThroughInterview')}</button>
+        <button type="button" className="assistants-button" onClick={() => onOpen('new/manual')}>{t('blankManual')}</button>
+      </div>
+      <small className="assistants-hint">{t('setupHint')}</small>
+    </section>}
+    {!firstRun && !listLoading && !listError && !profiles.some(p => !p.archived) && <p>{t('noActivePals')}</p>}
+    {!firstRun && <TodayTeam profiles={profiles} statusOf={statusOf} attention={attention} onOpen={onOpen}
+      onAssistantInbox={onAssistantInbox} data={snapshot} pulse={pulse} />}
+  </section>;
   return <div className="assistants-main-scroll today-scroll">
     <div className="today-shell" data-view={view} data-paused={pause.paused}>
-      <div className="today-date"><time dateTime={new Date(asOf).toISOString()}>{formatDay(locale, asOf)}</time></div>
-      {!firstRun && pauseNeedsAttention && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
-      <div className="today-body">
+      <div className="today-top-row">
+        <div className="today-date"><time dateTime={new Date(asOf).toISOString()}>{formatDay(locale, asOf)}</time></div>
         {compact && <div className="pals-header-view-switch pals-body-view-switch" role="group" aria-label={t('todayView')}>
           {(['studio', 'pulse'] as const).map(mode => <button type="button" key={mode} aria-pressed={view === mode}
             onClick={() => setTodayView(mode)}>{mode === 'studio' ? t('studio') : t('pulse')}</button>)}
         </div>}
+      </div>
+      {pauseNeedsAttention && <EmergencyPauseBar snapshot={pause} refetch={query.refetch} />}
+      <div className="today-body">
         {error && <p role="alert">{t('staleSnapshot')} <button type="button" onClick={() => void query.refetch()}>{t('retry')}</button></p>}
         {inboxStale && <p role="alert">{t('inboxCountRefreshFailed')} <button type="button" onClick={retryInbox}>{t('retry')}</button></p>}
         {notice && <p role="status" className="assistants-console-notice">{t(notice.key, { title: notice.title })}</p>}
         {!firstRun && pulse && <div className="today-numbers">{[
           ...(!hideL3 ? [[t('l3Approvals'), approvals.length] as const] : []),
-          [t('working'), jobs.length], [t('results24hShort'), recentResults.length],
+          [t('working'), runningJobs.length], [t('results24hShort'), recentResults.length],
           [t('healthyRoutines'), routinesHealth.healthyCount],
         ].map(([label, n]) => <div key={label}><b data-empty={label === t('l3Approvals') && n === 0}>{String(n).padStart(2, '0')}</b><small>{label}</small></div>)}</div>}
-        {!firstRun && counts && counts.open > 0 && priorityCount === 0 && visibleFollowUps.length === 0 && <p className="today-inbox-breakdown">
-          <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>{t('allOpenInbox')}</PanelLink>
-          {' · '}{t('urgentInbox')}: {counts.urgent} · {t('otherOpenInbox')}: {inboxOtherOpen(counts)}
-        </p>}
-        {!firstRun && (priorityCount > 0 || visibleFollowUps.length > 0 ? <section className="today-priority" aria-label={t('needsAttention')}>
+        {!firstRun && hasAttention && <section className="today-priority" aria-label={t('needsAttention')}>
           <h2>{t('needsAttention')}</h2>
-          {counts && counts.open > 0 && <p className="today-inbox-breakdown">
-            <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>{t('allOpenInbox')}</PanelLink>
-            {' · '}{t('urgentInbox')}: {counts.urgent} · {t('otherOpenInbox')}: {inboxOtherOpen(counts)}
-          </p>}
           {approvals.length > 0 && <ul className="assistants-console-list">
             {approvals.map(row => <TodayApproval key={row.approvalId} row={row} blocked={pause.paused || !!error}
               refetch={query.refetch} onDecision={setNotice} />)}
@@ -302,6 +364,25 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
           {visibleFollowUps.length > 0 && <ul className="assistants-console-list">
             {visibleFollowUps.map(id => <ApprovalFollowUp key={id} approvalId={id} dismissed={dismissed.includes(id)} />)}
           </ul>}
+          {(chatAttention.length > 0 || waitingWork.length > 0) && <ul className="assistants-console-list today-replies">
+            {chatAttention.map(({ profile, tone }) => <li key={profile.id}>
+              <AssistantAvatar profileId={profile.id} avatar={profile.avatar} size={26} />
+              <div><strong>{profile.name}</strong><small>{t(tone === 'warning' ? 'todayChatWaiting' : 'unreadReplyReason')}</small></div>
+              <PanelLink className="assistants-button assistants-primary" subPath={profile.id} onNavigate={() => onOpen(profile.id)}>
+                {t('reply')}
+              </PanelLink>
+            </li>)}
+            {waitingWork.map(row => <li key={row.requestId}>
+              <AssistantAvatar profileId={row.assistantId} avatar={profiles.find(p => p.id === row.assistantId)?.avatar ?? null} size={26} />
+              <div><strong>{row.assistantName}</strong><small>{t('workReply')} · {row.title}</small></div>
+              {row.threadId ? <ThreadButton id={row.threadId} reply /> :
+                <PanelLink className="assistants-button" subPath={row.assistantId} onNavigate={() => onOpen(row.assistantId)}>{t('openChat')}</PanelLink>}
+            </li>)}
+          </ul>}
+          {counts && counts.open > 0 && <p className="today-inbox-breakdown">
+            <PanelLink subPath={inboxPath('open')} onNavigate={() => onOpen(inboxPath('open'))}>{t('allOpenInbox')}</PanelLink>
+            {' · '}{t('urgentInbox')}: {counts.urgent} · {t('otherOpenInbox')}: {inboxOtherOpen(counts)}
+          </p>}
           {urgent.trips.length > 0 && <ul className="assistants-console-list">
             {urgent.trips.map(row => <li className="assistants-console-trip" key={row.assistantId}>
               <strong>{t('palTripwire', { name: row.assistantName })}</strong>
@@ -321,7 +402,7 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
           {routinesHealth.issues.length > 0 && <ul className="assistants-console-list">
             {routinesHealth.issues.map(row => {
               const path = routinePath(row.assistantId, row.routineId);
-              return <li key={row.routineId}>
+              return <li className="today-issue" key={row.routineId}>
                 <small>{row.assistantName}</small>
                 <PanelLink className="assistants-console-link" subPath={path} data-today-origin={'issues:' + row.routineId}
                   onNavigate={() => onOpen(path)}>{row.name}</PanelLink>
@@ -332,82 +413,34 @@ export function TodayPanel({ profiles, statusOf, attention, inboxStale, retryInb
               </li>;
             })}
           </ul>}
-        </section> : !error && !jobs.length && chatAttention.length > 0 ? <div className="today-clear" data-attention={chatAttention[0].tone}>
-          {chatAttention.map(group => <div key={group.tone} className="today-chat-group" data-attention={group.tone}>
-            <strong>{t(group.label)}</strong>
-            {group.profiles.map(p => <PanelLink key={p.id} subPath={p.id} onNavigate={() => onOpen(p.id)}>{p.name}</PanelLink>)}
-          </div>)}
-        </div> : !error && !pause.paused && (jobs.length > 0 || attention) && <div className="today-clear">
-          <strong>{jobs.length ? t('workingCount', { count: jobs.length }) : t('allClear')}</strong>
-          <span>{jobs.length ? t('noUrgentOrApprovals') : t('nothingActive')}</span>
-        </div>)}
-        {!firstRun && <TodaySchedule data={snapshot} pulse={pulse} onOpen={onOpen} check={check} busy={routines.busy}
-          error={routines.error} staleCheckedAt={lastConfirmedCheck.current} />}
-        {!firstRun && <section className="today-progress">
+        </section>}
+        {showCalm && <div className="today-clear">
+          <strong>{t('allClear')}</strong><span>{t('nothingActive')}</span>
+          {inboxLink}
+        </div>}
+        {!firstRun && !hasAttention && !showCalm && inboxLink}
+        {!firstRun && hasRunning && <section className="today-progress">
           <h2>{t('inProgress')}</h2>
-          {jobs.length === 0 ? <p className="assistants-hint">{t('nothingActive')}</p> :
-            <ul className="assistants-console-list">{jobs.map(row => {
-              const owner = profiles.find(profile => profile.id === row.assistantId);
-              return <li key={row.requestId}>
-                <span className="today-results-owner">
-                  <AssistantAvatar profileId={row.assistantId} avatar={owner?.avatar ?? null} size={20} />
-                  <span>{row.assistantName}</span>
-                </span>
-                <span>{row.title}</span>
-                <span className="assistants-hint">{t(({
-                  starting: 'starting', working: 'working', waiting_input: 'waitingForReply',
-                  waiting_approval: 'waitingForApproval', uncertain: 'startUnconfirmed',
-                } as const)[row.status])}</span>
-                {row.threadId && <ThreadButton id={row.threadId} />}
-              </li>;
-            })}</ul>}
+          <ul className="assistants-console-list">{runningJobs.map(row => {
+            const owner = profiles.find(profile => profile.id === row.assistantId);
+            return <li key={row.requestId}>
+              <AssistantAvatar profileId={row.assistantId} avatar={owner?.avatar ?? null} size={26} />
+              <div><strong>{row.title}</strong>
+                <small>{row.assistantName}{row.level && ' · ' + row.level} · {t(row.status === 'starting' ? 'starting' :
+                  row.status === 'uncertain' ? 'startUnconfirmed' : 'working')}</small>
+              </div>
+              {row.threadId && <ThreadButton id={row.threadId} />}
+            </li>;
+          })}</ul>
         </section>}
-        {!firstRun && <section className="today-results"><h2>{t('recentResults')}</h2>
-          <PanelLink subPath={inboxPath('open', undefined, 'event')} onNavigate={() => onOpen(inboxPath('open', undefined, 'event'))}>
-            {t('watchEvents')}</PanelLink>
-          {recentResults.length > 0 && <ul className="assistants-console-list">
-            {recentResults.map(row => {
-              const pr = prChip(row.pr, locale);
-              const owner = profiles.find(profile => profile.id === row.assistantId);
-              return <li key={row.itemId}>
-                <small><time dateTime={new Date(row.at).toISOString()}>{formatClock(locale, row.at)}</time>
-                  <span className="today-results-owner" title={row.assistantName}>
-                    <AssistantAvatar profileId={row.assistantId} avatar={owner?.avatar ?? null} size={20} /><span className="truncate">{row.assistantName}</span>
-                  </span></small>
-                {itemLink(row.itemId, row.title)}
-                <div className="assistants-console-actions">
-                  <span className="assistants-console-chip" data-tone={workOutcomeTone(row.workOutcome)}>{workOutcomeLabel(row.workOutcome, locale)}</span>
-                  {row.guardState && <span className="assistants-console-chip"
-                    data-tone={row.guardState === 'tripped' ? 'coral' : row.guardState === 'changed' ? 'amber' : undefined}>
-                    Git · {t(guardStates[row.guardState])}
-                  </span>}
-                  {pr && <UrlLink className="assistants-console-chip assistants-console-link" href={pr.url} target="_blank"
-                    rel="noreferrer" title={pr.attention}>PR {pr.label}</UrlLink>}
-                </div>
-              </li>;
-            })}
-          </ul>}
-        </section>}
-        <section className="today-team">
-          {!firstRun && <header className="today-section-head"><h2>{pulse ? t('pals') : t('myPals')}</h2></header>}
-          {listLoading && <p role="status">{t('loadingPals')}</p>}
-          {listError && <p role="alert">{t('listRefreshFailed')} <button type="button" onClick={retryList}>{t('retry')}</button></p>}
-          {firstRun && <section className="today-onboarding" data-first-run="true" aria-label={t('createFirstPal')}>
-            <h3>{t('createFirstPal')}</h3>
-            <p>{t('firstPalDescription')}</p>
-            <LocaleSwitcher />
-            <div className="assistants-actions">
-              <button type="button" className="assistants-button assistants-primary" onClick={onNew}>{t('firstPalQuickTemplates')}</button>
-              <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen('new/interview')}>{t('buildThroughInterview')}</button>
-              <button type="button" className="assistants-button" onClick={() => onOpen('new/manual')}>{t('blankManual')}</button>
-            </div>
-          </section>}
-          {!firstRun && !listLoading && !listError && !profiles.some(p => !p.archived) && <p>{t('noActivePals')}</p>}
-          {!firstRun && <TodayTeam profiles={profiles} statusOf={statusOf} attention={attention} onOpen={onOpen}
-            onAssistantInbox={onAssistantInbox} data={snapshot} pulse={pulse} />}
-        </section>
+        {pulse && schedule}
+        {team}
+        {pulse ? results : !firstRun && <div className="today-lower" data-results={!!results}>
+          {schedule}
+          {results}
+        </div>}
         {!firstRun && <EfficiencyActivity hideL3={hideL3} />}
-        <footer><span>{t('snapshotAt', { time: formatClock(locale, asOf) })}</span><span>{t('slots', { active: budgetAndQuotas.activeSlots, max: budgetAndQuotas.maxParallel })}</span>
+        <footer><span>{t('snapshotAt', { time: formatClock(locale, asOf) })}</span><span>· {t('slots', { active: budgetAndQuotas.activeSlots, max: budgetAndQuotas.maxParallel })}</span>
           {budgetAndQuotas.quotas.some(row => row.remainingPct !== null && row.remainingPct <= 25) && <span data-tone="amber">{
             t('quotaSnapshot') + ': ' + budgetAndQuotas.quotas.filter(row => row.remainingPct !== null && row.remainingPct <= 25)
               .map(row => row.providerId + ' ' + Math.round(row.remainingPct!) + '%').join(', ')

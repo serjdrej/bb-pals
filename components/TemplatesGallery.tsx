@@ -1,3 +1,4 @@
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { modelRationaleText, pluralKey } from '../i18n.ts';
 import { useLocale } from './LocaleContext.tsx';
 import { VoiceInputGuardProvider, VoiceInputTextarea } from './VoiceInputTextarea.tsx';
@@ -43,6 +44,7 @@ function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: stri
   const action = useRoutineAction(refresh);
   const [confirming, setConfirming] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const bound = { templateId: card.templateId, expectedRevision: card.revision };
   return <article className="assistants-template-card">
     <div className="assistants-template-card-title">
@@ -53,18 +55,26 @@ function TemplateCard({ card, onOpen, refresh }: { card: Card; onOpen(path: stri
     <p className="assistants-hint">{t(pluralKey(locale, card.seedCount, { one: 'templateCardSummaryOne', few: 'templateCardSummaryFew', many: 'templateCardSummaryMany' }),
       { tier: t(tierLabels[card.recommendedTier]), memory: card.memoryCount, seeds: card.seedCount })}</p>
     <div className="assistants-actions">
-      <button type="button" className="assistants-button" onClick={() => onOpen(templatePath(card.templateId))}>{t('preview')}</button>
-      <button type="button" className="assistants-button assistants-quiet" disabled={exporting} onClick={() => {
-        setExporting(true);
-        void downloadTemplate(rpc, card.templateId).then(saved => { if (saved === 'started') toast.success(t('templateExported')); })
-          .catch(error => toast.error(error?.result && !error.result.ok ? rpcMessage(error.result) : t('templateExportFailed'))).finally(() => setExporting(false));
-      }}>{t('exportTemplate')}</button>
-      {card.source === 'user' && <>
-        <button type="button" className="assistants-button assistants-quiet"
-          onClick={() => onOpen(templatePath(card.templateId, 'edit'))}>{t('editAction')}</button>
-        <button type="button" className="assistants-button assistants-quiet assistants-danger"
-          disabled={action.busy} onClick={() => setConfirming(true)}>{t('delete')}</button>
-      </>}
+      <button type="button" className="assistants-button assistants-primary" onClick={() => onOpen(templatePath(card.templateId))}>{t('preview')}</button>
+      <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+        <PopoverTrigger asChild>
+          <button type="button" className="assistants-button" aria-label={t('moreActions')}>…</button>
+        </PopoverTrigger>
+        <PopoverContent className="assistants-template-menu assistants-overlay-tokens" align="end" mobileTitle={t('moreActions')}>
+          <button type="button" className="assistants-button assistants-quiet" disabled={exporting} onClick={() => {
+            setMenuOpen(false);
+            setExporting(true);
+            void downloadTemplate(rpc, card.templateId).then(saved => { if (saved === 'started') toast.success(t('templateExported')); })
+              .catch(error => toast.error(error?.result && !error.result.ok ? rpcMessage(error.result) : t('templateExportFailed'))).finally(() => setExporting(false));
+          }}>{t('exportTemplate')}</button>
+          {card.source === 'user' && <>
+            <button type="button" className="assistants-button assistants-quiet"
+              onClick={() => onOpen(templatePath(card.templateId, 'edit'))}>{t('editAction')}</button>
+            <button type="button" className="assistants-button assistants-quiet assistants-danger"
+              disabled={action.busy} onClick={() => { setMenuOpen(false); setConfirming(true); }}>{t('delete')}</button>
+          </>}
+        </PopoverContent>
+      </Popover>
     </div>
     {confirming && <div className="assistants-confirm">
       <p>{t('confirmDeleteTemplate', { name: card.name })}</p>
@@ -110,7 +120,7 @@ export function TemplatesGallery({ onOpen }: { onOpen(path: string): void }) {
   const { t } = useLocale();
   return <div className="assistants-main-scroll"><div className="assistants-template-page">
     <div className="assistants-actions">
-      <button type="button" className="assistants-button assistants-primary"
+      <button type="button" className="assistants-button"
         onClick={() => onOpen('new/interview')}>{t('buildThroughInterview')}</button>
       <button type="button" className="assistants-button" onClick={() => onOpen('new/manual')}>{t('blankManual')}</button>
     </div>

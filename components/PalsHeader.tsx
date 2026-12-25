@@ -37,7 +37,7 @@ export function PalsHeaderTitle({ subPath }: PluginNavPanelProps) {
   const { locale, t } = useLocale();
   const navigate = useBbNavigate();
   const width = usePanelWidth();
-  const compact = compactPanel(width) || profileBodyNav(width);
+  const compact = profileBodyNav(width);
   const route = assistantRoute(subPath);
   const list = experimental_useRpcQuery({ contract: assistantsRpc, method: 'list', input: {} });
   const attention = useAttentionSummary();
@@ -85,7 +85,7 @@ function TodayActions({ compact }: { compact: boolean }) {
     </div>
     {settings && <GlobalSettings settings={settings} refetch={query.refetch} />}
     <button type="button" className="assistants-button pals-header-new" onClick={() => navigate.toPluginPanel('pals', { subPath: 'new' })}
-      aria-keyshortcuts={newShortcut?.ariaKeyshortcuts} title={newShortcut ? t('newPal') + ' · ' + newShortcut.label : t('newPal')}>
+      aria-label={t('newPal')} aria-keyshortcuts={newShortcut?.ariaKeyshortcuts} title={newShortcut ? t('newPal') + ' · ' + newShortcut.label : t('newPal')}>
       <PanelIcon name="plus" size={14} /><span>{t('newPal')}</span>{newShortcut && <kbd>{newShortcut.label}</kbd>}
     </button>
   </>;

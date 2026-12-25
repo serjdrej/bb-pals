@@ -2,7 +2,7 @@
 
 Pals adds persistent, named AI assistants to BB. Instead of starting from scratch in disposable chats, each Pal keeps its own hidden root conversation, standard operating procedure (SOP), curated memory, scheduled routines, and inbox.
 
-> Current release: **1.0.2** — Today, pause, inbox, and routine screens now show honest status, deep-link to a specific routine conflict, and stay usable on 320–430px panels.
+> Current release: **1.0.3** — Today puts replies and decisions first on busy days and your team first on quiet days. Pulse shows one schedule. Headers fit narrow BB panels.
 
 ## Today Command Center
 

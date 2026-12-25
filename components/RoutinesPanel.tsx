@@ -272,6 +272,8 @@ function RoutineConflict({ row, profile, action, detailFailed, awaitingDetail, d
     ...(promptVisible ? [{ field: 'prompt' as const, saved: spec?.kind === 'ritual' ? spec.prompt : '—', active: check!.externalPrompt! }] : []),
   ];
   const changed = new Set(check?.changedFields ?? []);
+  const unchanged = fields.filter(item => !changed.has(item.field));
+  const labels = { name: t('name'), trigger: t('schedule'), enabled: t('routineStatusField'), prompt: t('prompt') };
   const version = check?.externalVersion;
   const conflict = check?.configAligned === 'conflict' || row.health === 'CONFLICT';
   const reason = routineConflictReason(row.health);
@@ -335,25 +337,33 @@ function RoutineConflict({ row, profile, action, detailFailed, awaitingDetail, d
     {check?.configAligned === 'conflict' && changed.size === 0 && <p>{t('bindingMismatch')}</p>}
     {check?.executionDrift === true && <p>{t('executionDriftSeparate')}</p>}
     {draftNotice && <p role="alert">{draftNotice}</p>}
-    {fields.map(item => {
+    {fields.filter(item => changed.has(item.field)).map(item => {
       const long = item.field === 'prompt' && (item.saved.length > 240 || item.active.length > 240);
       const saved = long && !expanded ? item.saved.slice(0, 240) : item.saved;
       const active = long && !expanded ? item.active.slice(0, 240) : item.active;
-      return <div className="assistants-routine-diff-field" key={item.field} data-changed={changed.has(item.field)}>
-        <strong>{item.field === 'name' ? t('name') : item.field === 'trigger' ? t('schedule') : item.field === 'enabled' ? t('routineStatusField') : t('prompt')}</strong>
-        <span>{changed.has(item.field) ? t('fieldChanged') : t('fieldUnchanged')}</span>
+      return <div className="assistants-routine-diff-field" key={item.field} data-changed="true">
+        <strong>{labels[item.field]}</strong>
+        <span>{t('fieldChanged')}</span>
         <p><small>{t('savedInPals')}</small> {saved}</p>
         <p><small>{t('activeInAutomations')}</small> {active}</p>
-        {conflict && version && changed.has(item.field) && !profile.archived && !reconcileLocked && <>
+        {conflict && version && !profile.archived && !reconcileLocked && <div className="assistants-actions">
           <button type="button" className="assistants-button" disabled={action.busy}
             onClick={() => openDraft('accept_external', item.field)}>{t('useAutomationsValue')}</button>
           <button type="button" className="assistants-button" disabled={action.busy || (item.field === 'prompt' && !promptVisible)}
             onClick={() => openDraft('restore_local', item.field)}>{t('restorePalsValue')}</button>
-        </>}
+        </div>}
         {long && <button type="button" className="assistants-button assistants-quiet" onClick={() => setExpanded(open => !open)}>
           {expanded ? t('hideFullText') : t('showFullText')}</button>}
       </div>;
     })}
+    {unchanged.length > 0 && <details className="assistants-routine-unchanged">
+      <summary>{t('fieldUnchanged')}: {unchanged.map(item => labels[item.field]).join(', ')}</summary>
+      {unchanged.map(item => <div key={item.field}>
+        <strong>{labels[item.field]}</strong>
+        <p><small>{t('savedInPals')}</small> {item.saved}</p>
+        <p><small>{t('activeInAutomations')}</small> {item.active}</p>
+      </div>)}
+    </details>}
     <div className="assistants-actions">
       {row.actions.includes('sync') && version && !reconcileLocked && <button type="button" className="assistants-button" disabled={action.busy}
         onClick={onSync}>{t('syncExecutionSettings')}</button>}

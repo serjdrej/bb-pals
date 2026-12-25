@@ -1051,7 +1051,7 @@ export function compactPanel(width: number) {
 }
 
 export function profileBodyNav(width: number) {
-  return width > 0 && width <= 920;
+  return width > 0 && width <= 720;
 }
 
 export type SidebarPauseKind = 'checking' | 'unknown' | 'active' | 'paused';

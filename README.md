@@ -6,7 +6,7 @@ Pals gives you persistent, named AI assistants in BB. Each Pal has its own chat,
 
 ![Studio on a calm day in the light BB theme, with Pal cards and upcoming routines](docs/pals-studio-calm.png)
 
-> Current release: **1.0.2** — honest pause and Today status, routine deep-links with a Saved-in-Pals vs Active-in-Automations diff, inbox close/kind filters, L3 approval outcome tracking, and compact 320–430px panels.
+> Current release: **1.0.3** — Today puts replies and decisions first on busy days and your team first on quiet days. Pulse shows one schedule. Headers fit narrow BB panels.
 
 ## Install in BB
 

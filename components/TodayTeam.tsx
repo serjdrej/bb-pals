@@ -94,9 +94,9 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
     const parts = [project, model].filter(Boolean);
     if (!parts.length && !next) return null;
     return <p className="today-meta" title={[...parts, next ? routineTime(next, data.asOf, locale) : undefined].filter(Boolean).join(' · ')}>
-      {parts.join(' · ')}
-      {next && <>{parts.length ? ' · ' : ''}<PanelLink subPath={routinePath(p.id, next.routineId)} data-today-origin={'team:' + next.routineId}
-        onNavigate={() => onOpen(routinePath(p.id, next.routineId))}>{routineTime(next, data.asOf, locale)}</PanelLink></>}
+      {parts.length > 0 && <span className="truncate">{parts.join(' · ')}</span>}
+      {next && <PanelLink subPath={routinePath(p.id, next.routineId)} data-today-origin={'team:' + next.routineId}
+        onNavigate={() => onOpen(routinePath(p.id, next.routineId))}>{routineTime(next, data.asOf, locale)}</PanelLink>}
     </p>;
   }
   return <>
@@ -104,7 +104,7 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
       <thead><tr>{[t('nameAndStatus'), t('level'), t('nextRun'), t('actionsColumn')].map(h => <th key={h}>{h}</th>)}</tr></thead>
       <tbody>{active.map(({ p, att, chatTone, st }) => {
         const next = data.upcomingRoutines.find(row => row.assistantId === p.id);
-        return <tr key={p.id} data-attention={chatTone}><td><div className="today-person">{avatar(p, 42)}<div>
+        return <tr key={p.id} data-attention={chatTone}><td><div className="today-person"><PanelLink subPath={p.id} aria-label={t('palChatLink', { name: p.name })} onNavigate={() => onOpen(p.id)}>{avatar(p, 42)}</PanelLink><div>
           <PanelLink subPath={p.id} onNavigate={() => onOpen(p.id)} className="today-person-link"><strong>{p.name}</strong></PanelLink>
           {status(p, st, chatTone)}</div></div></td><td>{level(p)}</td>
           <td>{next ? <PanelLink subPath={routinePath(p.id, next.routineId)} data-today-origin={'team:' + next.routineId}
@@ -113,9 +113,9 @@ export function TodayTeam({ profiles, statusOf, attention, onOpen, onAssistantIn
           <td>{link(p.id, t('palChatLink', { name: p.name }), 'chat')}{shortcuts(p, att)}</td></tr>;
       })}</tbody></table> : <div className="today-cards" data-dense={active.length > 6}>{active.map(({ p, att, chatTone, st }) =>
         <article key={p.id} data-attention={chatTone} style={{ '--pal-color': avatarColorHex(resolveAvatarDisplay(p.id, p.avatar).color) } as CSSProperties}>
-          <div className="today-portrait"><svg aria-hidden="true" className="today-waves" viewBox="0 0 620 124" preserveAspectRatio="none">{waves}</svg>
-            {avatar(p, 56)}{level(p)}</div>
-          <div className="today-bio"><div className="today-name"><h3>{p.name}</h3>{shortcuts(p, att)}</div>
+          <PanelLink className="today-portrait" subPath={p.id} aria-label={t('palChatLink', { name: p.name })} onNavigate={() => onOpen(p.id)}><svg aria-hidden="true" className="today-waves" viewBox="0 0 620 124" preserveAspectRatio="none">{waves}</svg>
+            {avatar(p, 56)}{level(p)}</PanelLink>
+          <div className="today-bio"><div className="today-name"><h3><PanelLink subPath={p.id} onNavigate={() => onOpen(p.id)}>{p.name}</PanelLink></h3>{shortcuts(p, att)}</div>
             {metadata(p)}
             <div className="today-card-base">{status(p, st, chatTone)}{link(p.id, t('palChatLink', { name: p.name }), 'chat', true)}</div></div>
         </article>)}</div>}

@@ -133,8 +133,8 @@ test('S2-1 sidebar pause states stay honest and helpers keep unique health count
   assert.equal(compactPanel(320), true);
   assert.equal(compactPanel(430), true);
   assert.equal(compactPanel(431), false);
-  assert.equal(profileBodyNav(768), true);
-  assert.equal(profileBodyNav(920), true);
+  assert.equal(profileBodyNav(720), true);
+  assert.equal(profileBodyNav(721), false);
   assert.equal(profileBodyNav(921), false);
   assert.equal(lastTickLabel('changed', 'ru'), 'Есть изменения');
   assert.equal(lastTickLabel('changed', 'en'), 'Changes detected');
@@ -303,12 +303,12 @@ test('S2-1 Today keeps operational blocks above the catalog and hides empty L3 t
     statusOf: () => ({ label: 'ok', accessible: 'ok' }), inboxStale: false, retryInbox() {},
     listLoading: false, listError: false, retryList() {}, onNew() {}, onAssistantInbox() {}, onOpen() {}, onItem() {},
   });
-  const order = ['needsAttention', 'upcomingRuns', 'inProgress', 'recentResults', 'team'].map(token => html.indexOf(token));
+  const order = ['needsAttention', 'upcomingRuns', 'today-team'].map(token => html.indexOf(token));
   assert.ok(order.every((value, index) => value >= 0 && (index === 0 || value > order[index - 1])), html);
   assert.match(html, /allOpenInbox/);
   assert.match(html, /urgentInbox/);
   assert.match(html, /otherOpenInbox/);
-  assert.match(html, /inbox\/open\/event/);
+  assert.doesNotMatch(html, /today-progress|today-results|inbox\/open\/event/);
   assert.doesNotMatch(html, /l3Approvals/);
 });
 
@@ -560,7 +560,7 @@ test('S2-3 compact header keeps Stop and More, and S2-4 docs stay within the rel
   assert.match(html, /newPal/);
   const overview = readFileSync('PLUGIN_OVERVIEW.md', 'utf8');
   assert.ok(overview.length <= 4000, String(overview.length));
-  assert.match(overview, /1\.0\.2/);
+  assert.match(overview, /1\.0\.3/);
   assert.match(overview, /20,000/);
   assert.match(overview, /7–365/);
   assert.match(overview, /direct child threads/);
@@ -568,9 +568,9 @@ test('S2-3 compact header keeps Stop and More, and S2-4 docs stay within the rel
   assert.doesNotMatch(popover, /"Options"/);
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
-  assert.equal(pkg.version, '1.0.2');
-  assert.equal(lock.version, '1.0.2');
-  assert.equal(lock.packages[''].version, '1.0.2');
+  assert.equal(pkg.version, '1.0.3');
+  assert.equal(lock.version, '1.0.3');
+  assert.equal(lock.packages[''].version, '1.0.3');
 });
 
 test('W2F layout, schedule facts, inbox return path and CSS order stay aligned', () => {
@@ -582,6 +582,7 @@ test('W2F layout, schedule facts, inbox return path and CSS order stay aligned',
   assert.equal(panel.includes("inboxPath(route.status, selectedId, inboxFilterOf(route))"), true);
   assert.equal(inboxPath('open', assistantId, 'event'), assistantId + '/inbox/open/event');
   const schedule = load('components/TodaySchedule.tsx', {
+    '../today-view-store.ts': { peekTodayReturn: () => undefined },
     './LocaleContext.tsx': locale,
     '../i18n.ts': i18n,
     '../ui-logic.ts': uiLogic,
@@ -613,9 +614,9 @@ test('W2F layout, schedule facts, inbox return path and CSS order stay aligned',
   assert.match(html, new RegExp(formatDay('en', asOf + 3_600_000).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(html, /Partial check \(1 of 2\)/);
   assert.match(html, /Changes detected/);
-  assert.match(html, /latestOutcome/);
+  assert.doesNotMatch(html, /latestOutcome/);
   const origins = [...html.matchAll(/data-today-origin="([^"]+)"/g)].map(match => match[1]);
-  assert.ok(origins.includes('legend:' + routineA));
+  assert.doesNotMatch(html, /today-legend|legend:/);
   assert.ok(origins.includes('run:' + routineA));
   assert.ok(origins.includes('cluster:' + routineA));
   assert.equal(new Set(origins).size, origins.length);
@@ -923,6 +924,7 @@ test('R3W2-2 pixel clustering, unique cluster origins, portal button CSS and sin
 
   const asOf = Date.parse('2026-12-24T10:00:00Z');
   const schedule = load('components/TodaySchedule.tsx', {
+    '../today-view-store.ts': { peekTodayReturn: () => undefined },
     './LocaleContext.tsx': locale,
     '../i18n.ts': i18n,
     '../ui-logic.ts': uiLogic,
@@ -1171,6 +1173,7 @@ test('R3W2-6 Today clears stale nextRunAt and schedule rows keep day plus pause 
   assert.match(checked.text(), /next:null:false/);
 
   const schedule = load('components/TodaySchedule.tsx', {
+    '../today-view-store.ts': { peekTodayReturn: () => undefined },
     './LocaleContext.tsx': locale, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
     './PanelUi.tsx': { PanelLink: ({ children, ...props }) => React.createElement('a', props, children) },
     '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
@@ -1524,4 +1527,144 @@ test('R5W2-1 newer approvalGet finished status drops dismissed follow-up before 
   const visible = live.ui.render(props);
   assert.match(visible.text(), /needsAttention/);
   assert.match(visible.text(), /Live|executingApproval/);
+});
+
+test('v1.0.3 BB shrink-to-content header, independent card links and compact target sizes', () => {
+  const css = readFileSync('panel.css', 'utf8');
+  // BB 0.52.0 wraps the slot in "pointer-events-auto flex min-w-0 max-w-full items-center gap-2".
+  assert.match(css, /\.pals-header-crumbs, \.pals-header-profile, \.pals-header-identity \{[^}]*flex: 0 1 auto;[^}]*max-width: 100%/);
+  assert.doesNotMatch(css, /\.pals-header-(?:identity|profile|crumbs)[^{]*\{[^}]*flex: 1 1 0/);
+  assert.match(css, /\.pals-header-content \.assistants-button, \.pals-header-pause \{[^}]*min-height: 28px/);
+  assert.match(css, /\.today-health, \.today-run a, \.assistants-console-link \{ min-height: 28px/);
+  assert.doesNotMatch(css, /(?:\.pals-header-pause|\.today-run a)[^{]*\{[^}]*min-height: 4[04]px/);
+  assert.doesNotMatch(css, /\.today-(?:chat|person-link)::after/);
+  assert.match(css, /\.today-icon \{[^}]*min-width: 28px; min-height: 28px/);
+  assert.match(css, /@container \(max-width: 480px\) \{\s*\.today-icon \{ min-width: 40px; min-height: 40px/);
+  assert.match(css, /\.today-results li \{[^}]*minmax\(120px, 180px\)/);
+  assert.match(css, /@container \(max-width: 520px\) \{\s*\.today-results li \{ grid-template-columns: minmax\(0, 1fr\)/);
+  assert.doesNotMatch(css, /\.assistants-optical[^{]*\{[^}]*linear-gradient|\.today-table[^{]*\{[^}]*inset 2px 0/);
+  const team = readFileSync('components/TodayTeam.tsx', 'utf8');
+  assert.match(team, /<PanelLink className="today-portrait" subPath=\{p.id\}/);
+  assert.match(team, /<h3><PanelLink subPath=\{p.id\}/);
+  assert.match(team, /data-today-origin=\{'team:' \+ next.routineId\}\s+onNavigate=\{\(\) => onOpen\(routinePath\(p.id, next.routineId\)\)/);
+});
+
+test('v1.0.3 Studio keeps replies above work and issues, deduplicates threads and brings quiet teams forward', () => {
+  const owner = { assistantId, assistantName: 'Pal' };
+  const snapshot = {
+    asOf: 10, pause: pauseSnapshot, approvals: [], urgent: { items: [], trips: [] },
+    activeWork: [
+      { ...owner, status: 'waiting_input', requestId: 'w', threadId: 'waiting', title: 'Review draft' },
+      { ...owner, status: 'working', requestId: 'j', threadId: 'running', title: 'Prepare digest' },
+    ],
+    routinesHealth: { issues: [{ ...owner, name: 'Conflict', routineId: routineA, problem: 'failed' }] },
+    recentResults: [1, 2, 3].map(at => ({ ...owner, itemId: String(at), at, title: 'Report ' + at, workOutcome: 'done' })),
+    budgetAndQuotas: { quotas: [] },
+  };
+  const ui = mount('components/TodayPanel.tsx', 'TodayPanel', {
+    './LocaleContext.tsx': { ...locale, LocaleSwitcher: () => null },
+    '@get-bb/plugin-sdk/app': {
+      experimental_useRpcQuery: ({ method }) => ({ data: { ok: true, data: method === 'todayGet' ? snapshot :
+        method === 'approvalList' ? { items: [] } : null } }),
+      useBbNavigate: () => ({}), useRpc: () => ({}),
+    },
+    '../rpc.ts': { assistantsRpc }, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
+    '../today-view-store.ts': { usePanelWidth: () => 420, useTodayView: () => ['studio'],
+      useDecidedApprovals: () => [], useDismissedApprovals: () => [] },
+    '../use-assistant-attention.ts': { useInboxCounts: () => ({}) },
+    '../use-visible-polling.ts': { useInboxWakeup() {} },
+    './ActionApprovalCard.tsx': {}, './AssistantAvatar.tsx': { AssistantAvatar: () => null },
+    './EmergencyPauseBar.tsx': {}, './TodayTeam.tsx': { TodayTeam: () => null },
+    './TodaySchedule.tsx': { TodaySchedule: () => React.createElement('section', { className: 'today-schedule' }) },
+    './PanelUi.tsx': { PanelLink: ({ children, subPath }) => React.createElement('a', { href: subPath }, children) },
+    './use-today-action.ts': { useTodayAction: () => ({}) },
+  });
+  const props = {
+    profiles: [{ id: assistantId, name: 'Pal', threadId: 'root' }, { id: 'other', name: 'Duplicate', threadId: 'waiting' }],
+    attention: { pendingRoots: 2, unreadRoots: 1, byAssistant: {
+      [assistantId]: { pendingRoots: 1, unreadRoots: 1 }, other: { pendingRoots: 1 },
+    } },
+  };
+  const sections = page => page.nodes.filter(n => n.type === 'section').map(n => n.props.className);
+  const active = ui.render(props);
+  assert.deepEqual(sections(active), ['today-priority', 'today-progress', 'today-team', 'today-schedule', 'today-results']);
+  const priority = active.find(n => n.props.className === 'today-priority');
+  const replies = JSON.stringify(priority.props);
+  assert.match(replies, /todayChatWaiting.*Review draft.*Conflict/);
+  assert.doesNotMatch(replies, /Duplicate|unreadReplyReason|Prepare digest/);
+  const progress = JSON.stringify(active.find(n => n.props.className === 'today-progress').props);
+  assert.match(progress, /Prepare digest/);
+  assert.doesNotMatch(progress, /Review draft/);
+  assert.doesNotMatch(active.text(), /Report 3/);
+  assert.match(active.text(), /inbox\/open\/event/);
+  active.find(n => n.props['aria-expanded'] === false).props.onClick();
+  assert.match(ui.render(props).text(), /Report 3/);
+  snapshot.activeWork = [];
+  snapshot.recentResults = [];
+  snapshot.routinesHealth.issues = [];
+  const calm = ui.render({ ...props, attention: { byAssistant: {} } });
+  assert.match(calm.text(), /allClear/);
+  assert.deepEqual(sections(calm), ['today-team', 'today-schedule']);
+  const first = ui.render({ profiles: [] });
+  assert.deepEqual(first.nodes.filter(n => n.props.className?.includes('assistants-primary')).map(n => n.props.children),
+    ['firstPalQuickTemplates']);
+});
+
+test('v1.0.3 Studio schedule preview restores a fourth origin and narrow Pulse shows one list with four hours', () => {
+  let originId;
+  const ui = load('components/TodaySchedule.tsx', {
+    '../today-view-store.ts': { peekTodayReturn: () => ({ originId }) },
+    './LocaleContext.tsx': locale, '../i18n.ts': i18n, '../ui-logic.ts': uiLogic,
+    './PanelUi.tsx': { PanelLink: ({ children, ...props }) => React.createElement('a', props, children) },
+    '@/components/ui/popover': { Popover: wrap, PopoverContent: wrap, PopoverTrigger: wrap },
+  });
+  const asOf = Date.UTC(2026, 0, 1, 10);
+  const data = { asOf, pause: pauseSnapshot, routinesHealth: { checks: [], checkedAt: asOf },
+    upcomingRoutines: [1, 2, 3, 4].map(n => ({
+      routineId: 'r' + n, assistantId, assistantName: 'Pal', name: 'Run ' + n, nextRunAt: asOf + n * 3600000,
+    })) };
+  const render = pulse => markup(ui.TodaySchedule, { data, pulse, busy: false });
+  assert.equal(render(false).match(/class="today-run"/g).length, 3);
+  assert.match(render(false), /aria-expanded="false".*allRuns/);
+  originId = 'run:r4';
+  assert.match(render(false), /data-today-origin="run:r4"/);
+  const pulse = render(true);
+  assert.doesNotMatch(pulse, /today-legend|conflictCount|pausedCount/);
+  assert.equal(pulse.match(/class="today-run"/g).length, 4);
+  assert.equal(pulse.split('today-hours')[1].split('</div>')[0].match(/<time>/g).length, 4);
+});
+
+test('v1.0.3 clearing an empty Inbox search resets pagination and keeps status, kind and Pal', () => {
+  const pages = [];
+  const ui = mount('components/InboxPanel.tsx', 'InboxPanel', {
+    './LocaleContext.tsx': locale,
+    '@get-bb/plugin-sdk/app': {
+      experimental_useRpcQuery: ({ input }) => {
+        ui.queries.push(input);
+        return { data: { ok: true, data: { items: [], nextCursor: null } } };
+      },
+      useBbNavigate: () => ({}), useRpc: () => ({}),
+    },
+    '../rpc.ts': { assistantsRpc }, '../ui-logic.ts': uiLogic,
+    '@/components/ui/dialog': { Dialog: () => null },
+    '../use-visible-polling.ts': { useInboxWakeup() {}, useVisiblePolling() {} },
+    './AssistantAvatar.tsx': {}, './PanelUi.tsx': { PanelIcon: () => null }, './WorkResult.tsx': {},
+  });
+  const props = { status: 'closed', assistantId, kind: 'event', profiles: [], threads: new Map(),
+    initialSearch: ' needle ', initialCursors: [undefined, 'next'], onPage: (...args) => pages.push(args) };
+  const page = ui.render(props);
+  assert.match(page.text(), /emptyInboxSearch.*needle/);
+  page.find(node => node.props.children === 'clearSearch').props.onClick();
+  assert.match(ui.render(props).text(), /noClosedItems/);
+  assert.deepEqual(pages, [[[undefined], '']]);
+  assert.deepEqual(ui.queries.at(-1), { status: 'closed', kind: 'event', assistantId });
+});
+
+test('v1.0.3 template menu and routine comparison keep secondary actions grouped', () => {
+  const gallery = readFileSync('components/TemplatesGallery.tsx', 'utf8').split('export function TemplateScreen')[0];
+  assert.match(gallery, /assistants-primary"[^>]*.*preview.*<PopoverTrigger.*<PopoverContent.*moreActions.*exportTemplate.*editAction.*delete.*<\/PopoverContent>/s);
+  assert.doesNotMatch(gallery.split('export function TemplatesGallery')[1], /assistants-primary/);
+  const diff = readFileSync('components/RoutinesPanel.tsx', 'utf8');
+  assert.match(diff, /<details className="assistants-routine-unchanged">[\s\S]*unchanged\.map/);
+  assert.match(diff, /!reconcileLocked && <div className="assistants-actions">[^]*?useAutomationsValue[^]*?restorePalsValue[^]*?<\/div>/);
 });
